@@ -34,7 +34,7 @@ export function analyzeCallBoundaries(body: Block): CallBoundaryPresentation {
   if (!calls.length) return {grouped, direct: new Set()};
 
   const references = new Map<Expression, LexicalBinding | null>();
-  const {bindings, globals} = analyzeBindings(body);
+  const {bindings, globals, globalWrites} = analyzeBindings(body);
   // Luau's FenvVisitor disables literal inlining for the entire chunk when
   // either name resolves to a global. A same-named parameter has no effect.
   const usesFunctionEnvironment = globals.has("getfenv") || globals.has("setfenv");
@@ -118,19 +118,28 @@ export function analyzeCallBoundaries(body: Block): CallBoundaryPresentation {
   // but fixed-arity parameters are deliberately not runtime proofs: when the
   // enclosing function is inlined, compileInlinedCall substitutes argument
   // initializers and analyzes its builtins again.
-  const runtimeBinding = (binding: LexicalBinding): boolean => {
+  const runtimeReceiver = (binding: LexicalBinding): boolean => {
     const decl = binding.declaration;
     return binding.writes.length !== 0 || decl.kind === "generic-for" || decl.kind === "numeric-for" ||
       ((decl.kind === "function-expr" || decl.kind === "function-decl") && binding.scope === decl.body &&
         (decl.isVararg || usesFunctionEnvironment || (decl.kind === "function-decl" && decl.name.includes(":"))));
   };
+  // ValueTracking marks an assigned global Written for the whole chunk.
+  // getBuiltin and canImport then reject that global, including library
+  // fields. A bare require also has a separate compiler inlining check.
+  const writtenGlobal = (id: Extract<Expression, {kind: "identifier"}>): boolean =>
+    !references.has(id) && globalWrites.has(id.name);
+
   const runtimeTarget = (expression: Expression, seen: Set<LexicalBinding>): boolean => {
     expression = ungroup(expression);
     if (expression.kind === "call" || expression.kind === "method-call" || expression.kind === "index") return true;
     if (expression.kind === "identifier") {
+      if (expression.name !== "require" && writtenGlobal(expression)) return true;
       const binding = references.get(expression);
       if (!binding || seen.has(binding) || seen.size >= 64) return false;
-      if (runtimeBinding(binding)) return true;
+      // A loop variable is supplied by the iterator. A parameter used as the
+      // callee keeps its own boundary, even in a variadic wrapper.
+      if (binding.writes.length || binding.declaration.kind === "generic-for" || binding.declaration.kind === "numeric-for") return true;
       const value = initializer(binding);
       return value !== undefined && runtimeTarget(value, new Set(seen).add(binding));
     }
@@ -138,9 +147,10 @@ export function analyzeCallBoundaries(body: Block): CallBoundaryPresentation {
     const object = ungroup(expression.object);
     if (object.kind === "call" || object.kind === "method-call" || object.kind === "index" || object.kind === "property") return true;
     if (object.kind !== "identifier") return false;
+    if (writtenGlobal(object)) return true;
     const binding = references.get(object);
     if (!binding || seen.has(binding) || seen.size >= 64) return false;
-    if (runtimeBinding(binding)) return true;
+    if (runtimeReceiver(binding)) return true;
     const value = initializer(binding);
     if (!value) return false;
     const initialized = ungroup(value);

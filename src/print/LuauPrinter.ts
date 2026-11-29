@@ -223,7 +223,11 @@ class Printer {
         const prec = PREC[expression.op] ?? 0;
         const assocRight = expression.op === "^" || expression.op === "..";
         const left = this.scalarExpression(expression.left, prec, false);
-        const rightText = this.scalarExpression(expression.right, prec, true);
+        // A chain of the same short-circuit operator visits the same operands
+        // in order and returns the same single value with either grouping.
+        const logicalChain = (expression.op === "and" || expression.op === "or") &&
+          expression.right.kind === "binary" && expression.right.op === expression.op;
+        const rightText = this.scalarExpression(expression.right, prec, !logicalChain);
         const text = `${left} ${expression.op} ${rightText}`;
         if (prec < parent || (prec === parent && right !== assocRight)) {
           return `(${text})`;

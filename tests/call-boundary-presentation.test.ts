@@ -18,6 +18,24 @@ it("keeps possible builtin calls grouped and permits fields of a returned object
     .toContain("return service.fetch()\n");
 });
 
+it("prints calls through replaced globals and their library fields directly", () => {
+  const replace = (name: string): Statement => ({kind: "assign", targets: [ident(name)], values: [ident("replacement")]});
+  expect(output([replace("require")], invoke(ident("require")))).toContain("return (require)()\n");
+  expect(output([replace("type")], invoke(ident("type")))).toContain("return type()\n");
+  const floor = invoke({kind: "property", object: ident("math"), name: "floor"});
+  expect(output([replace("math")], floor)).toContain("return math.floor()\n");
+  expect(output([replace("type"), local("alias", ident("type"))], invoke(ident("alias"))))
+    .toContain("return alias()\n");
+});
+
+it("distinguishes replacing a global from writing a field or a shadowing local", () => {
+  const floor: Expression = {kind: "property", object: ident("math"), name: "floor"};
+  const fieldWrite: Statement = {kind: "assign", targets: [floor], values: [fn()]};
+  const shadow: Statement = {kind: "do", body: block([local("math", lit(null)),
+    {kind: "assign", targets: [ident("math")], values: [lit(1)]}])};
+  expect(output([fieldWrite, shadow], invoke(floor))).toContain("return (math.floor)()\n");
+});
+
 it("retains the strong boundary through immutable literal aliases", () => {
   expect(output([local("original", fn()), local("alias", ident("original"))], invoke(ident("alias"))))
     .toContain("return (true and alias)()\n");
