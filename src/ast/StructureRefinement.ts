@@ -192,11 +192,10 @@ class Refiner {
     // Optimized code can place the common return after the guard. Recover a
     // positive scalar choice when it eliminates negations from a compound test.
     if (!value && guard.test.kind === "binary" && (guard.test.op === "and" || guard.test.op === "or") &&
+        guard.test.left.kind === "unary" && guard.test.left.op === "not" &&
+        guard.test.right.kind === "unary" && guard.test.right.op === "not" &&
         (yes.kind === "identifier" || yes.kind === "literal") && (no.kind === "identifier" || no.kind === "literal")) {
-      const positive = negateTest(guard.test);
-      if (negationCost(positive) < negationCost(guard.test)) {
-        value = {kind: "if-expr", test: positive, consequent: no, branches: [], alternate: yes};
-      }
+      value = {kind: "if-expr", test: negateTest(guard.test), consequent: no, branches: [], alternate: yes};
     }
     return value ? [...statements.slice(0, -2), {...tail, values: [value]}] : statements;
   }

@@ -34,11 +34,14 @@ export function analyzeCallBoundaries(body: Block): CallBoundaryPresentation {
   if (!calls.length) return {grouped, direct: new Set()};
 
   const references = new Map<Expression, LexicalBinding | null>();
-  const {bindings} = analyzeBindings(body);
+  const {bindings, globals} = analyzeBindings(body);
+  // Luau's FenvVisitor disables literal inlining for the entire chunk when
+  // either name resolves to a global. A same-named parameter has no effect.
+  const usesFunctionEnvironment = globals.has("getfenv") || globals.has("setfenv");
   for (const binding of bindings) {
     for (const {node} of binding.reads) {
       // Reused AST nodes must not turn two lexical bindings into one proof.
-      if (references.has(node) && references.get(node) !== binding) references.set(node, null);
+      if (globals.has(binding.name) || (references.has(node) && references.get(node) !== binding)) references.set(node, null);
       else references.set(node, binding);
     }
   }
@@ -75,9 +78,19 @@ export function analyzeCallBoundaries(body: Block): CallBoundaryPresentation {
         if (binding === null) return true;
         if (!binding) return false;
         const value = initializer(binding);
-        // Deliberately keep every local table literal, without relying on
-        // field uniqueness, escape analysis, key folding or write tracking.
-        return value !== undefined && ungroup(value).kind === "table";
+        const table = value && ungroup(value);
+        if (table?.kind !== "table") return false;
+        // tryIndexConstantTable only follows an initializer entry. Later
+        // stores and positional fields cannot introduce a named AST literal.
+        // Keep every possible matching key, including computed keys.
+        return !usesFunctionEnvironment && table.fields.some(field => {
+          const couldMatch = field.name === expression.name || (field.key !== undefined &&
+            (field.key.kind !== "literal" || field.key.value === expression.name));
+          if (!couldMatch) return false;
+          const entry = ungroup(field.value);
+          return !(entry.kind === "call" || entry.kind === "method-call" || entry.kind === "literal" ||
+            (entry.kind === "function-expr" && entry.isVararg));
+        });
       }
       default: return false;
     }
@@ -85,34 +98,39 @@ export function analyzeCallBoundaries(body: Block): CallBoundaryPresentation {
   for (const call of calls) {
     if (!canRevealLiteral(call.callee, new Set())) grouped.add(call);
   }
-  // A known literal vararg function cannot be inlined by either pinned Luau
-  // compiler. getBuiltin cannot reinterpret a function literal either, so an
-  // immutable local/alias to it needs no extra group, regardless of body effects.
-  const variadicLiteral = (expression: Expression, seen: Set<LexicalBinding>): boolean => {
+  // getBuiltin cannot reinterpret a literal. When compileFunction also
+  // excludes inlining, an immutable binding to it needs no callee fence.
+  const nonInlineableLiteral = (expression: Expression, seen: Set<LexicalBinding>): boolean => {
     expression = ungroup(expression);
-    if (expression.kind === "function-expr") return expression.isVararg;
+    if (expression.kind === "function-expr") return expression.isVararg || usesFunctionEnvironment;
     if (expression.kind !== "identifier") return false;
     const binding = references.get(expression);
     if (!binding || binding.writes.length || seen.has(binding) || seen.size >= 32) return false;
     const declaration = binding.declaration;
     if (declaration.kind === "function-decl")
-      return declaration.local && binding.scope !== declaration.body && declaration.isVararg;
+      return declaration.local && binding.scope !== declaration.body && (declaration.isVararg || usesFunctionEnvironment);
     const value = initializer(binding);
-    return !!value && variadicLiteral(value, new Set(seen).add(binding));
+    return !!value && nonInlineableLiteral(value, new Set(seen).add(binding));
   };
-  const direct = new Set(calls.filter(call => ungroup(call.callee).kind === "identifier" && variadicLiteral(call.callee, new Set())));
+  const direct = new Set(calls.filter(call => ungroup(call.callee).kind === "identifier" && nonInlineableLiteral(call.callee, new Set())));
   // Both compiler resolvers stop at computed indexes and call results. They
   // also reject written locals. Immutable aliases may reach those values,
   // but fixed-arity parameters are deliberately not runtime proofs: when the
   // enclosing function is inlined, compileInlinedCall substitutes argument
   // initializers and analyzes its builtins again.
+  const runtimeBinding = (binding: LexicalBinding): boolean => {
+    const decl = binding.declaration;
+    return binding.writes.length !== 0 || decl.kind === "generic-for" || decl.kind === "numeric-for" ||
+      ((decl.kind === "function-expr" || decl.kind === "function-decl") && binding.scope === decl.body &&
+        (decl.isVararg || usesFunctionEnvironment || (decl.kind === "function-decl" && decl.name.includes(":"))));
+  };
   const runtimeTarget = (expression: Expression, seen: Set<LexicalBinding>): boolean => {
     expression = ungroup(expression);
     if (expression.kind === "call" || expression.kind === "method-call" || expression.kind === "index") return true;
     if (expression.kind === "identifier") {
       const binding = references.get(expression);
       if (!binding || seen.has(binding) || seen.size >= 64) return false;
-      if (binding.writes.length) return true;
+      if (runtimeBinding(binding)) return true;
       const value = initializer(binding);
       return value !== undefined && runtimeTarget(value, new Set(seen).add(binding));
     }
@@ -122,14 +140,15 @@ export function analyzeCallBoundaries(body: Block): CallBoundaryPresentation {
     if (object.kind !== "identifier") return false;
     const binding = references.get(object);
     if (!binding || seen.has(binding) || seen.size >= 64) return false;
-    if (binding.writes.length) return true;
+    if (runtimeBinding(binding)) return true;
     const value = initializer(binding);
     if (!value) return false;
     const initialized = ungroup(value);
     // getBuiltin only recognizes an object local initialized directly with a
-    // global (or `global or fallback`); getFunctionExpr requires a literal
-    // table. Keep all other initializer forms outside this bounded proof.
-    return initialized.kind === "call" || initialized.kind === "method-call" ||
+    // global (or `global or fallback`). For a table literal the grouped
+    // check above has already ruled out resolving an inlineable field.
+    if (initialized.kind === "identifier") return references.get(initialized) != null;
+    return initialized.kind === "table" || initialized.kind === "if-expr" || initialized.kind === "call" || initialized.kind === "method-call" ||
       initialized.kind === "index" || initialized.kind === "property";
   };
   for (const call of grouped) {
