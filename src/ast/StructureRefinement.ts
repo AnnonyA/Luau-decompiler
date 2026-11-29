@@ -34,27 +34,28 @@ interface Context {
  * and positive conditions instead of negated guards.
  */
 export function refineStructure(ast: Chunk, options: StructureOptions): Chunk {
-  const {captured, stableInputs, privateLocals} = structuralBindings(ast);
-  const refiner = new Refiner(options, captured, stableInputs, privateLocals);
+  const {captured, stableInputs, privateLocals, globals} = structuralBindings(ast);
+  const refiner = new Refiner(options, captured, stableInputs, privateLocals, globals);
   return { ...ast, body: refiner.block(ast.body, { tail: "function", root: true }) };
 }
 
 /** Late temporary folding can expose the terminal shape after the ordinary
  * structural pass. Revisit only this value proof, without changing guards. */
 export function recoverPrivateLogicalReturns(ast: Chunk): Chunk {
-  const {captured, stableInputs, privateLocals} = structuralBindings(ast);
-  const refiner = new Refiner({ifExpressions: true, guards: false}, captured, stableInputs, privateLocals);
+  const {captured, stableInputs, privateLocals, globals} = structuralBindings(ast);
+  const refiner = new Refiner({ifExpressions: true, guards: false}, captured, stableInputs, privateLocals, globals);
   return {...ast, body: rewriteBlocks(ast.body, body => {
     const statements = refiner.recoverLogicalReturn(body.statements);
     return statements === body.statements ? body : {...body, statements};
   })};
 }
 
-function structuralBindings(ast: Chunk): {captured: Set<string>; stableInputs: Set<Expression>; privateLocals: Set<Statement>} {
+function structuralBindings(ast: Chunk) {
   const captured = new Set<string>();
   const stableInputs = new Set<Expression>();
   const privateLocals = new Set<Statement>();
-  for (const binding of analyzeBindings(ast.body).bindings) {
+  const {bindings, globals} = analyzeBindings(ast.body);
+  for (const binding of bindings) {
     if (binding.captured) captured.add(binding.name);
     if (!binding.captured && binding.declaration.kind === "local") privateLocals.add(binding.declaration);
     // In the pinned compilers a parameter has no owner block, so statement
@@ -67,12 +68,13 @@ function structuralBindings(ast: Chunk): {captured: Set<string>; stableInputs: S
       for (const read of binding.reads) stableInputs.add(read.node);
     }
   }
-  return {captured, stableInputs, privateLocals};
+  return {captured, stableInputs, privateLocals, globals};
 }
 
 class Refiner {
   constructor(private readonly options: StructureOptions, private readonly captured: ReadonlySet<string>,
-    private readonly stableInputs: ReadonlySet<Expression>, private readonly privateLocals: ReadonlySet<Statement>) {}
+    private readonly stableInputs: ReadonlySet<Expression>, private readonly privateLocals: ReadonlySet<Statement>,
+    private readonly globals: ReadonlySet<string>) {}
 
   block(body: Block, context: Context): Block {
     const count = body.statements.length;
@@ -88,6 +90,7 @@ class Refiner {
     if (this.options.guards) statements = wrapNegatedGuards(statements, context);
     statements = rebuildLadders(statements, context);
     statements = returningLadders(mergeTerminalGuards(statements));
+    if (this.options.ifExpressions) statements = this.shortCircuitReturns(statements);
     const unchanged = statements.length === count && statements.every((statement, index) => statement === body.statements[index]);
     return unchanged ? body : { ...body, statements };
   }
@@ -155,7 +158,47 @@ class Refiner {
       const body = this.block(mapped.body, { tail: "function", root: true });
       return body === mapped.body ? mapped : { ...mapped, body };
     }
-    return simplifyExpression(mapped);
+    const value = simplifyExpression(mapped);
+    if (value.kind !== "if-expr" || value.branches.length !== 0) return value;
+
+    return this.shortCircuitValue(value.test, value.consequent, value.alternate) ?? value;
+  }
+
+  private shortCircuitValue(test: Expression, yes: Expression, no: Expression): Expression | undefined {
+    if (test.kind === "unary" && test.op === "not") {
+      test = test.argument;
+      [yes, no] = [no, yes];
+    }
+    // Two adjacent reads of the same lexical cell have no intervening effect.
+    // A repeated global lookup, on the other hand, can invoke __index twice.
+    if (test.kind !== "identifier" || this.globals.has(test.name)) return undefined;
+    if (yes.kind === "identifier" && yes.name === test.name && !containsFunction(no)) return disjunction(test, no);
+    if (no.kind === "identifier" && no.name === test.name && !containsFunction(yes)) return conjunction(test, yes);
+    return undefined;
+  }
+
+  private shortCircuitReturns(statements: Statement[]): Statement[] {
+    const tail = statements.at(-1);
+    const guard = statements.at(-2);
+    if (tail?.kind !== "return" || tail.values.length !== 1 || !isGuard(guard) ||
+        guard.consequent.statements.length !== 1) return statements;
+    const arm = guard.consequent.statements[0]!;
+    if (arm.kind !== "return" || arm.values.length !== 1) return statements;
+    const yes = arm.values[0]!, no = tail.values[0]!;
+    // An ungrouped return call or vararg can supply zero or many values.
+    const open = (v: Expression) => v.kind === "call" || v.kind === "method-call" || v.kind === "vararg";
+    if (open(yes) || open(no)) return statements;
+    let value = this.shortCircuitValue(guard.test, yes, no);
+    // Optimized code can place the common return after the guard. Recover a
+    // positive scalar choice when it eliminates negations from a compound test.
+    if (!value && guard.test.kind === "binary" && (guard.test.op === "and" || guard.test.op === "or") &&
+        (yes.kind === "identifier" || yes.kind === "literal") && (no.kind === "identifier" || no.kind === "literal")) {
+      const positive = negateTest(guard.test);
+      if (negationCost(positive) < negationCost(guard.test)) {
+        value = {kind: "if-expr", test: positive, consequent: no, branches: [], alternate: yes};
+      }
+    }
+    return value ? [...statements.slice(0, -2), {...tail, values: [value]}] : statements;
   }
 
   /** Assignments split across a test are one short-circuit or conditional value. */
@@ -338,6 +381,31 @@ function simplifyExpression(expression: Expression): Expression {
   if (expression.kind === "if-expr" && expression.branches.length === 0) {
     // `if c then (a or b) else b` selects exactly what `c and a or b` selects.
     const { consequent, alternate } = expression;
+    // A shared result in two branches of a scalar select needs one spelling.
+    // Only coalesce leaves: separate closures, allocations and call sites
+    // can carry different identities even when their source looks identical.
+    const nestedYes = consequent.kind === "if-expr" && consequent.branches.length === 0;
+    const nested = nestedYes ? consequent : alternate;
+    const shared = nestedYes ? alternate : consequent;
+    if (nested.kind === "if-expr" && nested.branches.length === 0 &&
+        (shared.kind === "identifier" || shared.kind === "literal")) {
+      const matchesYes = sameNode(nested.consequent, shared);
+      const matchesNo = sameNode(nested.alternate, shared);
+      if (matchesYes !== matchesNo) {
+        const usePositiveTest = nestedYes ? matchesNo : matchesYes;
+        const innerTest = usePositiveTest ? nested.test : negateTest(nested.test);
+        let test = nestedYes ? conjunction(expression.test, innerTest) : disjunction(expression.test, innerTest);
+        const distinct = matchesYes ? nested.alternate : nested.consequent;
+        let yes = nestedYes ? distinct : shared;
+        let no = nestedYes ? shared : distinct;
+        const opposite = negateTest(test);
+        if (negationCost(opposite) < negationCost(test)) {
+          test = opposite;
+          [yes, no] = [no, yes];
+        }
+        return simplifyExpression({...expression, test, consequent: yes, alternate: no});
+      }
+    }
     if (consequent.kind === "literal" && alternate.kind === "literal" &&
         typeof consequent.value === "boolean" && typeof alternate.value === "boolean" &&
         consequent.value !== alternate.value) {
@@ -477,7 +545,7 @@ function disjunction(left: Expression, right: Expression): Expression {
 
 
 function sameNode(left: unknown, right: unknown): boolean {
-  if (left === right) return true;
+  if (Object.is(left, right)) return true;
   if (typeof left !== typeof right || left === null || right === null || typeof left !== "object") return false;
   if (Array.isArray(left) !== Array.isArray(right)) return false;
   if (Array.isArray(left)) {
