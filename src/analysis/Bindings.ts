@@ -22,8 +22,9 @@ export interface LexicalBinding {
 
 /** Resolve identifier nodes, not spellings. Local initializers see the preceding
  * scope; repeat tests see body locals; loop bounds do not see loop variables. */
-export function analyzeBindings(root: Block, captures?: Map<Block, Set<string>>): { bindings: LexicalBinding[]; globals: Set<string> } {
+export function analyzeBindings(root: Block, captures?: Map<Block, Set<string>>): { bindings: LexicalBinding[]; globals: Set<string>; globalWrites: Set<string> } {
   const bindings: LexicalBinding[] = [], globals = new Set<string>();
+  const globalWrites = new Set<string>();
   const scopes: Map<string, LexicalBinding>[] = [new Map()];
   const functions = [root];
   const declare = (name: string, declaration: Statement | Expression, scope: Block, declarationIndex?: number) => {
@@ -36,7 +37,11 @@ export function analyzeBindings(root: Block, captures?: Map<Block, Set<string>>)
       binding = scopes[index]!.get(node.name);
       if (binding) break;
     }
-    if (!binding) { globals.add(node.name); return; }
+    if (!binding) {
+      globals.add(node.name);
+      if (write) globalWrites.add(node.name);
+      return;
+    }
     (write ? binding.writes : binding.reads).push({node,scope,statement,declarationRoot});
     if (functions.length - 1 > binding.depth) {
       binding.captured = true;
@@ -99,7 +104,7 @@ export function analyzeBindings(root: Block, captures?: Map<Block, Set<string>>)
     }
   };
   walk(root);
-  return {bindings,globals};
+  return {bindings, globals, globalWrites};
 }
 
 /** Substitution uses resolved node identity; it cannot capture a same-named

@@ -19,6 +19,60 @@ function refined(value: Expression): Expression {
 }
 const source = (value: Expression) => printLuau(chunk([{kind: "return", values: [refined(value)]}]));
 
+it("joins nested selects on each shared edge and keeps both predicates lazy", () => {
+  const a = call("first"), b = call("second"), hit = ident("hit"), miss = ident("miss");
+  const cases: [Expression, string][] = [
+    [select(a, select(b, hit, miss), miss), "first() and second()"],
+    [select(a, select(b, miss, hit), miss), "first() and not second()"],
+    [select(a, hit, select(b, hit, miss)), "first() or second()"],
+    [select(a, hit, select(b, miss, hit)), "first() or not second()"],
+  ];
+  for (const [value, condition] of cases) {
+    expect(source(value)).toBe(`return if ${condition} then hit else miss\n`);
+  }
+});
+
+it("keeps separately allocated arms and distinguishes negative zero from positive zero", () => {
+  for (const [one, other] of [
+    [lit(0), lit(-0)],
+    [{kind: "table", fields: []}, {kind: "table", fields: []}],
+    [call("make"), call("make")],
+  ] as [Expression, Expression][]) {
+    const result = refined(select(call("first"), select(call("second"), lit(1), one), other));
+    expect(result).toMatchObject({kind: "if-expr", consequent: {kind: "if-expr"}});
+  }
+});
+
+it("uses the value of a tested local for scalar defaults and guarded returns", () => {
+  const result = refineStructure(chunk([{kind: "function-decl", local: true, name: "choose",
+    params: ["x"], isVararg: false, body: block([
+      {kind: "local", names: ["v"], values: [select(ident("x"), ident("x"), call("fallback"))]},
+      {kind: "if", test: ident("v"), consequent: block([{kind: "return", values: [lit(false)]}]), branches: []},
+      {kind: "return", values: [ident("v")]},
+    ])}]), {guards: true, ifExpressions: true});
+  expect(printLuau(result)).toContain("local v = x or fallback()\n    return v and false");
+  expect(source(select(ident("external"), ident("external"), call("fallback"))))
+    .toBe("return if external then external else fallback()\n");
+});
+
+it("preserves open return packs in a guarded default", () => {
+  for (const pack of [call("many"), {kind: "vararg"}] as Expression[]) {
+    const ast = chunk([{kind: "function-decl", name: "pick", local: true, params: ["x"], isVararg: true,
+      body: block([{kind: "if", test: ident("x"), branches: [], consequent: block([{kind: "return", values: [ident("x")]}])},
+        {kind: "return", values: [pack]}])}]);
+    expect(printLuau(refineStructure(ast, {guards: true, ifExpressions: true}))).toContain("if x then");
+  }
+});
+
+it("recovers a positive scalar choice from an optimized pair of negative guards", () => {
+  const not = (value: Expression): Expression => ({kind: "unary", op: "not", argument: value});
+  const guard: Expression = {kind: "binary", op: "and", left: not(call("first")), right: not(call("second"))};
+  const ast = chunk([{kind: "if", test: guard, branches: [], consequent: block([{kind: "return", values: [lit(false)]}])},
+    {kind: "return", values: [lit(1)]}]);
+  expect(printLuau(refineStructure(ast, {guards: true, ifExpressions: true})))
+    .toBe("return if first() or second() then 1 else false\n");
+});
+
 it("recovers boolean comparison selects without repeating their operands", () => {
   expect(source(select(compare("=="), call(), lit(false))))
     .toBe("return first() == second() and produce()\n");

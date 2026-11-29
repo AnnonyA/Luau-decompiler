@@ -1,7 +1,7 @@
 import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {expect, it} from "vitest";
-import {chunk, ident, lit, type Expression} from "../src/ast/Ast.ts";
+import {block, chunk, ident, lit, type Expression, type FunctionDeclaration} from "../src/ast/Ast.ts";
 import {printLuau} from "../src/print/LuauPrinter.ts";
 import {decompile} from "../src/decompile.ts";
 
@@ -24,6 +24,22 @@ it("declines arguments that may be compiler-propagated string constants", () => 
     {kind: "binary", op: "or", left: ident("value"), right: lit(1)},
     {kind: "if-expr", test: ident("flag"), consequent: lit(1), alternate: lit("value"), branches: []}];
   for (const value of candidates) expect(printLuau(local(method("%*", [value])))).toContain(":format(");
+});
+
+it("recovers scalar interpolation of method and variadic parameters", () => {
+  const fn: FunctionDeclaration = {kind: "function-decl", local: false, name: "items:label",
+    params: ["name"], isVararg: false, body: local(method("item %*", [ident("name")])).body};
+  expect(printLuau(chunk([fn]))).toContain("local value = `item {name}`");
+  expect(printLuau(chunk([{...fn, local: true, name: "label", isVararg: true}]))).toContain("`item {name}`");
+  expect(printLuau(chunk([{...fn, local: true, name: "label"}]))).toContain(':format(name)');
+});
+
+it("keeps the format call when one reused argument node also reads a string initializer", () => {
+  const arg = ident("name");
+  const scalar = local(method("item %*", [arg])).body.statements;
+  const ast = chunk([{kind: "function-decl", local: true, name: "show", params: ["name"], isVararg: true,
+    body: block(scalar)}, {kind: "local", names: ["name"], values: [lit("constant")]}, ...scalar]);
+  expect(printLuau(ast).match(/:format\(name\)/g)).toHaveLength(2);
 });
 
 it("retains open, fixed-wide, unused and table-tail results", () => {

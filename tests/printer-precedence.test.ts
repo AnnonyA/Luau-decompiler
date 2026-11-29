@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chunk, ident, lit, type Expression } from "../src/ast/Ast.ts";
+import { chunk, ident, lit, type BinaryOperator, type Expression } from "../src/ast/Ast.ts";
 import { printLuau } from "../src/print/LuauPrinter.ts";
 
 const conditional: Expression = {
@@ -35,6 +35,20 @@ describe("reconstructed Luau expression precedence", () => {
     expect(returnSource({ kind: "binary", op: "^", left: lit(value), right: lit(2) })).toBe(
       `return (${text}) ^ 2\n`,
     );
+  });
+
+  it.each(["and", "or"] as const)("prints a homogeneous %s chain in evaluation order", op => {
+    const call = (name: string): Expression => ({kind: "call", callee: ident(name), args: [], open: false});
+    const tail: Expression = {kind: "binary", op, left: call("second"), right: call("last")};
+    expect(returnSource({kind: "binary", op, left: call("first"), right: tail}))
+      .toBe(`return first() ${op} second() ${op} last()\n`);
+  });
+
+  it("retains grouping for mixed logic and right-nested arithmetic", () => {
+    const nested = (outer: BinaryOperator, inner: BinaryOperator): Expression => ({kind: "binary", op: outer, left: ident("a"),
+      right: {kind: "binary", op: inner, left: ident("b"), right: ident("c")}});
+    expect(returnSource(nested("and", "or"))).toBe("return a and (b or c)\n");
+    expect(returnSource(nested("+", "+"))).toBe("return a + (b + c)\n");
   });
 
   it("keeps standalone conditional returns readable", () => {

@@ -1,9 +1,10 @@
 import { analyzeBindings, type LexicalBinding } from "../analysis/Bindings.js";
-import type { Block, FunctionDeclaration, FunctionExpression, LocalDeclaration } from "../ast/Ast.js";
+import type { Block, Expression, FunctionDeclaration, FunctionExpression, LocalDeclaration } from "../ast/Ast.js";
 
 export type PrintedFunction = FunctionDeclaration | FunctionExpression;
 
 export interface PrinterBindings {
+  isRuntimeFormatArgument: (value: Expression) => boolean;
   constants: ReadonlySet<LocalDeclaration>;
   captures: ReadonlyMap<PrintedFunction, ReadonlySet<string>>;
 }
@@ -12,9 +13,18 @@ export interface PrinterBindings {
 export function analyzePrinterBindings(root: Block, preferConst: boolean, upvalueComments: boolean): PrinterBindings {
   const constants = new Set<LocalDeclaration>();
   const captures = new Map<PrintedFunction, Set<string>>();
-  if (!preferConst && !upvalueComments) return { constants, captures };
+  let analysis: ReturnType<typeof analyzeBindings> | undefined;
+  const lexical = () => analysis ??= analyzeBindings(root);
+  let runtimeArguments: Set<Expression> | undefined;
+  const isRuntimeFormatArgument = (value: Expression): boolean => {
+    if (value.kind !== "identifier") return false;
+    runtimeArguments ??= runtimeFormatArguments(lexical());
+    return runtimeArguments.has(value);
+  };
+  const result = { constants, captures, isRuntimeFormatArgument };
+  if (!preferConst && !upvalueComments) return result;
 
-  const { bindings } = analyzeBindings(root);
+  const { bindings } = lexical();
   if (preferConst) {
     const declarations = new Map<LocalDeclaration, LexicalBinding[]>();
     for (const binding of bindings) {
@@ -66,5 +76,22 @@ export function analyzePrinterBindings(root: Block, preferConst: boolean, upvalu
       }
     }
   }
-  return { constants, captures };
+  return result;
+}
+
+/** An immutable parameter of a colon method or variadic function has no
+ * constant initializer, and Luau cannot inline the caller's argument into
+ * that function. A single AST node may occur in multiple lexical scopes. */
+function runtimeFormatArguments({bindings, globals}: ReturnType<typeof analyzeBindings>): Set<Expression> {
+  const runtime = new Set<Expression>();
+  const ambiguous = new Set<Expression>();
+  for (const binding of bindings) {
+    const fn = binding.declaration;
+    const parameter = (fn.kind === "function-expr" || fn.kind === "function-decl") &&
+      binding.scope === fn.body && (fn.isVararg || (fn.kind === "function-decl" && fn.name.includes(":")));
+    const target = parameter && !binding.writes.length && !globals.has(binding.name) ? runtime : ambiguous;
+    for (const {node} of binding.reads) target.add(node);
+  }
+  for (const node of ambiguous) runtime.delete(node);
+  return runtime;
 }

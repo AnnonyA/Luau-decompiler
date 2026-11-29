@@ -18,6 +18,24 @@ it("keeps possible builtin calls grouped and permits fields of a returned object
     .toContain("return service.fetch()\n");
 });
 
+it("prints calls through replaced globals and their library fields directly", () => {
+  const replace = (name: string): Statement => ({kind: "assign", targets: [ident(name)], values: [ident("replacement")]});
+  expect(output([replace("require")], invoke(ident("require")))).toContain("return (require)()\n");
+  expect(output([replace("type")], invoke(ident("type")))).toContain("return type()\n");
+  const floor = invoke({kind: "property", object: ident("math"), name: "floor"});
+  expect(output([replace("math")], floor)).toContain("return math.floor()\n");
+  expect(output([replace("type"), local("alias", ident("type"))], invoke(ident("alias"))))
+    .toContain("return alias()\n");
+});
+
+it("distinguishes replacing a global from writing a field or a shadowing local", () => {
+  const floor: Expression = {kind: "property", object: ident("math"), name: "floor"};
+  const fieldWrite: Statement = {kind: "assign", targets: [floor], values: [fn()]};
+  const shadow: Statement = {kind: "do", body: block([local("math", lit(null)),
+    {kind: "assign", targets: [ident("math")], values: [lit(1)]}])};
+  expect(output([fieldWrite, shadow], invoke(floor))).toContain("return (math.floor)()\n");
+});
+
 it("retains the strong boundary through immutable literal aliases", () => {
   expect(output([local("original", fn()), local("alias", ident("original"))], invoke(ident("alias"))))
     .toContain("return (true and alias)()\n");
@@ -27,6 +45,45 @@ it("retains the strong boundary for a function in a local table initializer", ()
   expect(output([local("methods", {kind: "table", fields: [{name: "run", value: fn()}]})],
     invoke({kind: "property", object: ident("methods"), name: "run"})))
     .toContain("return (true and methods.run)()\n");
+});
+
+it("prints a later-installed table method directly and keeps computed constructor keys conservative", () => {
+  const run: Expression = {kind: "property", object: ident("methods"), name: "run"};
+  const setup: Statement[] = [local("methods", {kind: "table", fields: [{name: "other", value: fn()}]}),
+    {kind: "assign", targets: [run], values: [ident("handler")]}];
+  expect(output(setup, invoke(run))).toContain("return methods.run()\n");
+  expect(output([local("methods", {kind: "table", fields: [{key: ident("key"), value: fn()}]})], invoke(run)))
+    .toContain("return (true and methods.run)()\n");
+  expect(output([local("methods", {kind: "table", fields: [{name: "run", value: invoke(ident("factory"))}]})],
+    invoke(run))).toContain("return methods.run()\n");
+});
+
+it("keeps a direct local call when a global environment access disables inlining for the chunk", () => {
+  for (const name of ["getfenv", "setfenv"]) {
+    const target = local("handler", fn());
+    expect(output([local("reflect", ident(name)), target], invoke(ident("handler")))).toContain("return handler()\n");
+    expect(output([local(name, ident("replacement")), local("reflect", ident(name)), target], invoke(ident("handler"))))
+      .toContain("return (true and handler)()\n");
+  }
+});
+
+it("uses runtime fields of variadic parameters and iterator variables", () => {
+  const run = invoke({kind: "property", object: ident("item"), name: "run"});
+  const body = block([{kind: "return", values: [run]}]);
+  const wrapper: Statement = {kind: "function-decl", local: true, name: "apply", params: ["item"], isVararg: true, body};
+  expect(printLuau(chunk([wrapper]))).toContain("return item.run()");
+  expect(printLuau(chunk([{...wrapper, isVararg: false}]))).toContain("return (item.run)()");
+  expect(printLuau(chunk([{...wrapper, local: false, name: "module:apply", isVararg: false}])))
+    .toContain("return item.run()");
+  expect(printLuau(chunk([{kind: "generic-for", names: ["key", "item"], iterators: [ident("records")], body}])))
+    .toContain("return item.run()");
+});
+
+it("distinguishes a direct library alias from a field on a second local alias", () => {
+  const floor = (name: string) => invoke({kind: "property", object: ident(name), name: "floor"});
+  const library = local("library", ident("math"));
+  expect(output([library], floor("library"))).toContain("return (library.floor)()");
+  expect(output([library, local("alias", ident("library"))], floor("alias"))).toContain("return alias.floor()");
 });
 
 it("resolves a parameter independently of a same-named outer literal", () => {
