@@ -186,7 +186,7 @@ class Printer {
   private scalarExpression(expression: Expression, parent = 0, right = false): string {
     let inner = expression;
     while (inner.kind === "paren") inner = inner.expression;
-    const interpolation = this.options.interpolatedStrings === false ? undefined : scalarFormatInterpolation(inner);
+    const interpolation = this.options.interpolatedStrings === false ? undefined : scalarFormatInterpolation(inner, this.bindings.isRuntimeFormatArgument);
     if (interpolation) return this.expr(interpolation, parent, right);
     return this.expr(inner.kind === "call" || inner.kind === "method-call" || inner.kind === "vararg"
       ? inner : expression, parent, right);
@@ -279,7 +279,7 @@ class Printer {
       case "paren": {
         // A retained group is a scalar context too. Keep the group itself:
         // it can also be the required primary expression of a call/index.
-        const interpolation = this.options.interpolatedStrings === false ? undefined : scalarFormatInterpolation(expression.expression);
+        const interpolation = this.options.interpolatedStrings === false ? undefined : scalarFormatInterpolation(expression.expression, this.bindings.isRuntimeFormatArgument);
         if (interpolation) return `(${this.expr(interpolation)})`;
         return `(${this.expr(expression.expression)})`;
       }
