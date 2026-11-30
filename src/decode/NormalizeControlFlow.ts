@@ -414,6 +414,25 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
     return true;
   };
   if (!allocationSuffixesOnly && proto.locals.length === 0) {
+    const shortWindowPcs = new Set<number>();
+    for (const insn of original) if (insn.jumpTarget !== undefined &&
+        (insn.opcode === Opcode.LOADB || isFastCall(insn.opcode) || insn.opcode === Opcode.FINCONSTRUCT)) {
+      for (let pc = insn.pc; pc <= insn.jumpTarget; pc++) shortWindowPcs.add(pc);
+    }
+    const truthTest = (pc: number) => {
+      const at = indexOf.get(pc);
+      if (at === undefined || shortWindowPcs.has(pc)) return undefined;
+      const insn = rewritten[at]!;
+      if (insn.opcode !== Opcode.JUMPIF && insn.opcode !== Opcode.JUMPIFNOT) return undefined;
+      const targets = successors(insn, original[at + 1]?.pc).map(thread);
+      if (targets.length !== 2) return undefined;
+      return { targets, key: [insn.opcode, insn.a, ...targets].join(":") };
+    };
+    const redirectEntry = (pc: number, target: number) => {
+      const index = indexOf.get(pc)!;
+      rewritten[index] = { ...rewritten[index]!, opcode: Opcode.JUMP, rawWord: encodeAd(Opcode.JUMP, 0, 0),
+        width: 1, aux: undefined, a: 0, jumpTarget: target, uses: [], defs: [] };
+    };
     const preparations = new Map<number, Array<{ entry: number; exit: number }>>();
     for (const [index, insn] of rewritten.entries()) {
       if (insn.opcode !== Opcode.FORNPREP || insn.jumpTarget === undefined || original[index + 1] === undefined) continue;
@@ -429,8 +448,17 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
       const target = insn.jumpTarget;
       if (entries.length === 1) {
         const prep = entries[0]!;
-        if (prep.entry !== target && equivalentEntries(prep.entry, target, insn.pc)) {
+        if (prep.entry !== target) {
+          if (!equivalentEntries(prep.entry, target, insn.pc)) continue;
           rewritten[index] = { ...insn, jumpTarget: prep.entry };
+        }
+        // A zero-trip or break path and normal exhaustion can land on copies
+        // of the same enclosing test even when the outer loop is reducible.
+        // Compare the tests before any close, call or other exit work.
+        const skipped = thread(prep.exit), exhausted = thread(original[index + 1]!.pc);
+        if (skipped !== exhausted) {
+          const test = truthTest(skipped);
+          if (test && test.key === truthTest(exhausted)?.key) redirectEntry(exhausted, skipped);
         }
         continue;
       }
@@ -444,8 +472,7 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
         rewritten[index] = { ...insn, jumpTarget: matching[0]!.entry };
       }
     }
-  }
-  if (!allocationSuffixesOnly && proto.locals.length === 0) {
+
     // A surviving interruptible backedge names the loop entry. Rejoin an
     // equivalent copied prelude, even if its prefix was appended to a
     // predecessor's straight instructions rather than a separate block.
@@ -475,11 +502,6 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
       const opcodeKey = (insn: DecodedInstruction) => `${insn.opcode}:${insn.jumpTarget === undefined
         ? insn.rawWord : insn.a}:${insn.aux ?? ""}`;
       const candidates = new Map<string, number[]>();
-      const shortWindowPcs = new Set<number>();
-      for (const insn of original) if (insn.jumpTarget !== undefined &&
-          (insn.opcode === Opcode.LOADB || isFastCall(insn.opcode) || insn.opcode === Opcode.FINCONSTRUCT)) {
-        for (let pc = insn.pc; pc <= insn.jumpTarget; pc++) shortWindowPcs.add(pc);
-      }
       for (const [idx, insn] of rewritten.entries()) {
         if (heads.has(insn.pc) || shortWindowPcs.has(insn.pc) || insn.pc === 0 || insn.opcode === Opcode.NOP ||
             insn.opcode === Opcode.JUMP || insn.opcode === Opcode.JUMPX) continue;
@@ -514,8 +536,7 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
         for (const c of entries) {
           const candidate = rewritten[c]!;
           if (!equivalentEntries(head, candidate.pc)) continue;
-          rewritten[c] = { ...candidate, opcode: Opcode.JUMP, rawWord: encodeAd(Opcode.JUMP, 0, 0),
-            width: 1, aux: undefined, a: 0, jumpTarget: head, uses: [], defs: [] };
+          redirectEntry(candidate.pc, head);
         }
       }
       // A peeled repeat iteration can dispatch directly to distinct SCC
@@ -633,28 +654,18 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
               graph!.reverse.get(pc)?.every(parent => parent === path[i])) &&
             graph!.forward.get(path.at(-1)!)?.every((target, i) => target === selected[i]) &&
             graph!.forward.get(path.at(-1)!)?.length === selected.length)) continue;
-        for (const pc of inside) {
-          const at = indexOf.get(pc)!;
-          const insn = rewritten[at]!;
-          rewritten[at] = { ...insn, opcode: Opcode.JUMP, rawWord: encodeAd(Opcode.JUMP, 0, 0),
-            width: 1, aux: undefined, a: 0, jumpTarget: canonical, uses: [], defs: [] };
-        }
+        for (const pc of inside) redirectEntry(pc, canonical);
         if (comparison) break;
         // Break and exhaustion of a nested loop can have separate copies of
         // the until test. After the restarts coincide, share the test only
         // when it reads the same register and both ordered destinations agree.
         const latches = new Map<string, number>();
         for (const pc of component) {
-          const at = indexOf.get(pc)!;
-          const insn = rewritten[at]!;
-          if (shortWindowPcs.has(pc) || (insn.opcode !== Opcode.JUMPIF && insn.opcode !== Opcode.JUMPIFNOT)) continue;
-          const targets = successors(insn, original[at + 1]?.pc).map(thread);
-          if (targets.length !== 2 || !targets.includes(canonical) || targets.some(target => component.has(target))) continue;
-          const key = [insn.opcode, insn.a, ...targets].join(":");
-          const prior = latches.get(key);
-          if (prior === undefined) latches.set(key, pc);
-          else rewritten[at] = { ...insn, opcode: Opcode.JUMP, rawWord: encodeAd(Opcode.JUMP, 0, 0),
-            width: 1, aux: undefined, a: 0, jumpTarget: prior, uses: [], defs: [] };
+          const test = truthTest(pc);
+          if (!test || !test.targets.includes(canonical) || test.targets.some(target => component.has(target))) continue;
+          const prior = latches.get(test.key);
+          if (prior === undefined) latches.set(test.key, pc);
+          else redirectEntry(pc, prior);
         }
         break;
       }
