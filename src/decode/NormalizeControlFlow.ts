@@ -564,6 +564,32 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
     if (tail === undefined || !leadsToStep(insns[tail]!, step)) return undefined;
     return {key: [constant.rawWord, fast.rawWord, callee.rawWord, callee.aux, args.rawWord, call.rawWord].join(":"), tail};
   };
+  // Keep the fixed fast-call packet adjacent to the following fresh REF
+  // initializer. Both the successful and ordinary call paths subsequently
+  // initialize the same cell, then enter one proved continuation.
+  const fastRefInitializer = (at: number, step: DecodedInstruction):
+    {key: string; tail: number} | undefined => {
+    const [fast, arg1, arg2, callee, call] = insns.slice(at, at + 5);
+    if (fast?.opcode !== Opcode.FASTCALL2K || fast.jumpTarget === undefined ||
+        arg1?.opcode !== Opcode.MOVE || arg1.b !== fast.b ||
+        arg2?.opcode !== Opcode.LOADK || arg2.d !== fast.aux ||
+        callee?.opcode !== Opcode.GETIMPORT || call?.opcode !== Opcode.CALL ||
+        call.a !== callee.a || call.b !== 3 || call.c !== 1 || arg1.a !== call.a + 1 || arg2.a !== call.a + 2 ||
+        index.get(fast.jumpTarget) !== at + 5 || insns.slice(at + 1, at + 5).some(i => targets.has(i.pc))) return undefined;
+    const afterCall = skip(at + 5);
+    if (afterCall === undefined) return undefined;
+    const [init, creation, cap] = insns.slice(afterCall, afterCall + 3);
+    if (init?.opcode !== Opcode.LOADN || init.a !== call.a || init.a <= step.a + 2 ||
+        creation?.opcode !== Opcode.NEWCLOSURE || creation.a === init.a ||
+        cap?.opcode !== Opcode.CAPTURE || cap.capture?.type !== CaptureType.REF ||
+        cap.capture.source !== init.a ||
+        prototypes[proto.childProtoIds[creation.d] ?? -1]?.numUpvalues !== 1 ||
+        targets.has(creation.pc) || targets.has(cap.pc)) return undefined;
+    const tail = skip(afterCall + 3);
+    if (tail === undefined || !leadsToStep(insns[tail]!, step)) return undefined;
+    return {key: [fast.rawWord, fast.aux, arg1.rawWord, arg2.rawWord, callee.rawWord, callee.aux,
+      call.rawWord, init.rawWord, creation.rawWord, cap.rawWord].join(":"), tail};
+  };
   const comparison = (at: number | undefined): string | undefined => {
     if (at === undefined) return undefined;
     const test = insns[at];
@@ -688,6 +714,13 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
       if (!repeated) continue;
       matching = candidates.filter(first => {
         const entry = methodCall(first, step);
+        return entry?.key === repeated.key && entry.tail === repeated.tail;
+      });
+    } else if (insns[repeatedAt]?.opcode === Opcode.FASTCALL2K) {
+      const repeated = fastRefInitializer(repeatedAt, step);
+      if (!repeated) continue;
+      matching = candidates.filter(first => {
+        const entry = fastRefInitializer(first, step);
         return entry?.key === repeated.key && entry.tail === repeated.tail;
       });
     } else if (insns[repeatedAt]?.opcode === Opcode.GETTABLE) {
