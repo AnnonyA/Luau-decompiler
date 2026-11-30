@@ -26,6 +26,7 @@ function closeLifetimes(body: Block, fold: boolean): void {
   if (pressure >= 128) {
     coalesceAdjacentResultAliases(body);
     foldAdjacentFirstOperands(body);
+    coalesceScalarResultChains(body);
   }
   if (fold || pressure >= 128) {
     inlineArgumentLiterals(body);
@@ -35,6 +36,55 @@ function closeLifetimes(body: Block, fold: boolean): void {
   const count = body.statements.reduce((n, s) => n + (s.kind === 'local' ? s.names.length : s.kind === 'function-decl' && s.local ? 1 : 0), 0);
   if (count < 128) return;
   closeCompletedIntervals(body);
+}
+
+/** A scalar result chain can keep using one lexical slot. The previous
+ * value's only use is the next initializer; the overwrite occurs after that
+ * initializer has evaluated exactly where it did before. This breaks spans of
+ * overlapping lifetimes without nesting every expression or moving any effect. */
+function coalesceScalarResultChains(body: Block): void {
+  const {bindings} = analyzeBindings(body);
+  const positions = new Map(body.statements.map((statement, index) => [statement, index]));
+  const spellings = new Map<string, number>();
+  for (const binding of bindings) spellings.set(binding.name, (spellings.get(binding.name) ?? 0) + 1);
+  const byDeclaration = new Map<Statement, LexicalBinding>();
+  const byRead = new Map<Expression, LexicalBinding>();
+  for (const binding of bindings) {
+    const declaration = binding.declaration;
+    if (binding.scope !== body || declaration.kind !== 'local' || declaration.names.length !== 1 ||
+        declaration.values.length !== 1 || declaration.types?.[0] !== undefined || binding.captured ||
+        binding.writes.length || binding.reads.length !== 1 || binding.reads[0]!.scope !== body ||
+        binding.reads[0]!.declarationRoot || spellings.get(binding.name) !== 1) continue;
+    byDeclaration.set(declaration, binding);
+    byRead.set(binding.reads[0]!.node, binding);
+  }
+  const slots = new Map<LexicalBinding, string>();
+  const assignments = new Map<Statement, Statement>();
+  for (const declaration of body.statements) {
+    if (declaration.kind !== 'local') continue;
+    const current = byDeclaration.get(declaration);
+    const expression = declaration.values[0];
+    // Remain in scalar context and reject logical operators, where a future
+    // extension must account for conditional operand consumption separately.
+    if (!current || expression?.kind !== 'binary' || expression.op === 'and' || expression.op === 'or') continue;
+    const previous = byRead.get(expression.left);
+    if (!previous || previous.reads[0]!.statement !== declaration ||
+        !(positions.get(previous.declaration as Statement)! < positions.get(declaration)!)) continue;
+    // The retained local's initializer must not bear an observable function
+    // name or rely on Luau's open-result semantics.
+    const firstValue = (previous.declaration as Extract<Statement, {kind:'local'}>).values[0]!;
+    if (firstValue.kind !== 'binary' || firstValue.op === 'and' || firstValue.op === 'or') continue;
+    const name = slots.get(previous) ?? previous.name;
+    slots.set(current, name);
+    assignments.set(declaration, {kind: 'assign', targets: [{kind: 'identifier', name}], values: declaration.values});
+  }
+  if (!assignments.size) return;
+  for (const [binding, name] of slots) {
+    // The retained spelling is unique even inside nested blocks. Its new
+    // references cannot resolve to any other local or parameter.
+    binding.reads[0]!.node.name = name;
+  }
+  body.statements = body.statements.map(statement => assignments.get(statement) ?? statement);
 }
 
 function closeCompletedIntervals(body: Block): void {
