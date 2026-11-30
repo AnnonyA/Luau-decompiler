@@ -473,11 +473,16 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
       // NAMECALL installs the receiver and method together, and may use
       // metamethod dispatch. Keep its exact adjacent CALL as one packet.
       const call = insns[end];
-      if (call?.opcode !== Opcode.CALL || call.a !== i.a || call.b !== 2 ||
-          call.c !== 2 || targets.has(call.pc)) return undefined;
+      if (call?.opcode !== Opcode.CALL || call.a !== i.a || call.b < 2 ||
+          call.c === 0 || targets.has(call.pc)) return undefined;
       end++;
       significant = true;
-    } else if (i.opcode === Opcode.GETGLOBAL || i.opcode === Opcode.GETTABLEKS) {
+    } else if (i.opcode === Opcode.CALL) {
+      // Without a proved producer the open end of a call does not fit this
+      // bounded packet. Fixed frames keep every callee and effect in order.
+      if (i.b === 0 || i.c === 0) return undefined;
+      significant = true;
+    } else if (i.opcode === Opcode.GETGLOBAL || i.opcode === Opcode.GETIMPORT || i.opcode === Opcode.GETTABLEKS) {
       significant = true; // may consult the environment or a metamethod
     } else if (i.opcode !== Opcode.MOVE && i.opcode !== Opcode.LOADN && i.opcode !== Opcode.LOADK &&
         i.opcode !== Opcode.LOADKX && i.opcode !== Opcode.LOADNIL && i.opcode !== Opcode.ADD &&
@@ -486,7 +491,7 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
   };
   const sharesPeeledOpening = (first: number, repeated: number, step: DecodedInstruction): boolean => {
     let f=first, r=repeated, significant=false;
-    for (let n=0;n<=8;n++) {
+    for (let n=0;n<=12;n++) {
       const left=skip(f), right=skip(r);
       if (left === undefined || right === undefined) return false;
       if (left === right) return significant && left !== first && left !== repeated && leadsToStep(insns[left]!,step);
@@ -843,7 +848,8 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
         const entry = methodCall(first, step);
         return entry?.key === repeated.key && entry.tail === repeated.tail;
       });
-    } else if (insns[repeatedAt]?.opcode === Opcode.NAMECALL || insns[repeatedAt]?.opcode === Opcode.MULK) {
+    } else if (insns[repeatedAt]?.opcode === Opcode.NAMECALL || insns[repeatedAt]?.opcode === Opcode.MULK ||
+        insns[repeatedAt]?.opcode === Opcode.GETIMPORT) {
       matching = candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step));
     } else if (insns[repeatedAt]?.opcode === Opcode.FASTCALL2 || insns[repeatedAt]?.opcode === Opcode.FASTCALL2K) {
       const repeated = fastRefInitializer(repeatedAt, step);
