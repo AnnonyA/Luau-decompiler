@@ -4259,7 +4259,38 @@ class SourceBuilder {
         return [{ kind: "local", names, values: [source.expression] }];
       }
     }
-    return this.define(insn.a, this.readRegister(insn.b, insn), insn);
+    // A pin borrowed by a parameter can outlive a later branch-local reuse
+    // of the scratch register. Save the copied value before the split, not
+    // under one alternative's scope (whose env is rolled back at its join).
+    const freezeCopy = Boolean(source?.pinned && source.name && !source.forwardRef && !source.alias &&
+      insn.a < this.proto.numParams && insn.b >= this.proto.numParams && this.aliasedParameterOutlivesScratch(insn));
+    return this.define(insn.a, this.readRegister(insn.b, insn), insn, freezeCopy);
+  }
+
+  private aliasedParameterOutlivesScratch(move: DecodedInstruction): boolean {
+    const start = this.ir.cfg.blockOfPc.get(move.pc);
+    if (start === undefined) return false;
+    const visited = new Set<string>();
+    const work = [{id:start, after:move.pc, overwritten:false}];
+    while (work.length && visited.size < 40) {
+      const {id,after,overwritten} = work.pop()!;
+      const key = `${id}:${after}:${overwritten}`;
+      if (visited.has(key)) continue;
+      visited.add(key);
+      const block = this.ir.cfg.blocks[id]!;
+      let dirty = overwritten, killed = false;
+      for (let i = firstInstructionAtOrAfter(block.instructions, after + 1); i < block.instructions.length; i++) {
+        const insn = block.instructions[i]!;
+        if (dirty && insn.uses.includes(move.a) && !isFakeUse(insn.opcode)) return true;
+        if (insn.defs.includes(move.a) || (insn.call && insn.a <= move.a) ||
+            (insn.opcode === Opcode.GETVARARGS && insn.b === 0 && insn.a <= move.a)) { killed = true; break; }
+        if (insn.defs.includes(move.b) ||
+            (insn.call?.resultCount === "multret" && insn.a <= move.b) ||
+            (insn.opcode === Opcode.GETVARARGS && insn.b === 0 && insn.a <= move.b)) dirty = true;
+      }
+      if (!killed) for (const next of block.successors) work.push({id:next,after:-1,overwritten:dirty});
+    }
+    return false;
   }
 
   // -------------------------------------------------------- tables details
