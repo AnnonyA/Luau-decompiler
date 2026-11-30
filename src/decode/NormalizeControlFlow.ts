@@ -664,28 +664,8 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
   // literal. The value must be discarded or overwritten before observation,
   // and there must be no pre-existing open cell for its destination.
   let templateCfg: ReturnType<typeof buildControlFlowGraph> | undefined;
-  const templateIsPrivate = (entry: DecodedInstruction, stepAt: number): boolean => {
+  const templateHasNoOpenRef = (entry: DecodedInstruction): boolean => {
     const reg = entry.a;
-    let at: number | undefined = stepAt + 1;
-    let killed = false;
-    for (let budget = 0; budget < 12 && at !== undefined; budget++) {
-      const i: DecodedInstruction | undefined = insns[at];
-      if (!i) break;
-      if (i.opcode === Opcode.JUMP || i.opcode === Opcode.JUMPBACK || i.opcode === Opcode.JUMPX) {
-        at = index.get(i.jumpTarget!);
-        continue; // Inspect the edge, but leave the interrupt check intact.
-      }
-      if (i.opcode === Opcode.RETURN) {
-        killed = i.b !== 0 && !i.uses.includes(reg);
-        break;
-      }
-      if (i.opcode !== Opcode.NOP && i.opcode !== Opcode.LOADNIL && i.opcode !== Opcode.LOADN &&
-          i.opcode !== Opcode.LOADK && i.opcode !== Opcode.LOADKX &&
-          (i.opcode !== Opcode.LOADB || i.c !== 0)) break;
-      if (i.defs.includes(reg)) { killed = true; break; }
-      at++;
-    }
-    if (!killed) return false;
     if (!insns.some(i => i.capture?.type === CaptureType.REF && i.capture.source === reg)) return true;
     const cfg = templateCfg ??= buildControlFlowGraph(proto);
     const home = cfg.blockOfPc.get(entry.pc);
@@ -709,6 +689,93 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
       if (!closed) for (const id of block.predecessors) work.push({id, limit: Infinity});
     }
     return true;
+  };
+  const privateTemplateThroughTail = (entry: DecodedInstruction, tail: DecodedInstruction): boolean => {
+    if (!templateHasNoOpenRef(entry)) return false;
+    const cfg = templateCfg ??= buildControlFlowGraph(proto), reg = entry.a;
+    const home = cfg.blockOfPc.get(tail.pc);
+    if (home === undefined) return false;
+    const work = [{id:home,start:tail.pc}], seen=new Set<string>();
+    let budget=640;
+    while (work.length) {
+      const {id,start}=work.pop()!;
+      const key=id+":"+start;
+      if (seen.has(key)) continue;
+      if (seen.size >= 64) return false;
+      seen.add(key);
+      const b=cfg.blocks[id]!;
+      if (b.unreachable) continue;
+      let killed=false;
+      let previous: DecodedInstruction | undefined;
+      for (let n=0;n<b.instructions.length;n++) {
+        const i=b.instructions[n]!;
+        if (i.pc < start) continue;
+        if (--budget<0 || i.uses.includes(reg) ||
+            (i.capture && i.capture.type!==CaptureType.UPVAL && i.capture.source===reg) ||
+            i.opcode===Opcode.NATIVECALL || i.opcode===Opcode.BREAK) return false;
+        if (isFastCall(i.opcode)) {
+          // Treat the atom as both paths, not as one run of the fallback.
+          // Neither operand frame may read the old slot; a write in only
+          // the fallback does not establish a kill on the fast path.
+          const end=b.instructions.findIndex((x,k)=>k>n && x.pc===i.jumpTarget);
+          if (end<=n+1 || end>n+8) return false;
+          const call=b.instructions[end-1]!;
+          const pack=b.instructions[end-2]!;
+          if (call.opcode!==Opcode.CALL || call.c===0 ||
+              (call.b===0 && (i.opcode!==Opcode.FASTCALL1 || !proto.isVararg ||
+                pack.opcode!==Opcode.GETVARARGS || pack.b!==0 || pack.a<call.a+1 || pack.a>reg)) ||
+              b.instructions.slice(n+1,end).some(x=>x.uses.includes(reg) ||
+                (x!==call && x.opcode!==Opcode.MOVE && x.opcode!==Opcode.LOADK && x.opcode!==Opcode.GETIMPORT &&
+                  (x!==pack || call.b!==0 || x.opcode!==Opcode.GETVARARGS)))) return false;
+          if (call.defs.includes(reg)) {killed=true;break;}
+          n=end-1;
+          previous=call;
+          continue;
+        }
+        const open = i.call?.argumentCount==="multret" ? i.a+1 :
+          i.opcode===Opcode.SETLIST && i.c===0 ? i.b : i.opcode===Opcode.RETURN && i.b===0 ? i.a : undefined;
+        // Below the old slot, an adjacent open producer supplies a new
+        // pack. If it is short the slot is not read; if it is long the
+        // value read there belongs to the new pack, not the old template.
+        if (open !== undefined && open <= reg && (!previous ||
+            (previous.call?.resultCount !== "multret" && (previous.opcode!==Opcode.GETVARARGS || previous.b!==0)) ||
+            previous.a<open || previous.a>reg)) return false;
+        if (i.opcode===Opcode.RETURN ||
+            (i.defs.includes(reg) && i.call?.resultCount!=="multret" &&
+              !(i.opcode===Opcode.GETVARARGS && i.b===0) && i.opcode!==Opcode.FORGLOOP)) {
+          killed=true; break;
+        }
+        previous=i;
+      }
+      if (!killed) {
+        if (!b.successors.length) return false;
+        for (const id of b.successors) work.push({id,start:0});
+      }
+    }
+    return true;
+  };
+  const templateIsPrivate = (entry: DecodedInstruction, stepAt: number): boolean => {
+    const reg = entry.a;
+    let at: number | undefined = stepAt + 1;
+    let killed = false;
+    for (let budget = 0; budget < 12 && at !== undefined; budget++) {
+      const i: DecodedInstruction | undefined = insns[at];
+      if (!i) break;
+      if (i.opcode === Opcode.JUMP || i.opcode === Opcode.JUMPBACK || i.opcode === Opcode.JUMPX) {
+        at = index.get(i.jumpTarget!);
+        continue; // Inspect the edge, but leave the interrupt check intact.
+      }
+      if (i.opcode === Opcode.RETURN) {
+        killed = i.b !== 0 && !i.uses.includes(reg);
+        break;
+      }
+      if (i.opcode !== Opcode.NOP && i.opcode !== Opcode.LOADNIL && i.opcode !== Opcode.LOADN &&
+          i.opcode !== Opcode.LOADK && i.opcode !== Opcode.LOADKX &&
+          (i.opcode !== Opcode.LOADB || i.c !== 0)) break;
+      if (i.defs.includes(reg)) { killed = true; break; }
+      at++;
+    }
+    return killed && templateHasNoOpenRef(entry);
   };
   const groups = new Map<number, number[]>();
   for (const [at, prep] of insns.entries()) {
@@ -753,12 +820,15 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
       // the instruction with NEWCLOSURE or equate different template slots.
       const repeated = insns[repeatedAt]!;
       const template = proto.constants[repeated.d];
+      const tail = skip(repeatedAt + 1);
       if (template?.kind !== "closure" || prototypes[template.protoId]?.numUpvalues !== 0 ||
-          repeated.a <= step.a + 2 || skip(repeatedAt + 1) !== at ||
-          !templateIsPrivate(repeated, at)) continue;
+          repeated.a <= step.a + 2 || tail === undefined || !leadsToStep(insns[tail]!,step)) continue;
+      const isPrivate = (entry: DecodedInstruction) => tail === at
+        ? templateIsPrivate(entry, at) : privateTemplateThroughTail(entry, insns[tail]!);
+      if (!isPrivate(repeated)) continue;
       matching = candidates.filter(first => {
         const entry = insns[first]!;
-        return entry.rawWord === repeated.rawWord && skip(first + 1) === at && templateIsPrivate(entry, at);
+        return entry.rawWord === repeated.rawWord && skip(first + 1) === tail && isPrivate(entry);
       });
     } else if (insns[repeatedAt]?.opcode === Opcode.GETGLOBAL) {
       const repeated = calleeLookup(repeatedAt, step);
