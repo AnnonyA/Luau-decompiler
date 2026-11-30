@@ -440,6 +440,33 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
         insns[skip(tail + 2) ?? -1] !== step) return undefined;
     return {key: [creation.rawWord, cap.rawWord].join(":"), tail};
   };
+  // A repeated fresh REF closure can update its enclosing scalar before
+  // reaching the same physical guard. Keep the allocation and the update
+  // in order; the guard's successors (including exits) are never rewritten.
+  let guardCfg: ReturnType<typeof buildControlFlowGraph> | undefined;
+  let guardDom: ReturnType<typeof computeDominators> | undefined;
+  const refClosureGuard = (at: number, step: DecodedInstruction):
+    {key: string; tail: number} | undefined => {
+    const [create, cap, update, value] = insns.slice(at, at + 4);
+    if (create?.opcode !== Opcode.NEWCLOSURE || cap?.opcode !== Opcode.CAPTURE ||
+        cap.capture?.type !== CaptureType.REF || create.a <= step.a + 2 ||
+        cap.capture.source >= step.a || update?.opcode !== Opcode.SUBK ||
+        update.a !== cap.capture.source || update.b !== update.a || value?.opcode !== Opcode.LOADK ||
+        value.a <= step.a + 2 || value.a === create.a ||
+        prototypes[proto.childProtoIds[create.d] ?? -1]?.numUpvalues !== 1 ||
+        insns.slice(at + 1, at + 4).some(i => targets.has(i.pc))) return undefined;
+    const tail = skip(at + 4);
+    if (tail === undefined) return undefined;
+    const condition = insns[tail];
+    if (condition?.opcode !== Opcode.JUMPIFLT || condition.a !== value.a ||
+        condition.aux !== cap.capture.source || condition.jumpTarget === undefined) return undefined;
+    const cfg = guardCfg ??= buildControlFlowGraph(proto);
+    const dom = guardDom ??= computeDominators(cfg);
+    const head = cfg.blockOfPc.get(condition.pc), latch = cfg.blockOfPc.get(step.pc);
+    if (head === undefined || latch === undefined || cfg.blocks[head]!.unreachable ||
+        cfg.blocks[latch]!.unreachable || !dom.dominates(head, latch)) return undefined;
+    return {key:[create.rawWord,cap.rawWord,update.rawWord,value.rawWord].join(":"), tail};
+  };
   // Some peeled bodies create a fresh iteration cell and also borrow an
   // enclosing open cell. Both copies must have the same ordered effects
   // up to the one close that ends only the iteration cell at the step.
@@ -601,8 +628,9 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
       matching = candidates.filter(first => comparison(first) === test);
     } else if (insns[repeatedAt]?.opcode === Opcode.NEWCLOSURE) {
       const single = valueClosure(repeatedAt, step);
-      const match = single ? valueClosure : chainedValueClosure;
-      const repeated = single ?? match(repeatedAt, step);
+      const pair = single ? undefined : chainedValueClosure(repeatedAt, step);
+      const match = single ? valueClosure : pair ? chainedValueClosure : refClosureGuard;
+      const repeated = single ?? pair ?? match(repeatedAt, step);
       if (!repeated) continue;
       matching = candidates.filter(first => {
         const entry = match(first, step);
