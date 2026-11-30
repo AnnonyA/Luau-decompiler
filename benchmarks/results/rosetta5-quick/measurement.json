@@ -1,0 +1,31 @@
+{
+  "rosettaRepository": "https://github.com/Scrensayol/rosetta",
+  "rosettaRevision": "5806735e41e6ecfe236991bc06bffabb35459dd7",
+  "suiteHash": "129598ee2db56d2e",
+  "tier": "quick",
+  "profiles": [
+    "O0g1",
+    "O1g1",
+    "O2g1",
+    "O0g2",
+    "O1g2",
+    "O2g2"
+  ],
+  "baseline": {
+    "engineRevision": "0b4a3af65e60e172765af8b622eedef69f9885a8",
+    "equivalentMainRevision": "2c35746514b4de4ab8930197fe7b7c722529fd06",
+    "report": "baseline.json",
+    "sha256": "ce61dc52723622e4fd46d550314665df5df0de93656f5f53a8afc011fd5ff9a5"
+  },
+  "candidate": {
+    "engineRevision": "ca235b600f44d373a3476d0676287466a7a9a677",
+    "report": "candidate.json",
+    "sha256": "72e3c24a48470070cb97306f2b2035d33df1b93e8ef6e63f3bec13f73b31e604"
+  },
+  "reproduction": {
+    "workingDirectory": "Rosetta checkout at rosettaRevision",
+    "build": "cargo build --release --locked",
+    "engineBuild": "npm ci && npm run build",
+    "command": "RAYON_NUM_THREADS=3 target/release/rosetta bench --tier quick --decompiler 'annonyA=node /absolute/path/to/Luau-Decompiler/dist/cli.js decompile {}' --version annonyA=ca235b600f44d373a3476d0676287466a7a9a677 --out results --gallery"
+  }
+}
