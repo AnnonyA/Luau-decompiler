@@ -825,15 +825,29 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
       // the instruction with NEWCLOSURE or equate different template slots.
       const repeated = insns[repeatedAt]!;
       const template = proto.constants[repeated.d];
-      const tail = skip(repeatedAt + 1);
       if (template?.kind !== "closure" || prototypes[template.protoId]?.numUpvalues !== 0 ||
-          repeated.a <= step.a + 2 || tail === undefined || !leadsToStep(insns[tail]!,step)) continue;
-      const isPrivate = (entry: DecodedInstruction) => tail === at
-        ? templateIsPrivate(entry, at) : privateTemplateThroughTail(entry, insns[tail]!);
-      if (!isPrivate(repeated)) continue;
+          repeated.a <= step.a + 2) continue;
       matching = candidates.filter(first => {
         const entry = insns[first]!;
-        return entry.rawWord === repeated.rawWord && skip(first + 1) === tail && isPrivate(entry);
+        if (entry.rawWord !== repeated.rawWord) return false;
+        let left=first+1,right=repeatedAt+1;
+        for (let n=0;n<=6;n++) {
+          const l=skip(left),r=skip(right);
+          if (l===undefined || r===undefined) return false;
+          if (l===r) {
+            if (!leadsToStep(insns[l]!,step)) return false;
+            const privateAt=(source:DecodedInstruction)=>l===at
+              ? templateIsPrivate(source,at) : privateTemplateThroughTail(source,insns[l]!);
+            return privateAt(entry) && privateAt(repeated);
+          }
+          const x=insns[l]!,y=insns[r]!;
+          if (x.rawWord!==y.rawWord || x.aux!==y.aux || x.a===entry.a ||
+              (x.opcode!==Opcode.LOADN && x.opcode!==Opcode.LOADK && x.opcode!==Opcode.LOADKX &&
+                x.opcode!==Opcode.LOADNIL && (x.opcode!==Opcode.LOADB || x.c!==0))) return false;
+          left=l+1;
+          right=r+1;
+        }
+        return false;
       });
     } else if (insns[repeatedAt]?.opcode === Opcode.GETGLOBAL) {
       const repeated = calleeLookup(repeatedAt, step);
