@@ -529,6 +529,56 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
     if (fall === undefined || taken === undefined || fall === taken) return undefined;
     return [test.opcode, test.a, test.aux, fall, taken].join(":");
   };
+  // Do not make an escaping template look like an ordinary fresh source
+  // literal. The value must be discarded or overwritten before observation,
+  // and there must be no pre-existing open cell for its destination.
+  let templateCfg: ReturnType<typeof buildControlFlowGraph> | undefined;
+  const templateIsPrivate = (entry: DecodedInstruction, stepAt: number): boolean => {
+    const reg = entry.a;
+    let at: number | undefined = stepAt + 1;
+    let killed = false;
+    for (let budget = 0; budget < 12 && at !== undefined; budget++) {
+      const i: DecodedInstruction | undefined = insns[at];
+      if (!i) break;
+      if (i.opcode === Opcode.JUMP || i.opcode === Opcode.JUMPBACK || i.opcode === Opcode.JUMPX) {
+        at = index.get(i.jumpTarget!);
+        continue; // Inspect the edge, but leave the interrupt check intact.
+      }
+      if (i.opcode === Opcode.RETURN) {
+        killed = i.b !== 0 && !i.uses.includes(reg);
+        break;
+      }
+      if (i.opcode !== Opcode.NOP && i.opcode !== Opcode.LOADNIL && i.opcode !== Opcode.LOADN &&
+          i.opcode !== Opcode.LOADK && i.opcode !== Opcode.LOADKX &&
+          (i.opcode !== Opcode.LOADB || i.c !== 0)) break;
+      if (i.defs.includes(reg)) { killed = true; break; }
+      at++;
+    }
+    if (!killed) return false;
+    if (!insns.some(i => i.capture?.type === CaptureType.REF && i.capture.source === reg)) return true;
+    const cfg = templateCfg ??= buildControlFlowGraph(proto);
+    const home = cfg.blockOfPc.get(entry.pc);
+    if (home === undefined) return false;
+    const work = [{id: home, limit: entry.pc}], seen = new Set<string>();
+    while (work.length) {
+      const {id, limit} = work.pop()!;
+      const key = id + ":" + limit;
+      if (seen.has(key)) continue;
+      if (seen.size >= 48) return false;
+      seen.add(key);
+      const block = cfg.blocks[id]!;
+      if (block.unreachable) continue;
+      let closed = false;
+      for (let n = block.instructions.length - 1; n >= 0; n--) {
+        const i = block.instructions[n]!;
+        if (i.pc >= limit) continue;
+        if (i.opcode === Opcode.CLOSEUPVALS && i.a <= reg) { closed = true; break; }
+        if (i.capture?.type === CaptureType.REF && i.capture.source === reg) return false;
+      }
+      if (!closed) for (const id of block.predecessors) work.push({id, limit: Infinity});
+    }
+    return true;
+  };
   const groups = new Map<number, number[]>();
   for (const [at, prep] of insns.entries()) {
     if (prep.opcode !== Opcode.FORNPREP || !insns[at + 1]) continue;
@@ -564,6 +614,19 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
       matching = candidates.filter(first => {
         const entry = refClosureStore(first, step);
         return entry?.key === repeated.key && entry.tail === repeated.tail;
+      });
+    } else if (insns[repeatedAt]?.opcode === Opcode.DUPCLOSURE) {
+      // The VM chooses the closure from this very same constant entry and
+      // compares its environment to the current closure. Do not replace
+      // the instruction with NEWCLOSURE or equate different template slots.
+      const repeated = insns[repeatedAt]!;
+      const template = proto.constants[repeated.d];
+      if (template?.kind !== "closure" || prototypes[template.protoId]?.numUpvalues !== 0 ||
+          repeated.a <= step.a + 2 || skip(repeatedAt + 1) !== at ||
+          !templateIsPrivate(repeated, at)) continue;
+      matching = candidates.filter(first => {
+        const entry = insns[first]!;
+        return entry.rawWord === repeated.rawWord && skip(first + 1) === at && templateIsPrivate(entry, at);
       });
     } else if (insns[repeatedAt]?.opcode === Opcode.GETGLOBAL) {
       const repeated = calleeLookup(repeatedAt, step);
