@@ -1,4 +1,5 @@
 import { isReservedKeyword } from "../reconstruct/Naming.js";
+import { computeDominators } from "../cfg/Dominators.js";
 import { buildControlFlowGraph } from "../cfg/ControlFlowGraph.js";
 import { layoutControlFlow } from "./ControlFlowLayout.js";
 import { decodeCodeStream, type DecodedInstruction } from "./DecodedInstruction.js";
@@ -30,7 +31,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const laidOutNormalized = laidOut !== compact && normalizedLayout.locals.length === 0 && normalizedLayout.feedback.length === 0 &&
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
-    const normalized = factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(laidOutNormalized))), module.prototypes));
+    const normalized = linkInvariantNumericGuard(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(laidOutNormalized))), module.prototypes)));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
@@ -552,6 +553,69 @@ function factorOpenArgumentEntries(proto: Prototype): Prototype {
     return {...proto, code,instructions};
   }
   return proto;
+}
+
+/** A numeric step can revisit a dispatch guard whose operand was fixed in
+ * that preparation and never changes on any route back to the step. Prove
+ * the selected branch is exactly the first-trip entry; do not globally seed
+ * or fold the real loop's guard. Other entries keep the original test. */
+function linkInvariantNumericGuard(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i => i.opcode === Opcode.FORNLOOP)) return proto;
+  const targetPcs = new Map(proto.instructions.map(i => [i.pc, i]));
+  const eligible = proto.instructions.some(i => {
+    if (i.opcode !== Opcode.FORNLOOP) return false;
+    const opcode = targetPcs.get(i.jumpTarget ?? -1)?.opcode;
+    return opcode === Opcode.JUMPIF || opcode === Opcode.JUMPIFNOT;
+  });
+  if (!eligible) return proto;
+  const cfg = buildControlFlowGraph(proto), dom = computeDominators(cfg);
+  const captured = new Set(proto.instructions.flatMap(i => i.capture?.type === CaptureType.REF ? [i.capture.source] : []));
+  const pinned = new Set<number>();
+  for (const i of proto.instructions) if (i.jumpTarget !== undefined &&
+      (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT))
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  const preps = cfg.blocks.filter(block => !block.unreachable && block.instructions.at(-1)?.opcode === Opcode.FORNPREP);
+  let code: Uint32Array | undefined;
+  for (const block of cfg.blocks) {
+    const step = block.instructions.at(-1);
+    if (block.unreachable || step?.opcode !== Opcode.FORNLOOP || block.branch === undefined ||
+        step.jumpTarget === undefined || pinned.has(step.pc)) continue;
+    const testBlock = cfg.blocks[block.branch]!, test = testBlock.instructions[0];
+    if (!test || testBlock.instructions.length !== 1 ||
+        (test.opcode !== Opcode.JUMPIF && test.opcode !== Opcode.JUMPIFNOT) || test.a >= step.a ||
+        captured.has(test.a) || pinned.has(test.pc)) continue;
+    const candidates = preps.filter(prep => dom.dominates(prep.id, block.id) &&
+        prep.instructions.at(-1)!.a === step.a && prep.fallthrough !== undefined);
+    for (const prep of candidates) {
+      const state: Facts = new Map();
+      for (const insn of prep.instructions) transfer(insn, state, proto, captured);
+      if (!state.has(test.a)) continue;
+      const direction = branchOf(test, state, proto);
+      const firstTrip = prep.fallthrough;
+      if (firstTrip === undefined || (direction ? testBlock.branch : testBlock.fallthrough) !== firstTrip) continue;
+      const seen = new Set<number>(), todo = [block.id];
+      let safe = true;
+      while (todo.length) {
+        const id = todo.pop()!;
+        if (id === prep.id || seen.has(id) || cfg.blocks[id]!.unreachable) continue;
+        if (seen.size >= 64 || !dom.dominates(prep.id, id) || cfg.blocks[id]!.instructions.some(insn =>
+            insn.defs.includes(test.a) || (insn.call && insn.a <= test.a) ||
+            (insn.opcode === Opcode.GETVARARGS && insn.b === 0 && insn.a <= test.a))) { safe = false; break; }
+        seen.add(id);
+        todo.push(...cfg.blocks[id]!.predecessors);
+      }
+      if (!safe) continue;
+      const head = cfg.blocks[firstTrip]!.startPc, offset = head - step.pc - 1;
+      if (head === step.jumpTarget || offset < -32768 || offset > 32767) continue;
+      code ??= proto.code.slice();
+      code[step.pc] = encodeAd(step.opcode, step.a, offset);
+      break;
+    }
+  }
+  if (!code) return proto;
+  const instructions = decodeCodeStream(code, proto.constants.length);
+  for (const [j,i] of instructions.entries()) i.originalPc = proto.instructions[j]!.originalPc ?? proto.instructions[j]!.pc;
+  return {...proto,code,instructions};
 }
 
 /** Source debug aliases can be nested (including inlined parameters).
