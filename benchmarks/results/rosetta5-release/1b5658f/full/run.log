@@ -1,0 +1,3 @@
+suite rosetta-5 full (16300d0b4cefd55f): 2077 programs at 6 profiles, ready in 5.3s
+  gallery: 0 failures -> results/full/luvex-full.gallery.json
+luvex: 12462/12462 (100.0%) | cases 330/330, limits 36/36, libraries 96/96, generated 6000/6000, mutants 6000/6000 | same calls on 12273/12462 passes | 3326.4s -> results/full/luvex-full.json
