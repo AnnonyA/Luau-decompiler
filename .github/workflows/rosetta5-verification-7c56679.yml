@@ -1,4 +1,4 @@
-name: Rosetta 5 verification (e38373e)
+name: Rosetta 5 verification (990edba)
 on:
   push:
     branches: [verification/rosetta5-7c56679]
@@ -6,11 +6,11 @@ permissions:
   contents: read
 jobs:
   verify:
-    name: Official Full and Quick confirmation
+    name: Independent official Quick and Full confirmations
     runs-on: ubuntu-latest
     timeout-minutes: 330
     env:
-      ENGINE: e38373ebe4de6672999b7a08badb414299666ffd
+      ENGINE: 990edba96bf8f2e336f1738c6b22fd4346b77f06
       ROSETTA: 5806735e41e6ecfe236991bc06bffabb35459dd7
       RAYON_NUM_THREADS: "4"
     steps:
@@ -34,26 +34,45 @@ jobs:
       - name: Build unchanged official Rosetta
         working-directory: rosetta5
         run: cargo build --release --locked
-      - name: Full official tier and Quick confirmation
+      - name: Prepare exact-tier verification command
         shell: bash
         run: |
+          cat > "$RUNNER_TEMP/verify-tiers" <<'BASH'
+          #!/usr/bin/env bash
           set -uo pipefail
           test "$(git -C engine rev-parse HEAD)" = "$ENGINE" || exit 1
           test "$(git -C rosetta5 rev-parse HEAD)" = "$ROSETTA" || exit 1
           unset ROSETTA_TRANSFORM_OFF ROSETTA_TRANSFORM_ONLY LUAU_DECOMPILE_OPTS
+          round="$1"
           rc=0
-          for tier in full quick; do
-            out="$GITHUB_WORKSPACE/results/$tier"
+          for tier in quick full; do
+            if [[ "$round" == 2 ]]; then
+              jq -e '.score.total > 0 and .score.passed == .score.total' "results/round-1/$tier/luvex-$tier.json" >/dev/null || continue
+            fi
+            out="$GITHUB_WORKSPACE/results/round-$round/$tier"
             mkdir -p "$out"
             printf 'engine=%s\nrosetta=%s\nnode=%s\nworkers=%s\n' "$ENGINE" "$ROSETTA" "$(node -v)" "$RAYON_NUM_THREADS" > "$out/provenance.txt"
             rosetta5/target/release/rosetta bench --tier "$tier" --decompiler "luvex=node $GITHUB_WORKSPACE/engine/dist/cli.js decompile {}" --version "luvex=$ENGINE" --gallery --out "$out" |& tee "$out/run.log" || rc=1
+            printf 'Round %s, ' "$round" >> "$GITHUB_STEP_SUMMARY"
             jq -er '"\(.suite.tier): \(.score.passed)/\(.score.total) [\(.suite.hash)]"' "$out/luvex-$tier.json" >> "$GITHUB_STEP_SUMMARY" || rc=1
           done
           exit "$rc"
+          BASH
+      - name: Official Quick then Full
+        run: bash "$RUNNER_TEMP/verify-tiers" 1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rosetta5-e38373e
-          path: results/
+          name: rosetta5-990edba-first
+          path: results/round-1/
           if-no-files-found: error
+          retention-days: 30
+      - name: Confirm each complete passing tier
+        run: bash "$RUNNER_TEMP/verify-tiers" 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rosetta5-990edba-confirmation
+          path: results/round-2/
+          if-no-files-found: ignore
           retention-days: 30
