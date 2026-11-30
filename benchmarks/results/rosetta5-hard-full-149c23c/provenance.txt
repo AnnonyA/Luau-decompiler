@@ -1,0 +1,4 @@
+engine=149c23c942c92622e8c8db8110b5b0ddae196a32
+rosetta=5806735e41e6ecfe236991bc06bffabb35459dd7
+node=v22.23.5
+workers=2
