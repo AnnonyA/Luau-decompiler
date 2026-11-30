@@ -1,0 +1,59 @@
+name: Rosetta 5 verification (7c56679)
+on:
+  push:
+    branches: [verification/rosetta5-7c56679]
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: Official Full and Quick confirmation
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      ENGINE: 7c56679b86bca1de326f5771fbc3f523557469a5
+      ROSETTA: 5806735e41e6ecfe236991bc06bffabb35459dd7
+      RAYON_NUM_THREADS: "4"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ENGINE }}
+          path: engine
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Scrensayol/rosetta
+          ref: ${{ env.ROSETTA }}
+          path: rosetta5
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build pinned engine
+        working-directory: engine
+        run: npm ci && npm run build
+      - name: Build unchanged official Rosetta
+        working-directory: rosetta5
+        run: cargo build --release --locked
+      - name: Full official tier and Quick confirmation
+        shell: bash
+        run: |
+          set -uo pipefail
+          test "$(git -C engine rev-parse HEAD)" = "$ENGINE" || exit 1
+          test "$(git -C rosetta5 rev-parse HEAD)" = "$ROSETTA" || exit 1
+          unset ROSETTA_TRANSFORM_OFF ROSETTA_TRANSFORM_ONLY LUAU_DECOMPILE_OPTS
+          rc=0
+          for tier in full quick; do
+            out="$GITHUB_WORKSPACE/results/$tier"
+            mkdir -p "$out"
+            printf 'engine=%s\nrosetta=%s\nnode=%s\nworkers=%s\n' "$ENGINE" "$ROSETTA" "$(node -v)" "$RAYON_NUM_THREADS" > "$out/provenance.txt"
+            rosetta5/target/release/rosetta bench --tier "$tier" --decompiler "luvex=node $GITHUB_WORKSPACE/engine/dist/cli.js decompile {}" --version "luvex=$ENGINE" --gallery --out "$out" |& tee "$out/run.log" || rc=1
+            jq -er '"\(.suite.tier): \(.score.passed)/\(.score.total) [\(.suite.hash)]"' "$out/luvex-$tier.json" >> "$GITHUB_STEP_SUMMARY" || rc=1
+          done
+          exit "$rc"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rosetta5-7c56679
+          path: results/
+          if-no-files-found: error
+          retention-days: 30
