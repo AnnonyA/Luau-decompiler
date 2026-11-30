@@ -164,7 +164,7 @@ for (const [id, program] of Object.entries(programs)) {
 
 // These deliberately peeled CFGs are hand-assembled, so the original must
 // execute from the fixture bytes, not from an approximation in Luau.
-for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "fixed-iterator-join", "shared-fresh", "vararg-call", "peeled-fastcall", "peeled-namecall", "private-template-tail", "table-allocation-join", "close-only-prep", "fixed-call-frame", "template-scalar-preamble", "private-repeat-gate"]) {
+for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "fixed-iterator-join", "shared-fresh", "vararg-call", "peeled-fastcall", "peeled-namecall", "private-template-tail", "table-allocation-join", "close-only-prep", "fixed-call-frame", "template-scalar-preamble", "private-repeat-gate", "table-lookup-join"]) {
   test(`sealed control flow: ${id}`, async t => {
     const tempDir = await mkdtemp(join(tmpdir(), "luau-shared-call-"));
     t.after(() => rm(tempDir, { recursive: true, force: true }));
@@ -185,7 +185,8 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
       id === "close-only-prep" ? "close-only-numeric-prep" :
       id === "fixed-call-frame" ? "peeled-fixed-call-frame" :
       id === "template-scalar-preamble" ? "template-scalar-preamble" :
-      id === "private-repeat-gate" ? "shared-private-repeat-gate" : "shared-fixed-call";
+      id === "private-repeat-gate" ? "shared-private-repeat-gate" :
+      id === "table-lookup-join" ? "table-allocation-and-lookup" : "shared-fixed-call";
     const fixture = fileURLToPath(new URL(`../tests/fixtures/${family}/${id}.luauc`, import.meta.url));
     const bytes = await readFile(fixture);
     const run = (program, args) => {
@@ -226,6 +227,8 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
     if (id === "fixed-call-frame") assert.equal(original.toString("utf8").trimEnd(), "item\tab\t1\nitem\tab\t2\n99\tnil");
     if (id === "template-scalar-preamble") assert.equal(original.toString("utf8").trimEnd(), "10\t99\tnil");
     if (id === "private-repeat-gate") assert.equal(original.toString("utf8").trimEnd(), "3\t0\tnil\n3\t0\tnil");
+    if (id === "table-lookup-join") assert.equal(original.toString("utf8").trimEnd(),
+      "only-first\n97\t98\t99\tnil\n97\t98\t99\tnil");
     const output = decompile(bytes, {opcodeEncoding: "official"});
     assert.equal(output.ok, true, output.error);
     const sourcePath = join(tempDir, "recovered.luau"), binaryPath = join(tempDir, "recovered.luauc");

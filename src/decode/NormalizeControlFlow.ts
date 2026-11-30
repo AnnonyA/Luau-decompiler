@@ -1018,18 +1018,20 @@ function factorPrivateConstructorArms(proto: Prototype): Prototype {
       if (last?.opcode===Opcode.JUMPX || last?.opcode===Opcode.JUMPBACK) return undefined;
       const jump=last?.opcode===Opcode.JUMP;
       const key=b.instructions.at(jump?-2:-1), table=b.instructions.at(jump?-3:-2);
-      if (table?.opcode!==Opcode.NEWTABLE || key?.opcode!==Opcode.LOADK ||
+      if (table?.opcode!==Opcode.NEWTABLE || (key?.opcode!==Opcode.LOADK && key?.opcode!==Opcode.GETGLOBAL) ||
           key.a===table.a || targets.has(key.pc) || (jump && (!last || pinned.has(last.pc) || pinned.has(table.pc)))) return undefined;
       return {table,key,jump};
     };
     const a=read(blocks[0]!), b=read(blocks[1]!);
     if (!a || !b || a.jump===b.jump || a.table.rawWord!==b.table.rawWord || a.table.aux!==b.table.aux ||
-        a.key.rawWord!==b.key.rawWord) continue;
+        a.key.rawWord!==b.key.rawWord || a.key.aux!==b.key.aux) continue;
     const [clone,shared]=a.jump?[a,b]:[b,a];
     if (shared.key.pc+shared.key.width!==join.startPc) continue;
     const reg=shared.table.a;
     const first=join.instructions.find(i=>i.uses.includes(reg)||i.defs.includes(reg));
-    if (!first || first.opcode!==Opcode.SETTABLE || first.b!==reg || first.c!==shared.key.a) continue;
+    if (!first || (shared.key.opcode===Opcode.LOADK
+      ? first.opcode!==Opcode.SETTABLE || first.b!==reg || first.c!==shared.key.a
+      : first.opcode!==Opcode.SETLIST || first.a!==reg || first.c!==0)) continue;
     // The detached suffix is only useful when the single common
     // continuation completes the same list, without observing the allocation.
     let hasOpenList=false;
