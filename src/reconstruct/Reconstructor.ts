@@ -2524,7 +2524,10 @@ class SourceBuilder {
     // cell. Evaluate it before an instruction observes that state, even when
     // the observing instruction is a plain register copy.
     const observesCell = (insn.opcode === Opcode.GETUPVAL && this.captures.get(insn.b)?.mutable) ||
-      insn.uses.some(register => this.env.get(register)?.forwardRef);
+      insn.uses.some(register => this.env.get(register)?.forwardRef) ||
+      // Even a primitive load writes observable state when its destination
+      // is an open REF cell. Snapshot earlier field effects before that write.
+      insn.defs.some(register => this.env.get(register)?.forwardRef);
     if (observesCell || ["call", "mutation", "metamethod", "table-read", "global-read"].includes(effectOf(insn))) {
       // Constructor fields are writes at their bytecode position. Delaying
       // their reads/calls until the literal is flushed can snapshot state

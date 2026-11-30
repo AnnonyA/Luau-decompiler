@@ -89,11 +89,19 @@ const numericForCaptureControls = await readFile(new URL(
 const pendingNumberedStore = await readFile(new URL(
   "../tests/fixtures/pending-numbered-store/source.luau", import.meta.url,
 ), "utf8");
+const pendingCellEffects = await readFile(new URL(
+  "../tests/fixtures/pending-cell-effects/source.luau", import.meta.url,
+), "utf8");
 const pendingNumberedStoreControl = await readFile(new URL(
   "../tests/fixtures/pending-numbered-store/control.luau", import.meta.url,
 ), "utf8");
+const pendingCellEffectsControl = await readFile(new URL(
+  "../tests/fixtures/pending-cell-effects/control.luau", import.meta.url,
+), "utf8");
 const programs = {
+  pendingCellEffectsControl,
   pendingNumberedStoreControl,
+  pendingCellEffects,
   pendingNumberedStore,
   numericForOpenCapture, numericForCaptureControls,
   choices, captures, arithmetic, closures: nestedClosures(32), repeatObservations,
