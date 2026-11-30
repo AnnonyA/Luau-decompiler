@@ -1,0 +1,3 @@
+suite rosetta-5 hard-full (392df08259c2d2e7): 2077 programs at 6 profiles, ready in 4.1s
+  gallery: 151 failures -> /home/runner/work/Luau-decompiler/Luau-decompiler/results/hard-full/luvex-hard-full.gallery.json
+luvex: 12311/12462 (98.8%) | cases 330/330, limits 36/36, libraries 96/96, generated 5888/6000, mutants 5961/6000 | same calls on 12132/12308 passes | 3402.6s -> /home/runner/work/Luau-decompiler/Luau-decompiler/results/hard-full/luvex-hard-full.json
