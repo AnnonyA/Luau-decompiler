@@ -31,7 +31,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const laidOutNormalized = laidOut !== compact && normalizedLayout.locals.length === 0 && normalizedLayout.feedback.length === 0 &&
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
-    const normalized = linkInvariantNumericGuard(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(laidOutNormalized))), module.prototypes)));
+    const normalized = shareNumericLatchTests(linkInvariantNumericGuard(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(laidOutNormalized))), module.prototypes))));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
@@ -615,6 +615,58 @@ function linkInvariantNumericGuard(proto: Prototype): Prototype {
   if (!code) return proto;
   const instructions = decodeCodeStream(code, proto.constants.length);
   for (const [j,i] of instructions.entries()) i.originalPc = proto.instructions[j]!.originalPc ?? proto.instructions[j]!.pc;
+  return {...proto,code,instructions};
+}
+
+/** Rejoin copies of the same iterator-exit test, not the prep instructions
+ * that supply its register inputs. One alternative can otherwise appear to
+ * break while the other takes a shared function return. */
+function shareNumericLatchTests(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i => i.opcode === Opcode.FORNLOOP))
+    return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const pinned = new Set<number>();
+  for (const i of proto.instructions) if (i.jumpTarget !== undefined &&
+      (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT))
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  const ordinary = (id: number | undefined): number | undefined => {
+    for (let n = 0; n < 6 && id !== undefined; n++) {
+      const b = cfg.blocks[id]!;
+      if (!b.instructions.every(i => i.opcode === Opcode.JUMP || i.opcode === Opcode.NOP)) return id;
+      if (b.successors.length !== 1 || b.instructions.some(i => pinned.has(i.pc))) return undefined;
+      id = b.successors[0];
+    }
+    return undefined;
+  };
+  type Test = {insn: DecodedInstruction; inputs: number};
+  const groups = new Map<string, Test[]>();
+  for (const b of cfg.blocks) {
+    const t = b.instructions.at(-1);
+    if (b.unreachable || !t || (t.opcode !== Opcode.JUMPIFEQ && t.opcode !== Opcode.JUMPIFNOTEQ) ||
+        pinned.has(t.pc) || pinned.has(t.pc+1) || t.width !== 2) continue;
+    const fall = ordinary(b.fallthrough), branch = ordinary(b.branch);
+    if (fall === undefined || branch === undefined || fall === branch ||
+        cfg.blocks[branch]!.instructions.at(-1)?.opcode !== Opcode.FORNLOOP) continue;
+    const key = [t.opcode,t.a,t.aux,fall,branch].join(":");
+    const group = groups.get(key), item={insn:t,inputs:b.predecessors.filter(p=>!cfg.blocks[p]!.unreachable).length};
+    if (group) group.push(item); else groups.set(key,[item]);
+  }
+  let code: Uint32Array | undefined;
+  for (const group of groups.values()) {
+    if (group.length !== 2) continue;
+    group.sort((a,b)=>b.inputs-a.inputs);
+    const [shared,clone] = group as [Test,Test];
+    if (shared.inputs <= clone.inputs) continue;
+    const pc=clone.insn.pc, offset=shared.insn.pc-pc-1;
+    if (offset < -32768 || offset > 32767) continue;
+    code ??= proto.code.slice();
+    code[pc]=encodeAd(Opcode.JUMP,0,offset);
+    code[pc+1]=0; // The former AUX word is now an unreachable NOP.
+  }
+  if (!code) return proto;
+  const old = new Map(proto.instructions.map(i=>[i.pc,i]));
+  const instructions = decodeCodeStream(code,proto.constants.length);
+  for (const i of instructions) i.originalPc=old.get(i.pc)?.originalPc ?? i.pc;
   return {...proto,code,instructions};
 }
 
