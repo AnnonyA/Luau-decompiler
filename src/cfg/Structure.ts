@@ -132,10 +132,21 @@ export function followOfLoop(
   // A compound entry test may have no single conditional header. When an
   // early return prevents a common post-dominator, retain the unique
   // nonterminal exit as the continuation; returning arms stay in the loop.
-  const continuing = [...new Set(outside)].filter(id =>
-    cfg.blocks[id]!.instructions.at(-1)?.opcode !== Opcode.RETURN);
-  if (continuing.length === 1 && outside.some(id =>
-      cfg.blocks[id]!.instructions.at(-1)?.opcode === Opcode.RETURN)) return continuing[0];
+  const exits = [...new Set(outside)];
+  const returns = (first: number): boolean => {
+    let current = first;
+    const visited = new Set<number>();
+    while (visited.size < 6 && !visited.has(current) && !loop.blocks.includes(current)) {
+      visited.add(current);
+      const block = cfg.blocks[current]!;
+      if (block.instructions.at(-1)?.opcode === Opcode.RETURN) return true;
+      if (block.successors.length !== 1) return false;
+      current = block.successors[0]!;
+    }
+    return false;
+  };
+  const continuing = exits.filter(id => !returns(id));
+  if (continuing.length === 1 && exits.length > 1) return continuing[0];
   return outside.sort((a, b) => a - b)[0];
 }
 

@@ -30,7 +30,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const laidOutNormalized = laidOut !== compact && normalizedLayout.locals.length === 0 && normalizedLayout.feedback.length === 0 &&
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
-    const normalized = linkSharedCallEntry(laidOutNormalized);
+    const normalized = linkEquivalentNestedGuard(linkSharedCallEntry(laidOutNormalized));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
@@ -150,6 +150,96 @@ function linkSharedCallEntry(proto: Prototype): Prototype {
     const instructions = decodeCodeStream(code, proto.constants.length);
     for (const [i, insn] of instructions.entries()) insn.originalPc = insns[i]!.originalPc ?? insns[i]!.pc;
     return { ...proto, code, instructions };
+  }
+  return proto;
+}
+
+/** Share exact pretests of an irreducible inner loop before either test
+ * forks into the same ordered pair. Analyze one enclosing iterator
+ * activation: traversing its next iteration can make the peeled entrance
+ * look incorrectly like part of the inner cycle. */
+function linkEquivalentNestedGuard(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length || proto.instructions.length < 10) return proto;
+  const insns = proto.instructions;
+  if (!insns.some(i => i.opcode === Opcode.FORNLOOP || i.opcode === Opcode.FORGLOOP)) return proto;
+  const index = new Map(insns.map((insn, at) => [insn.pc, at]));
+  const windows = new Set<number>();
+  for (const insn of insns) {
+    if (insn.jumpTarget === undefined || !(isFastCall(insn.opcode) || insn.opcode === Opcode.LOADB ||
+        insn.opcode === Opcode.FINCONSTRUCT)) continue;
+    for (let pc = insn.pc; pc <= insn.jumpTarget; pc++) windows.add(pc);
+  }
+  const plain = (start: number): number => {
+    let pc = start;
+    for (let i = 0; i < 6; i++) {
+      const at = index.get(pc);
+      if (at === undefined || windows.has(pc)) return -1;
+      const insn = insns[at]!;
+      if (insn.opcode === Opcode.JUMP) { pc = insn.jumpTarget!; continue; }
+      if (insn.opcode === Opcode.JUMPBACK || insn.opcode === Opcode.JUMPX) return -1;
+      if (insn.opcode === Opcode.NOP) { pc = insns[at + 1]?.pc ?? -1; continue; }
+      return pc;
+    }
+    return -1;
+  };
+  type Guard = {pc: number; cmp: number; left: number; right: number};
+  const guards = new Map<string, Guard[]>();
+  for (const [at, load] of insns.entries()) {
+    if ((load.opcode !== Opcode.LOADK && load.opcode !== Opcode.LOADN) || load.pc === 0 || windows.has(load.pc)) continue;
+    const cmp = insns[at + 1];
+    if (cmp?.opcode !== Opcode.JUMPIFLE || cmp.a !== load.a || cmp.jumpTarget === undefined || windows.has(cmp.pc)) continue;
+    const left = plain(insns[at + 2]?.pc ?? -1), right = plain(cmp.jumpTarget);
+    if (left < 0 || right < 0 || left === right) continue;
+    const key = [load.rawWord, cmp.a, cmp.aux, left, right].join(":");
+    const group = guards.get(key);
+    const candidate = {pc: load.pc, cmp: cmp.pc, left, right};
+    if (group) group.push(candidate);
+    else guards.set(key, [candidate]);
+  }
+  if (![...guards.values()].some(x => x.length === 2)) return proto;
+  const forward = new Map<number, number[]>(), incoming = new Map<number, number[]>(), bounded = new Map<number, number[]>();
+  const pending = [0];
+  while (pending.length) {
+    const pc = pending.pop()!, i = index.get(pc);
+    if (i === undefined || forward.has(pc)) continue;
+    const insn = insns[i]!;
+    const targets = successors(insn, insns[i + 1]?.pc);
+    forward.set(pc, targets);
+    if (insn.opcode !== Opcode.FORNLOOP && insn.opcode !== Opcode.FORGLOOP) bounded.set(pc, targets);
+    for (const next of targets) {
+      const previous = incoming.get(next);
+      if (previous) previous.push(pc);
+      else incoming.set(next, [pc]);
+      pending.push(next);
+    }
+  }
+  const reach = (start: number): Set<number> | undefined => {
+    const seen = new Set<number>(), todo = [start];
+    while (todo.length && seen.size < 256) {
+      const pc = todo.pop()!;
+      if (seen.has(pc)) continue;
+      seen.add(pc);
+      todo.push(...(bounded.get(pc) ?? []));
+    }
+    return todo.length ? undefined : seen;
+  };
+  for (const group of guards.values()) {
+    if (group.length !== 2 || group.some(g => !forward.has(g.pc) || incoming.get(g.cmp)?.length !== 1 ||
+        incoming.get(g.cmp)?.[0] !== g.pc)) continue;
+    const a = group[0]!, b = group[1]!;
+    const left = reach(a.left), right = reach(a.right);
+    if (!left || !right) continue;
+    const aCycles = left.has(a.pc) && right.has(a.pc), bCycles = left.has(b.pc) && right.has(b.pc);
+    if (aCycles === bCycles) continue;
+    const [inside, outside] = aCycles ? [a, b] : [b, a];
+    if (left.has(outside.pc) || right.has(outside.pc)) continue;
+    const offset = inside.pc - outside.pc - 1;
+    if (offset < -32768 || offset > 32767) continue;
+    const code = proto.code.slice();
+    code[outside.pc] = encodeAd(Opcode.JUMP, 0, offset);
+    const instructions = decodeCodeStream(code, proto.constants.length);
+    for (const [i, insn] of instructions.entries()) insn.originalPc = insns[i]!.originalPc ?? insns[i]!.pc;
+    return {...proto, code, instructions};
   }
   return proto;
 }
