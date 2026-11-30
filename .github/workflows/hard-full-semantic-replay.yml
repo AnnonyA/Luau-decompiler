@@ -1,115 +1,119 @@
-name: Seal Hard Full replay inputs and build the pinned test tools
+name: Validate Hard Full engine 4c8845f on exact inputs
 on:
   push:
     branches: [verification/hard-full-semantic-replay]
 permissions:
   contents: read
   actions: read
+env:
+  BEFORE: 1b5658f9541ed5d81047d0de1486a6d42f947241
+  AFTER: 4c8845fc1bd9ac9b39d7f723fa8d6336110fab4a
+  ROSETTA: 5806735e41e6ecfe236991bc06bffabb35459dd7
+  RAYON_NUM_THREADS: "2"
 jobs:
-  inputs:
+  tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 1993eb82fd44f482c7827fd811dc7c4aa1e9372a
-          sparse-checkout: benchmarks/results/rosetta5-hard-full/1b5658f
+          ref: ${{ env.AFTER }}
+          path: after
           persist-credentials: false
-      - name: Verify archived bytes and keep the replay ledger
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 - <<'PY'
-          import hashlib, json, os, pathlib, subprocess, tempfile, zipfile
-          path = pathlib.Path
-          out = path("sealed")
-          (out/"bytes").mkdir(parents=True)
-          (out/"sources").mkdir()
-          ledger = []
-          for cohort, run, inputs, report in [
-              ("4f11e01",46495550594,15418754316,15419174235),
-              ("d48a685",46490205922,15419376053,15419575887),
-              ("f4f9840",46471841457,15409980656,15410215664),
-          ]:
-              def archive(artifact):
-                  tmp = tempfile.TemporaryFile()
-                  subprocess.run(["gh","api",f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{artifact}/zip"], stdout=tmp,check=True)
-                  tmp.seek(0)
-                  return zipfile.ZipFile(tmp)
-              rows = (path("benchmarks/results/rosetta5-hard-full/1b5658f")/(cohort+"-exact-replay.jsonl")).read_text().splitlines()
-              with archive(inputs) as z, archive(report) as report_zip:
-                  gallery = json.loads(report_zip.read("luvex-hard-full.gallery.json"))
-                  sources = {(e["test"],e["profile"]):e.get("source") for e in gallery["entries"]}
-                  for line in rows:
-                      row = json.loads(line)
-                      sha = row["sha256"]
-                      raw = z.read(sha+".luauc")
-                      assert hashlib.sha256(raw).hexdigest() == sha
-                      (out/"bytes"/(sha+".luauc")).write_bytes(raw)
-                      test, profile = row["test"], row["profile"]
-                      source = sources.get((test,profile))
-                      if source and len(source.encode()) < 16384:
-                          target = out/"sources"/(test+".luau")
-                          if target.exists(): assert target.read_bytes() == source.encode()
-                          target.write_bytes(source.encode())
-                      ledger.append(dict(test=test,profile=profile,sha256=sha,cohort=cohort,run=run,artifact=inputs,status=next(iter(row["totals"]))))
-          (out/"rows.json").write_text(json.dumps(ledger,indent=2)+"\n")
-          print(len(ledger),"entries",len(list((out/"bytes").iterdir())),"digests")
-          PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/setup-node@v4
         with:
-          name: pinned-hard-full-cohorts
-          path: sealed/
-          if-no-files-found: error
-          retention-days: 90
-      - name: Inspect one archived failing variant per program and profile
-        run: |
-          node --input-type=module <<'JS'
-          import fs from "node:fs";
-          import {deflateRawSync,constants} from "node:zlib";
-          const selected=new Map();
-          for(const row of JSON.parse(fs.readFileSync("sealed/rows.json"))){
-            if(row.status!=="pass" && !selected.has(row.test+"/"+row.profile))
-              selected.set(row.test+"/"+row.profile,[row.sha256,fs.readFileSync("sealed/bytes/"+row.sha256+".luauc").toString("base64")]);
-          }
-          for(const [key,[sha,b64]] of selected){
-            const bytes=Buffer.from(b64,"base64");
-            const compact=deflateRawSync(bytes,{strategy:constants.Z_FIXED}).toString("base64");
-            for(let i=0;i<compact.length;i+=3500) console.log("SEALEDINSPECT",key,sha,bytes.length,compact.slice(i,i+3500));
-          }
-          JS
-  tools:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 1b5658f9541ed5d81047d0de1486a6d42f947241
-          path: engine
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: Scrensayol/rosetta
-          ref: 5806735e41e6ecfe236991bc06bffabb35459dd7
-          path: rosetta
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: luau-lang/luau
-          ref: c87565b8b0db5d5d5bfd2b8b00ad6573e5d06d9f
-          path: luau
-          persist-credentials: false
-      - name: Build Rosetta and stock Luau 0.747
+          node-version: "22"
+      - name: Run project tests and build
+        working-directory: after
         run: |
           set -euo pipefail
-          mkdir bin
-          (cd rosetta && cargo build --locked --release)
-          cmake -S luau -B "$RUNNER_TEMP/luau-build" -DCMAKE_BUILD_TYPE=Release -DLUAU_BUILD_TESTS=OFF
-          cmake --build "$RUNNER_TEMP/luau-build" --target Luau.Compile.CLI Luau.Repl.CLI --parallel 4
-          c++ -std=c++17 -O2 -I luau/VM/include engine/scripts/closure-identity/run_bytecode.cpp "$RUNNER_TEMP/luau-build/libLuau.VM.a" "$RUNNER_TEMP/luau-build/libLuau.Common.a" -o bin/luau-bytecode-runner
-          cp "$RUNNER_TEMP/luau-build/luau" "$RUNNER_TEMP/luau-build/luau-compile" rosetta/target/release/rosetta bin/
-          (cd bin && sha256sum luau luau-compile luau-bytecode-runner rosetta > SHA256SUMS)
-      - uses: actions/upload-artifact@v4
+          test "$(git rev-parse HEAD)" = "$AFTER"
+          npm ci
+          npm run typecheck
+          npm run build
+          npm test
+          npm run bench:test
+      - name: Wait for the pinned test tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run watch 46513544667 --repo "$GITHUB_REPOSITORY" --interval 15 --exit-status
+      - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: 46513544667
           name: rosetta-and-luau-0.747-linux
-          path: bin/
+          path: bin
+      - run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod +x bin/luau bin/luau-compile bin/luau-bytecode-runner bin/rosetta
+      - name: Run native reconstruction boundaries
+        working-directory: after
+        env:
+          LUAU_COMPILE: ${{ github.workspace }}/bin/luau-compile
+          LUAU_BYTECODE_RUNNER: ${{ github.workspace }}/bin/luau-bytecode-runner
+        run: node --test scripts/reconstruction-boundaries.test.mjs
+  exact:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: verification
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BEFORE }}
+          path: before
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.AFTER }}
+          path: after
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ROSETTA }}
+          repository: Scrensayol/rosetta
+          path: rosetta
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build both engines
+        run: |
+          set -euo pipefail
+          test "$(git -C before rev-parse HEAD)" = "$BEFORE"
+          test "$(git -C after rev-parse HEAD)" = "$AFTER"
+          test "$(git -C rosetta rev-parse HEAD)" = "$ROSETTA"
+          for e in before after; do (cd "$e" && npm ci && npm run build); done
+      - name: Wait for the pinned test tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run watch 46513544667 --repo "$GITHUB_REPOSITORY" --interval 15 --exit-status
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46513544667
+          name: rosetta-and-luau-0.747-linux
+          path: bin
+      - run: |
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod +x bin/luau bin/luau-compile bin/luau-bytecode-runner bin/rosetta
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46513544667
+          name: pinned-hard-full-cohorts
+          path: sealed
+      - name: Compare before and after with the 437 archived bytecodes
+        run: |
+          unset ROSETTA_TRANSFORM_OFF ROSETTA_TRANSFORM_ONLY LUAU_DECOMPILE_OPTS
+          python3 verification/scripts/verify-hard-full-replay.py --before before --after after --rosetta bin/rosetta --suite rosetta --sealed sealed --out results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hard-full-4c8845f-same-byte-evidence
+          path: |
+            results/ledger.jsonl
+            results/*/comparison.json
+            results/mut1-957-*/*.trace
           if-no-files-found: error
           retention-days: 90
