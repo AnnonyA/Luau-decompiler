@@ -1,0 +1,106 @@
+name: Reproduce saved Hard Full mut1-957
+on:
+  push:
+    branches: [verification/hard-full-semantic-replay]
+permissions:
+  contents: read
+  actions: read
+env:
+  ENGINE: 1b5658f9541ed5d81047d0de1486a6d42f947241
+  ROSETTA: 5806735e41e6ecfe236991bc06bffabb35459dd7
+jobs:
+  witness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ENGINE }}
+          path: engine
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build the exact engine
+        working-directory: engine
+        run: |
+          test "$(git rev-parse HEAD)" = "$ENGINE"
+          npm ci
+          npm run build
+      - name: Read saved bytecodes and the original gallery
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir witness
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15419174235/zip" > "$RUNNER_TEMP/report.zip"
+          unzip -p "$RUNNER_TEMP/report.zip" luvex-hard-full.gallery.json | jq -er 'first(.entries[] | select(.test == "mut1-957" and .profile == "O2g2+x5")) | .source' > witness/mut1-957.luau
+          cat witness/mut1-957.luau
+          while read -r artifact digest; do
+            zip="$RUNNER_TEMP/$artifact.zip"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > "$zip"
+            unzip -p "$zip" "$digest.luauc" > "witness/$digest.luauc"
+            (cd witness && echo "$digest  $digest.luauc" | sha256sum -c -)
+            node engine/dist/cli.js disassemble "witness/$digest.luauc" > "witness/$digest.asm"
+            node engine/dist/cli.js decompile "witness/$digest.luauc" > "witness/$digest.luau"
+            echo "== Assembly $digest =="
+            cat "witness/$digest.asm"
+            echo "== Reconstruction $digest =="
+            cat "witness/$digest.luau"
+            echo "== Bytecode $digest =="
+            base64 -w0 "witness/$digest.luauc"
+            echo
+          done <<'INPUTS'
+          15418754316 f782b2a818b5edc2cacb30c6ebf578b987796de61f8bcabf9e9f09f5c177eb7e
+          15419376053 0d02c1098c13f460aa4fffa0a668477286cb63a454949c1f487f39b1c7c923cd
+          INPUTS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hard-full-mut1-957-exact-inputs
+          path: witness/
+          if-no-files-found: error
+          retention-days: 30
+  replay:
+    runs-on: ubuntu-latest
+    needs: witness
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Scrensayol/rosetta
+          ref: ${{ env.ROSETTA }}
+          path: rosetta
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: hard-full-mut1-957-exact-inputs
+          path: witness
+      - name: Build pinned Rosetta
+        working-directory: rosetta
+        run: |
+          test "$(git rev-parse HEAD)" = "$ROSETTA"
+          grep -F 'pub const LUAU: &str = "0.747"' src/bench.rs
+          cargo build --locked --release
+      - name: Evaluate each archived reconstruction and print its exact observations
+        run: |
+          set -euo pipefail
+          unset ROSETTA_TRANSFORM_OFF ROSETTA_TRANSFORM_ONLY LUAU_DECOMPILE_OPTS
+          r="$GITHUB_WORKSPACE/rosetta/target/release/rosetta"
+          for file in witness/*.luauc; do
+            digest=$(basename "$file" .luauc)
+            "$r" run "$file" | tee "witness/$digest.before.trace"
+            "$r" compile "witness/$digest.luau" --profile O2g2 --output "$RUNNER_TEMP/roundtrip.luauc"
+            "$r" run "$RUNNER_TEMP/roundtrip.luauc" | tee "witness/$digest.roundtrip.trace"
+            export SEALED_SOURCE="$GITHUB_WORKSPACE/witness/$digest.luau"
+            printf '%s\n' '#!/bin/sh' 'cat "$SEALED_SOURCE"' > "$RUNNER_TEMP/saved-source"
+            chmod +x "$RUNNER_TEMP/saved-source"
+            # Diagnoses a fixed reconstruction against the original official case. A mismatch exits 1.
+            result=0
+            "$r" check --profiles O2g2+x5 --decompiler "luvex=$RUNNER_TEMP/saved-source {}" --report "witness/$digest.json" witness/mut1-957.luau || result=$?
+            test "$result" -le 1
+            jq -e . "witness/$digest.json"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hard-full-mut1-957-before
+          path: witness/
+          if-no-files-found: error
+          retention-days: 30
