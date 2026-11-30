@@ -439,6 +439,27 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
         insns[skip(tail + 1) ?? -1] !== step) return undefined;
     return {key: [global.rawWord, global.aux, field.rawWord, field.aux, arg1.rawWord, arg2.rawWord].join(":"), tail};
   };
+  // NAMECALL and its adjacent fixed CALL form one operation. Preserve the
+  // receiver and both argument moves exactly, including effectful lookups.
+  const methodCall = (at: number, step: DecodedInstruction):
+    {key: string; tail: number} | undefined => {
+    const [left, right, method, call] = insns.slice(at, at + 4);
+    if (left?.opcode !== Opcode.MOVE || right?.opcode !== Opcode.MOVE ||
+        method?.opcode !== Opcode.NAMECALL || call?.opcode !== Opcode.CALL ||
+        call.a !== method.a || call.b !== 4 || call.c !== 2 ||
+        left.a !== call.a + 2 || right.a !== call.a + 3 || call.a <= step.a + 2 ||
+        left.b !== step.a + 2 ||
+        targets.has(right.pc) || targets.has(method.pc) || targets.has(call.pc)) return undefined;
+    const tail = skip(at + 4);
+    if (tail === undefined || insns[skip(tail + 4) ?? -1] !== step) return undefined;
+    const [g1,g2,w1,w2]=insns.slice(tail,tail+4);
+    if (g1?.opcode!==Opcode.GETTABLE || g2?.opcode!==Opcode.GETTABLE ||
+        w1?.opcode!==Opcode.SETTABLE || w2?.opcode!==Opcode.SETTABLE ||
+        g1.c!==call.a || g2.c!==step.a+2 || g1.b!==g2.b ||
+        w1.a!==g1.a || w2.a!==g2.a || w1.b!==g1.b || w2.b!==g1.b ||
+        w1.c!==g2.c || w2.c!==g1.c) return undefined;
+    return {key:[left.rawWord,right.rawWord,method.rawWord,method.aux,call.rawWord].join(":"),tail};
+  };
   const comparison = (at: number | undefined): string | undefined => {
     if (at === undefined) return undefined;
     const test = insns[at];
@@ -481,6 +502,13 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
       if (!repeated) continue;
       matching = candidates.filter(first => {
         const entry = calleeLookup(first, step);
+        return entry?.key === repeated.key && entry.tail === repeated.tail;
+      });
+    } else if (insns[repeatedAt]?.opcode === Opcode.MOVE) {
+      const repeated = methodCall(repeatedAt, step);
+      if (!repeated) continue;
+      matching = candidates.filter(first => {
+        const entry = methodCall(first, step);
         return entry?.key === repeated.key && entry.tail === repeated.tail;
       });
     } else {
