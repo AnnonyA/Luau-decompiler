@@ -1236,6 +1236,18 @@ class SourceBuilder {
         if (blockId === loop.latch && blockId !== loop.header &&
             this.ir.cfg.blocks[blockId]!.instructions.some(insn => insn.opcode === Opcode.CLOSEUPVALS && insn.a <= phi.register) &&
             this.isDeadLoopPhi(loop, phi.register, false)) continue;
+        const outer = this.phiNames.get(key), carried = namesByRegister.get(phi.register);
+        if (blockId === follow && this.loopTails.has(loop) && outer && carried && outer !== carried &&
+            this.isDeclaredInScope(outer) && !this.env.get(phi.register)?.forwardRef &&
+            phi.operands.every(operand => !loop.blocks.includes(operand.pred))) {
+          // A post-loop tail can reuse the iteration counter's physical
+          // register for a distinct value. Keep the owner declared by the
+          // enclosing conditional (also written on the other arm), not the
+          // counter whose scope ends inside that conditional.
+          this.loopPhiNames.set(`${blockId}:${phi.register}`, outer);
+          this.declaredPhis.add(key);
+          continue;
+        }
         const name =
           namesByRegister.get(phi.register) ??
           this.loopPhiNames.get(`${blockId}:${phi.register}`) ??
