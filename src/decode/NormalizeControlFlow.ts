@@ -32,7 +32,8 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const laidOutNormalized = laidOut !== compact && normalizedLayout.locals.length === 0 && normalizedLayout.feedback.length === 0 &&
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
-    const normalized = shareNumericLatchTests(linkInvariantNumericGuard(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(laidOutNormalized))), module.prototypes))));
+    const shared = factorRefGuardArms(laidOutNormalized, module.prototypes);
+    const normalized = shareNumericLatchTests(linkInvariantNumericGuard(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(shared))), module.prototypes))));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
@@ -751,6 +752,74 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
   if (!code) return proto;
   const instructions = decodeCodeStream(code, proto.constants.length);
   for (const [i, insn] of instructions.entries()) insn.originalPc = insns[i]!.originalPc ?? insns[i]!.pc;
+  return {...proto, code, instructions};
+}
+
+/** Factor the same terminal ref-cell initialization and comparison out of
+ * both arms of a diamond. The earlier path-specific effects stay in their
+ * own arms; both paths still assign the same cell and evaluate the
+ * same possibly effectful comparison. */
+function factorRefGuardArms(proto: Prototype, prototypes: readonly Prototype[]): Prototype {
+  if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i => i.opcode === Opcode.NEWCLOSURE)) return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const protectedPc = new Set<number>(), protectedWindow = new Set<number>();
+  for (const i of proto.instructions) {
+    if (i.jumpTarget === undefined) continue;
+    protectedPc.add(i.jumpTarget);
+    if (isFastCall(i.opcode) || i.opcode === Opcode.FINCONSTRUCT || i.opcode === Opcode.LOADB)
+      for (let pc = i.pc; pc <= i.jumpTarget; pc++) {
+        protectedPc.add(pc);
+        protectedWindow.add(pc);
+      }
+  }
+  const pure = (id: number | undefined): number | undefined => {
+    const seen = new Set<number>();
+    while (id !== undefined && seen.size < 8 && !seen.has(id)) {
+      seen.add(id);
+      const b = cfg.blocks[id];
+      if (!b || b.unreachable) return undefined;
+      if (b.instructions.some(i => i.opcode === Opcode.JUMPBACK || i.opcode === Opcode.JUMPX)) return undefined;
+      if (b.successors.length !== 1 || !b.instructions.every(i => i.opcode === Opcode.NOP || i.opcode === Opcode.JUMP)) {
+        return id;
+      }
+      id = b.successors[0];
+    }
+    return undefined;
+  };
+  const read = (b: (typeof cfg.blocks)[number]) => {
+    const [init, closure, capture, update, limit, test] = b.instructions.slice(-6);
+    if (init?.opcode !== Opcode.LOADN || protectedWindow.has(init.pc) || closure?.opcode !== Opcode.NEWCLOSURE ||
+        capture?.opcode !== Opcode.CAPTURE || capture.capture?.type !== CaptureType.REF ||
+        capture.capture.source !== init.a || closure.a === init.a ||
+        prototypes[proto.childProtoIds[closure.d] ?? -1]?.numUpvalues !== 1 ||
+        update?.opcode !== Opcode.SUBK || update.a !== init.a || update.b !== init.a ||
+        limit?.opcode !== Opcode.LOADK || test?.opcode !== Opcode.JUMPIFLT ||
+        test.a !== limit.a || test.aux !== init.a ||
+        [closure, capture, update, limit, test].some(i => protectedPc.has(i.pc))) return undefined;
+    const taken = pure(b.branch), fall = pure(b.fallthrough);
+    if (taken === undefined || fall === undefined || fall === taken) return undefined;
+    return {init, key: [init.rawWord, closure.rawWord, capture.rawWord, update.rawWord,
+      limit.rawWord, test.a, test.aux, taken, fall].join(":")};
+  };
+  let code: Uint32Array | undefined;
+  for (const parent of cfg.blocks) {
+    if (parent.unreachable || parent.successors.length !== 2) continue;
+    const left = cfg.blocks[parent.successors[0]!]!, right = cfg.blocks[parent.successors[1]!]!;
+    if (left.unreachable || right.unreachable || left.predecessors.length !== 1 || right.predecessors.length !== 1 ||
+        left.predecessors[0] !== parent.id || right.predecessors[0] !== parent.id) continue;
+    const a = read(left), b = read(right);
+    if (!a || !b || a.key !== b.key) continue;
+    const target = a.init.pc < b.init.pc ? a.init : b.init;
+    const clone = target === a.init ? b.init : a.init;
+    if (code && (code[clone.pc] !== proto.code[clone.pc] || code[target.pc] !== proto.code[target.pc])) continue;
+    const offset = target.pc - clone.pc - 1;
+    if (offset < -32768 || offset > 32767) continue;
+    code ??= proto.code.slice();
+    code[clone.pc] = encodeAd(Opcode.JUMP, 0, offset);
+  }
+  if (!code) return proto;
+  const instructions = decodeCodeStream(code, proto.constants.length);
+  for (const [i, insn] of instructions.entries()) insn.originalPc = proto.instructions[i]!.originalPc ?? proto.instructions[i]!.pc;
   return {...proto, code, instructions};
 }
 
