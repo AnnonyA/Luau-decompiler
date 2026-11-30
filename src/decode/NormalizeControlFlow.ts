@@ -1591,6 +1591,30 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
         return (entry?.key === repeated.key && entry.tail === repeated.tail) ||
           (single !== undefined && sharesPeeledOpening(first,repeatedAt,step));
       }) : candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step));
+    } else if (insns[repeatedAt]?.opcode === Opcode.GETVARARGS) {
+      // A fixed vararg read, closure and fresh table may be copied as the
+      // peeled numeric-for entry. Keep the exact closure opcode/constant
+      // (a cached closure is not interchangeable with a fresh allocation).
+      const packet = (from:number) => {
+        const [args,closure,table]=insns.slice(from,from+3);
+        if(args?.opcode!==Opcode.GETVARARGS || args.b<2 ||
+           (closure?.opcode!==Opcode.NEWCLOSURE && closure?.opcode!==Opcode.DUPCLOSURE) ||
+           table?.opcode!==Opcode.DUPTABLE || args.a<=step.a+2 || closure.a<=step.a+2 || table.a<=step.a+2 ||
+           targets.has(closure.pc) || targets.has(table.pc))return undefined;
+        const template=proto.constants[closure.d];
+        if(closure.opcode===Opcode.DUPCLOSURE && template?.kind!=="closure")return undefined;
+        const child=closure.opcode===Opcode.DUPCLOSURE && template?.kind==="closure"
+          ? template.protoId : proto.childProtoIds[closure.d];
+        if(prototypes[child??-1]?.numUpvalues!==0)return undefined;
+        const tail=skip(from+3);
+        if(tail===undefined || !leadsToStep(insns[tail]!,step))return undefined;
+        return {key:[args.rawWord,closure.rawWord,table.rawWord].join(':'),tail};
+      };
+      const repeated=packet(repeatedAt);
+      if(repeated)matching=candidates.filter(from=>{
+        const first=packet(from);
+        return first?.key===repeated.key && first.tail===repeated.tail;
+      });
     } else if (insns[repeatedAt]?.opcode === Opcode.LOADK) {
       const closure = refClosureStore(repeatedAt, step);
       const match = closure ? refClosureStore : openFastCall;
