@@ -262,13 +262,31 @@ function threadKnownTruthEntries(proto: Prototype): Prototype {
     if (i.jumpTarget === undefined || !(isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT)) continue;
     for (let pc = i.pc; pc <= i.jumpTarget; pc++) touched.add(pc);
   }
+  const ordinaryTarget = (pc: number | undefined): number | undefined => {
+    for (let i = 0; pc !== undefined && i < 5; i++) {
+      const at = index.get(pc);
+      if (at === undefined || touched.has(pc)) return undefined;
+      const op = insns[at]!;
+      if (op.opcode === Opcode.JUMP) { pc = op.jumpTarget; continue; }
+      if (op.opcode === Opcode.NOP) { pc = insns[at + 1]?.pc; continue; }
+      if (op.opcode === Opcode.JUMPX || op.opcode === Opcode.JUMPBACK) return undefined;
+      return pc;
+    }
+    return undefined;
+  };
+  const destinations = (test: DecodedInstruction) => ({
+    fall: ordinaryTarget(insns[index.get(test.pc)! + 1]?.pc),
+    taken: ordinaryTarget(test.jumpTarget),
+  });
   const entries = new Map<number, DecodedInstruction[]>();
   for (const insn of insns) {
     if (insn.jumpTarget === undefined) continue;
     const test = insns[index.get(insn.jumpTarget) ?? -1];
     if (!test || (test.opcode !== Opcode.JUMPIF && test.opcode !== Opcode.JUMPIFNOT) ||
-        test.jumpTarget === undefined || test.jumpTarget >= test.pc || captured.has(test.a) ||
+        test.jumpTarget === undefined || captured.has(test.a) ||
         touched.has(insn.pc) || touched.has(test.pc)) continue;
+    const {fall, taken} = destinations(test);
+    if (fall === undefined || taken === undefined || (fall >= test.pc && taken >= test.pc)) continue;
     if (insn.opcode !== Opcode.JUMP && insn.opcode !== Opcode.JUMPX &&
         insn.opcode !== Opcode.JUMPIF && insn.opcode !== Opcode.JUMPIFNOT) continue;
     const group = entries.get(test.pc);
@@ -286,13 +304,61 @@ function threadKnownTruthEntries(proto: Prototype): Prototype {
       if (!before?.has(test.a)) continue;
       // These source opcodes never define a register. Preserve the
       // originally taken source edge and change only its destination.
-      const target = branchOf(test, before, proto) ? test.jumpTarget : insns[index.get(pc)! + 1]?.pc;
+      const {fall, taken} = destinations(test);
+      const target = branchOf(test, before, proto) ? taken : fall;
       if (target === undefined || target === from.pc || target === pc || target === 0) continue;
       const offset = target - from.pc - 1;
       const wide = from.opcode === Opcode.JUMPX;
       if (wide ? offset < -8388608 || offset > 8388607 : offset < -32768 || offset > 32767) continue;
       code[from.pc] = wide ? encodeE(from.opcode, offset) : encodeAd(from.opcode, from.a, offset);
       changed = true;
+    }
+  }
+  // The previous conditional can reach a latch by physical fallthrough.
+  // If that edge is proved, keep its address as a bridge and move the
+  // original test to a new block for the unknown incoming jumps. Do not
+  // append if the original end could be entered or normal execution could
+  // fall into it. The pass never changes the opcode on incoming jumps.
+  if (insns.at(-1)?.opcode === Opcode.RETURN && !insns.some(i => i.jumpTarget === proto.code.length)) {
+    for (const [pc] of entries) {
+      const at = index.get(pc)!, test = insns[at]!, prior = insns[at - 1];
+      if (!prior || (prior.opcode !== Opcode.JUMPIF && prior.opcode !== Opcode.JUMPIFNOT) ||
+          prior.jumpTarget === pc || touched.has(prior.pc) || facts.get(pc)?.has(test.a)) continue;
+      const before = facts.get(prior.pc);
+      if (!before?.has(test.a)) continue;
+      const {fall, taken} = destinations(test);
+      if (fall === undefined || taken === undefined || fall === pc || taken === pc ||
+          fall === prior.pc || taken === prior.pc || fall >= pc && taken >= pc) continue;
+      const proved = branchOf(test, before, proto) ? taken : fall;
+      if (proved >= pc) continue;
+      const offsetInRange = (x: number) => x >= -32768 && x <= 32767;
+      const end = code.length, offsets = [proved - pc - 1, taken - end - 1, fall - end - 2];
+      if (offsets.some(x => !offsetInRange(x))) continue;
+      const jumps = insns.filter(i => i.jumpTarget === pc && code[i.pc] === proto.code[i.pc]);
+      if (jumps.length === 0 || jumps.some(i => touched.has(i.pc) || (i.opcode !== Opcode.JUMP &&
+          i.opcode !== Opcode.JUMPX && i.opcode !== Opcode.JUMPBACK &&
+          i.opcode !== Opcode.JUMPIF && i.opcode !== Opcode.JUMPIFNOT) ||
+          (i.opcode !== Opcode.JUMPX && !offsetInRange(end - i.pc - 1)))) continue;
+      const appended = new Uint32Array(end + 2);
+      appended.set(code);
+      appended[pc] = encodeAd(Opcode.JUMP, 0, offsets[0]!);
+      appended[end] = encodeAd(test.opcode, test.a, offsets[1]!);
+      appended[end + 1] = encodeAd(Opcode.JUMP, 0, offsets[2]!);
+      for (const i of jumps) {
+        const offset = end - i.pc - 1;
+        appended[i.pc] = i.opcode === Opcode.JUMPX ? encodeE(i.opcode, offset) : encodeAd(i.opcode, i.a, offset);
+      }
+      const lineInfo: LineInfo | undefined = proto.lineInfo ? {
+        lineGapLog2: 0, deltas: new Uint8Array(appended.length),
+        absolute: Int32Array.from({length: appended.length}, (_, i) => {
+          const line = lineAt(proto, i < end ? i : pc) ?? proto.lineDefined;
+          const prior = i === 0 ? 0 : lineAt(proto, i - 1 < end ? i - 1 : pc) ?? proto.lineDefined;
+          return line - prior;
+        }),
+      } : undefined;
+      const instructions = decodeCodeStream(appended, proto.constants.length);
+      for (const [i, insn] of instructions.entries()) insn.originalPc = insns[i]?.originalPc ?? insns[i]?.pc ?? test.originalPc ?? pc;
+      return {...proto, code: appended, instructions, lineInfo};
     }
   }
   if (!changed) return proto;
