@@ -4763,7 +4763,10 @@ class SourceBuilder {
     // emit a discard binding that preserves the original evaluation point.
     // The expression-stmt AST form cannot hold arbitrary arithmetic in Luau.
     if (uses === 0 && !liveAcrossBlocks && !this.inDryRun && canHaveEffects) {
-      return [{ kind: "local", names: ["_"], values: [expression] }];
+      // A recovered source binding may itself be named "_". Do not let
+      // our synthetic discard intercept subsequent reads of that binding.
+      const discard = this.allocator.isUsed("_") ? this.allocator.reserve("_") : "_";
+      return [{ kind: "local", names: [discard], values: [expression] }];
     }
     return [];
   }
