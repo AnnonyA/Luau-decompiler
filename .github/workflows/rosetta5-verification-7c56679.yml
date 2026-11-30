@@ -1,4 +1,4 @@
-name: Rosetta 5 Hard Full candidate (1aa90b3)
+name: Rosetta 5 Hard Full candidate (4a34c32)
 on:
   push:
     branches: [verification/rosetta5-7c56679]
@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 330
     env:
-      ENGINE: 1aa90b38b55a1436b980da23664bede8f84d4f72
+      ENGINE: 4a34c327eca3f9656d1f5674c7992e2eeab85b92
       ROSETTA: 5806735e41e6ecfe236991bc06bffabb35459dd7
       RAYON_NUM_THREADS: "2"
     steps:
@@ -63,14 +63,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rosetta5-1aa90b3-hard-full-report
+          name: rosetta5-4a34c32-hard-full-report
           path: results/hard-full/
           if-no-files-found: error
           retention-days: 30
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rosetta5-1aa90b3-hard-full-exact-inputs
+          name: rosetta5-4a34c32-hard-full-exact-inputs
           path: inputs/
           if-no-files-found: error
           retention-days: 14
