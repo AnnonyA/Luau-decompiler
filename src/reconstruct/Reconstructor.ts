@@ -1137,6 +1137,12 @@ class SourceBuilder {
         if (this.deadLoopPhis.has(key) || controlRegisters.has(phi.register)) {
           continue;
         }
+        // This latch joins paths within one iteration. A closed cell whose
+        // register is overwritten on re-entry must be declared by its body
+        // definition, so closures from earlier iterations keep their own cell.
+        if (blockId === loop.latch && blockId !== loop.header &&
+            this.ir.cfg.blocks[blockId]!.instructions.some(insn => insn.opcode === Opcode.CLOSEUPVALS && insn.a <= phi.register) &&
+            this.isDeadLoopPhi(loop, phi.register, false)) continue;
         const name =
           namesByRegister.get(phi.register) ??
           this.loopPhiNames.get(`${blockId}:${phi.register}`) ??

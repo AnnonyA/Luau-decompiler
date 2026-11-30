@@ -96,6 +96,14 @@ it("retains arbitrary truthiness selects and negates boolean comparisons exactly
     .toBe("return first() ~= second() or produce()\n");
 });
 
+it("keeps boolean coercion when a negated select test becomes a returned operand", () => {
+  const test: Expression = {kind: "unary", op: "not", argument: call("input")};
+  for (const [value, op] of [[select(test, lit(false), call()), "and"], [select(test, call(), lit(true)), "or"]] as const) {
+    expect(refined(value)).toMatchObject({kind: "binary", op, left: {kind: "unary", op: "not",
+      argument: {kind: "unary", op: "not", argument: call("input")}}});
+  }
+});
+
 it("keeps the negation of NaN-sensitive ordering comparisons", () => {
   for (const op of ["<", "<="] as const) {
     const value = refined(select(compare(op), lit(false), call()));

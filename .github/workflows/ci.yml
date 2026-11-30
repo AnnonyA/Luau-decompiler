@@ -146,6 +146,11 @@ jobs:
             --luau-compile "$RUNNER_TEMP/luau-build/luau-compile" \
             --bytecode-runner "$RUNNER_TEMP/luau-bytecode-runner" \
             --output "$RUNNER_TEMP/luau-semantic-report.json"
+      - name: Exercise reconstruction boundaries at O0, O1 and O2
+        env:
+          LUAU_COMPILE: ${{ runner.temp }}/luau-build/luau-compile
+          LUAU_BYTECODE_RUNNER: ${{ runner.temp }}/luau-bytecode-runner
+        run: node --test scripts/reconstruction-boundaries.test.mjs
       - name: Upload controlled execution comparison
         if: always()
         uses: actions/upload-artifact@v4
