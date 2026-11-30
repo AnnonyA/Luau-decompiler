@@ -1433,6 +1433,31 @@ class SourceBuilder {
     return instructions.every((insn) => isControlOnly(insn.opcode));
   }
 
+  /** A path outside a natural loop may still re-enter its test. This
+   * bounded case is a shared scalar assignment, not a break or a new arm. */
+  private sharedWhileTestMove(start: number, loop: NaturalLoop): DecodedInstruction | undefined {
+    if (loop.kind !== "while" || loop.blocks.includes(start) || this.proto.locals.length ||
+        this.loopTails.has(loop) || this.openPacks.size ||
+        this.pendingStack.some(table => !table.flushed)) return undefined;
+    const test = this.ir.cfg.blocks[loop.header]?.instructions.at(-1);
+    if (!test || (test.opcode !== Opcode.JUMPIF && test.opcode !== Opcode.JUMPIFNOT)) return undefined;
+    const seen = new Set<number>();
+    let current = start, move: DecodedInstruction | undefined;
+    while (current !== loop.header) {
+      if (seen.has(current) || seen.size === 4 || loop.blocks.includes(current)) return undefined;
+      seen.add(current);
+      const block = this.ir.cfg.blocks[current];
+      if (!block || block.unreachable || block.successors.length !== 1) return undefined;
+      for (const insn of block.instructions) {
+        if (insn.opcode === Opcode.JUMP || insn.opcode === Opcode.NOP) continue;
+        if (move || insn.opcode !== Opcode.MOVE || insn.a !== test.a || insn.a === insn.b) return undefined;
+        move = insn;
+      }
+      current = block.successors[0]!;
+    }
+    return move;
+  }
+
   // ------------------------------------------------------------- if handling
 
   private tryIf(
@@ -1488,8 +1513,31 @@ class SourceBuilder {
         return { statements, follow: exits ? (thenLatch ? thenId : elseId) : other };
       }
       if (elseId === activeLoop.header) {
+        const move = this.sharedWhileTestMove(thenId, activeLoop);
+        const target = move && this.env.get(move.a), source = move && this.env.get(move.b);
+        const setup = basic.instructions.slice(0, -1);
+        const reset = move && setup.filter(insn => insn.defs.includes(move.a)).at(-1);
+        const resetConstant = reset?.opcode === Opcode.LOADK ? this.proto.constants[reset.d] : undefined;
+        const resetsToFalse = reset && ((reset.opcode === Opcode.LOADB && reset.b === 0 && reset.c === 0) ||
+          (resetConstant?.kind === "boolean" && resetConstant.value === false));
+        const privateSlot = (binding: Binding | undefined) => binding?.pinned && binding.name &&
+          !binding.alias && !binding.forwardRef && this.isDeclaredInScope(binding.name);
+        const mayCarry = move && last.opcode === Opcode.JUMPIFNOTLT && last.a === move.b && resetsToFalse &&
+          setup.every(insn => insn.opcode === Opcode.LOADB || insn.opcode === Opcode.LOADN ||
+            insn.opcode === Opcode.LOADK || insn.opcode === Opcode.ADDK || insn.opcode === Opcode.ADD) &&
+          privateSlot(target) && privateSlot(source);
         this.consumed.add(last.pc);
         const statements = this.emitStraight(basic);
+        if (move && mayCarry && target?.name && source?.name &&
+            this.env.get(move.a)?.name === target.name && privateSlot(this.env.get(move.a)) &&
+            this.env.get(move.b)?.name === source.name && privateSlot(this.env.get(move.b)) &&
+            ![...this.env].some(([register, bind]) => register !== move.a &&
+              analyzeBindings(block([{kind: "return", values: [bind.expression]}])).globals.has(target.name!))) {
+          return { statements: [...statements,
+            {kind: "if", test: this.conditionFrom(last, true), branches: [],
+              consequent: block([{kind: "assign", targets: [ident(target.name)], values: [ident(source.name)]}])},
+          ], follow: undefined };
+        }
         statements.push({
           kind: "if",
           test: this.conditionFrom(last, false),

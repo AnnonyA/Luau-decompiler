@@ -448,7 +448,20 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
     // predecessor's straight instructions rather than a separate block.
     const heads = new Set(rewritten.flatMap(insn => insn.opcode === Opcode.JUMPBACK &&
       insn.jumpTarget !== undefined ? [insn.jumpTarget] : []));
-    if (heads.size) {
+    const comparisonPrefix = (start: number): number[] | undefined => {
+      const index = indexOf.get(start);
+      if (index === undefined) return undefined;
+      const initial = rewritten[index]!;
+      const next = original[index + 1]?.pc;
+      if (initial.opcode !== Opcode.LOADB || initial.b !== 0 || initial.jumpTarget !== undefined ||
+          next === undefined) return undefined;
+      const test = thread(next);
+      const at = indexOf.get(test);
+      if (at === undefined || rewritten[at]!.opcode !== Opcode.JUMPIFNOTLT) return undefined;
+      return [start, test];
+    };
+    const comparisonHeads = rewritten.flatMap(insn => comparisonPrefix(insn.pc) ? [insn.pc] : []);
+    if (heads.size || comparisonHeads.length > 1) {
       const opcodeKey = (insn: DecodedInstruction) => `${insn.opcode}:${insn.jumpTarget === undefined
         ? insn.rawWord : insn.a}:${insn.aux ?? ""}`;
       const candidates = new Map<string, number[]>();
@@ -551,13 +564,21 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
         }
         return visited;
       };
-      for (const head of heads) {
+      for (const head of new Set([...heads, ...comparisonHeads])) {
+        // A short-circuit local condition may have no surviving JUMPBACK:
+        // the copied comparison dispatches straight to two SCC entrances.
+        const comparison = !heads.has(head);
+        const prefixAt = comparison ? comparisonPrefix : repeatPrefix;
+        const usablePrefix = (pc: number): number[] | undefined => {
+          const path = prefixAt(pc);
+          return path?.every(at => !shortWindowPcs.has(at)) ? path : undefined;
+        };
         const index = indexOf.get(head);
-        if (index === undefined || repeatPrefix(head) === undefined) continue;
+        if (index === undefined || usablePrefix(head) === undefined) continue;
         const entries = candidates.get(opcodeKey(rewritten[index]!));
         if (!entries?.length || entries.length > 24) continue;
         const equivalent = entries.map(i => rewritten[i]!.pc).filter(pc =>
-          repeatPrefix(pc) !== undefined && equivalentEntries(pc, head));
+          pc !== head && usablePrefix(pc) !== undefined && equivalentEntries(pc, head));
         if (equivalent.length === 0) continue;
         graph ??= collectEdges();
         if (!graph.forward.has(head)) continue;
@@ -566,19 +587,29 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
         if (!component || component.size < 2) continue;
         const outside = equivalent.filter(pc => !component.has(pc) && graph!.forward.has(pc));
         const inside = [head, ...equivalent.filter(pc => component.has(pc))];
-        if (outside.length !== 1) continue;
-        const canonical = outside[0]!, prefix = repeatPrefix(canonical)!, test = prefix.at(-1)!;
+        if (outside.length !== 1 || (comparison && inside.length !== 1)) continue;
+        const canonical = outside[0]!, prefix = usablePrefix(canonical)!, test = prefix.at(-1)!;
         const entriesToComponent = [...component].filter(pc =>
           graph!.reverse.get(pc)?.some(parent => !component.has(parent)));
         const selected = graph.forward.get(test);
         if (!selected || selected.length !== 2 || entriesToComponent.length !== 2 ||
             !entriesToComponent.every(pc => selected.includes(pc) &&
               graph!.reverse.get(pc)!.every(parent => component.has(parent) || parent === test))) continue;
+        if (comparison) {
+          const load = rewritten[indexOf.get(canonical)!]!, compare = rewritten[indexOf.get(test)!]!;
+          const copyAt = indexOf.get(selected[0]!), checkAt = indexOf.get(selected[1]!);
+          if (copyAt === undefined || checkAt === undefined ||
+              shortWindowPcs.has(selected[0]!) || shortWindowPcs.has(selected[1]!)) continue;
+          const copy = rewritten[copyAt]!, check = rewritten[checkAt]!;
+          if (copy.opcode !== Opcode.MOVE || copy.a !== load.a || copy.b !== compare.a ||
+              check.opcode !== Opcode.JUMPIF || check.a !== load.a ||
+              graph.forward.get(copy.pc)?.length !== 1 || graph.forward.get(copy.pc)?.[0] !== check.pc) continue;
+        }
         // A live entrance within a prefix would keep part of that copy alive
         // after replacing its start, leaving another active iteration entry.
         // Require the exact ordered continuations for every clone's test,
         // not merely an eventual common block after additional work.
-        const prefixes = [prefix, ...inside.map(pc => repeatPrefix(pc)!)];
+        const prefixes = [prefix, ...inside.map(pc => usablePrefix(pc)!)];
         if (inside.length === 1) {
           // A distinct internal conditional may be another restart copy
           // that our equality proof refused. Coalescing the exact copy alone
@@ -686,6 +717,36 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
       factored = true;
     }
     if (!factored) return proto;
+  }
+  if (!allocationSuffixesOnly) {
+    // A machine-level return can be shared by several producers of the
+    // dynamic frame top. Keep the individual CALLs in their original arms;
+    // duplicate only the inert terminal RETURN, not a producer or any
+    // stateful close/evaluation. Source can then forward each open pack.
+    let targets: ReadonlySet<number> | undefined;
+    const copies: Array<[number, DecodedInstruction]> = [];
+    for (let index = 1; index < rewritten.length; index++) {
+      const adapter = rewritten[index]!, producer = rewritten[index - 1]!;
+      // JUMPX and JUMPBACK poll the interrupt; don't remove one, or
+      // use a thread-resolved target that might have passed through one.
+      if (adapter.opcode !== Opcode.JUMP || original[index]!.opcode !== Opcode.JUMP ||
+          adapter.jumpTarget === undefined || original[index]!.jumpTarget !== adapter.jumpTarget ||
+          producer.call?.resultCount !== "multret" || producer.pc + producer.width !== adapter.pc ||
+          pinned.has(adapter.pc)) continue;
+      const target = indexOf.get(adapter.jumpTarget);
+      const terminal = target === undefined ? undefined : rewritten[target];
+      if (terminal?.opcode !== Opcode.RETURN || terminal.b !== 0 || terminal.a !== producer.a) continue;
+      // In particular no FASTCALL skip, constructor protocol or other edge
+      // can enter the adapter using a different reaching dynamic frame top.
+      targets ??= new Set([...original, ...rewritten].flatMap(insn =>
+        insn.jumpTarget === undefined ? [] : [insn.jumpTarget]));
+      if (targets.has(adapter.pc)) continue;
+      copies.push([index, terminal]);
+    }
+    for (const [index, terminal] of copies) {
+      const adapter = rewritten[index]!;
+      rewritten[index] = { ...terminal, pc: adapter.pc, originalPc: adapter.originalPc };
+    }
   }
   const reachable = new Set<number>(), work = [original[0]!.pc];
   while (work.length) {
