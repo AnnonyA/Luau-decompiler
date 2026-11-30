@@ -31,6 +31,17 @@ describe("conflicting lexical range metadata", () => {
     expect(normalizationSource(normalized).locals).toEqual([]);
   });
 
+  it.each([
+    ["while", 1, 4, false], ["or", 1, 4, false],
+    ["continue", 1, 4, true], ["type", 1, 4, true], ["end", 2, 2, true],
+  ] as const)("checks live source aliases (%s at %i..%i)", (name, startPc, endPc, valid) => {
+    const locals = [{ name, register: 2, startPc, endPc }];
+    const original = decode(proto({ instructions, numParams: 1, maxStackSize: 3, locals })).module;
+    const normalized = normalizeControlFlow(original).prototypes[0]!;
+    expect(normalizationSource(normalized).locals).toEqual(valid ? locals : []);
+    expect(original.prototypes[0]!.locals).toEqual(locals);
+  });
+
   it("keeps disjoint slot reuse, empty ranges nested inlined aliases, and shadowed names in distinct registers", () => {
     const locals = [
       { name: "same", register: 1, startPc: 0, endPc: 3 },

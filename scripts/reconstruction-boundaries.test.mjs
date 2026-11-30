@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -71,7 +71,10 @@ function nestedClosures(depth) {
   print(first == second, first(), second(), first())`;
 }
 
-const programs = { choices, captures, arithmetic, closures: nestedClosures(32) };
+const repeatObservations = await readFile(new URL(
+  "../tests/fixtures/conditional-repeat-restarts/observations.luau", import.meta.url,
+), "utf8");
+const programs = { choices, captures, arithmetic, closures: nestedClosures(32), repeatObservations };
 for (const [id, program] of Object.entries(programs)) {
   test(id, async t => {
     const tempDir = await mkdtemp(join(tmpdir(), "luau-boundaries-"));
