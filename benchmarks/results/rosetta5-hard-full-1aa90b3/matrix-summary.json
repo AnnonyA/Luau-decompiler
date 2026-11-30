@@ -1,0 +1,80 @@
+{
+  "engine": {
+    "name": "luvex",
+    "version": "1aa90b38b55a1436b980da23664bede8f84d4f72"
+  },
+  "suite": {
+    "name": "rosetta-5",
+    "tier": "hard-full",
+    "hash": "392df08259c2d2e7"
+  },
+  "profiles": [
+    "O0g1+x5",
+    "O1g0+x2",
+    "O2g1+x4",
+    "O0g0+x1",
+    "O1g2+x3",
+    "O2g2+x5"
+  ],
+  "score": {
+    "passed": 12190,
+    "total": 12462
+  },
+  "scheduled": 12462,
+  "totals": {
+    "pass": 12190,
+    "mismatch": 271,
+    "recompile_failed": 1
+  },
+  "by_section": {
+    "cases": {
+      "pass": 330
+    },
+    "limits": {
+      "pass": 36
+    },
+    "libraries": {
+      "pass": 96
+    },
+    "generated": {
+      "pass": 5826,
+      "mismatch": 173,
+      "recompile_failed": 1
+    },
+    "mutants": {
+      "pass": 5902,
+      "mismatch": 98
+    }
+  },
+  "by_profile": {
+    "O0g1+x5": {
+      "pass": 1953,
+      "mismatch": 124
+    },
+    "O1g0+x2": {
+      "pass": 2076,
+      "mismatch": 1
+    },
+    "O2g1+x4": {
+      "pass": 2077
+    },
+    "O0g0+x1": {
+      "pass": 2077
+    },
+    "O1g2+x3": {
+      "pass": 2076,
+      "mismatch": 1
+    },
+    "O2g2+x5": {
+      "pass": 1931,
+      "mismatch": 145,
+      "recompile_failed": 1
+    }
+  },
+  "reported_gallery_omissions": {
+    "generated": 24
+  },
+  "nonpassing_nonunusable_rows_absent_from_gallery": {
+    "generated": 24
+  }
+}
