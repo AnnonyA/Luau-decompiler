@@ -91,3 +91,16 @@ it.each([["peeled-inner-test", 1], ["observed-inner-test-bound", 2]] as const)(
     expect(live.filter(i => i.opcode === Opcode.JUMPBACK)).toHaveLength(1);
   },
 );
+
+it.each([["peeled-upvalue-prelude", 1], ["different-upvalue-store-key", 2]] as const)(
+  "keeps different named stores after the captured method call (%s)", (id, count) => {
+    const bytes = readFileSync(new URL(`./fixtures/peeled-upvalue-prelude/${id}.luauc`, import.meta.url));
+    const {module} = decodeBytecode(bytes, {opcodeEncoding: "official"});
+    const output = normalizeControlFlow(module);
+    const worker = output.prototypes[output.prototypes[module.mainProtoId]!.childProtoIds[1]!]!;
+    const cfg = buildControlFlowGraph(worker);
+    const live = cfg.blocks.filter(b => !b.unreachable).flatMap(b => b.instructions);
+    expect(live.filter(i => i.opcode === Opcode.NAMECALL)).toHaveLength(count);
+    expect(new Set(live.filter(i => i.opcode === Opcode.SETTABLEKS).map(i => i.aux)).size).toBe(count);
+  },
+);

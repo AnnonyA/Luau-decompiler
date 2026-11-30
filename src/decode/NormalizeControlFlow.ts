@@ -1324,12 +1324,12 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
       if (i.b === 0 || i.c === 0) return undefined;
       significant = true;
     } else if (i.opcode === Opcode.GETGLOBAL || i.opcode === Opcode.GETIMPORT ||
-        i.opcode === Opcode.GETTABLEKS || i.opcode === Opcode.GETTABLE) {
+        i.opcode === Opcode.GETTABLEKS || i.opcode === Opcode.GETTABLE || i.opcode === Opcode.GETUPVAL) {
       significant = true; // may consult the environment or a metamethod
     } else if (i.opcode !== Opcode.MOVE && i.opcode !== Opcode.LOADN && i.opcode !== Opcode.LOADK &&
         i.opcode !== Opcode.LOADKX && i.opcode !== Opcode.LOADNIL && i.opcode !== Opcode.ADD &&
         i.opcode !== Opcode.MULK && i.opcode !== Opcode.MUL && i.opcode !== Opcode.MINUS &&
-        i.opcode !== Opcode.SETTABLE && i.opcode !== Opcode.CLOSEUPVALS &&
+        i.opcode !== Opcode.SETTABLE && i.opcode !== Opcode.SETTABLEKS && i.opcode !== Opcode.CLOSEUPVALS &&
         (i.opcode !== Opcode.LOADB || i.c !== 0)) return undefined;
     return {end, identity: insns.slice(at,end).flatMap(x=>[x.rawWord,x.aux]).join(":"), significant};
   };
@@ -1808,6 +1808,8 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
         const entry = indexedFastCall(first, step);
         return entry?.key === repeated.key && entry.tail === repeated.tail;
       }) : candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step));
+    } else if (insns[repeatedAt]?.opcode === Opcode.GETUPVAL) {
+      matching = candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step));
     } else {
       const repeated = packet(repeatedAt);
       if (!repeated) continue;
