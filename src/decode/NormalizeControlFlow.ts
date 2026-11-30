@@ -450,7 +450,7 @@ function threadKnownTruthEntries(proto: Prototype): Prototype {
  * For fast calls, compare the selector, complete fallback CALL packet, and
  * common body tail to the exact step. Both fast-success and fallback modes
  * are retained; neither mode is replaced with a presumed builtin. */
-function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype[]): Prototype {
+export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype[]): Prototype {
   if (proto.locals.length || proto.feedback.length) return proto;
   const insns = proto.instructions, index = new Map(insns.map((insn, at) => [insn.pc, at]));
   const targets = new Set(insns.flatMap(insn => insn.jumpTarget === undefined ? [] : [insn.jumpTarget]));
@@ -873,6 +873,36 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
     }
     return killed && templateHasNoOpenRef(entry);
   };
+  // The copied scalar initializes the same inner repeat counter. The
+  // prep's extra first test is harmless only when the literal comparison
+  // always selects that same body, and its scratch bound is killed there.
+  const sameLiteralGuardOpening = (left:number,right:number,step:DecodedInstruction):boolean=>{
+    const a=insns[left], b=insns[right];
+    if(a?.opcode!==Opcode.LOADN || b?.opcode!==Opcode.LOADN || a.rawWord!==b.rawWord ||
+       a.a<=step.a+2) return false;
+    const guardAt=skip(left+1), body=skip(right+1);
+    if(guardAt===undefined || body===undefined || guardAt===body) return false;
+    const bound=insns[guardAt]!, test=insns[guardAt+1];
+    if(bound.opcode!==Opcode.LOADN || bound.a<=step.a+2 || bound.a===a.a ||
+       test?.opcode!==Opcode.JUMPIFNOTLT || test.a!==a.a || test.aux!==bound.a || a.d>=bound.d ||
+       skip(index.get(test.jumpTarget!))!==index.get(step.pc) || skip(guardAt+2)!==body ||
+       insns.some(i=>i.capture?.type===CaptureType.REF && i.capture.source===bound.a)) return false;
+    for(const i of insns.slice(body,body+5)){
+      if(i.jumpTarget!==undefined || i.uses.includes(bound.a) || i.call ||
+         i.capture || i.opcode===Opcode.RETURN || i.opcode===Opcode.NATIVECALL) return false;
+      if (i.defs.includes(bound.a)) {
+        // The VM assigns DUPCLOSURE's destination before it reads any
+        // CAPTURE instructions. Never assume a dynamic result is a kill.
+        return i.a === bound.a && (i.opcode === Opcode.LOADN || i.opcode === Opcode.LOADK ||
+          i.opcode === Opcode.MOVE || i.opcode === Opcode.DUPCLOSURE);
+      }
+      if (i.opcode === Opcode.ADDK) {
+        if (i.a !== a.a || i.b !== a.a || proto.constants[i.c]?.kind !== "number") return false;
+      } else if (i.opcode !== Opcode.MOVE && i.opcode !== Opcode.LOADN &&
+                 i.opcode !== Opcode.LOADK && i.opcode !== Opcode.NOP) return false;
+    }
+    return false;
+  };
   const groups = new Map<number, number[]>();
   for (const [at, prep] of insns.entries()) {
     if (prep.opcode !== Opcode.FORNPREP || !insns[at + 1]) continue;
@@ -956,7 +986,8 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
     } else if (insns[repeatedAt]?.opcode === Opcode.NAMECALL || insns[repeatedAt]?.opcode === Opcode.MULK ||
         insns[repeatedAt]?.opcode === Opcode.GETIMPORT || insns[repeatedAt]?.opcode === Opcode.LOADN ||
         insns[repeatedAt]?.opcode === Opcode.LOADB) {
-      matching = candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step));
+      matching = candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step) ||
+        sameLiteralGuardOpening(first, repeatedAt, step));
     } else if (insns[repeatedAt]?.opcode === Opcode.FASTCALL2 || insns[repeatedAt]?.opcode === Opcode.FASTCALL2K) {
       const repeated = fastRefInitializer(repeatedAt, step);
       matching = repeated ? candidates.filter(first => {

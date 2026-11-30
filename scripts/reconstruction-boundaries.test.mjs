@@ -6,6 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { decodeBytecode } from "../dist/decode/Decoder.js";
+import { linkNumericStepEntries } from "../dist/decode/NormalizeControlFlow.js";
+import { writeBytecode } from "../dist/decode/BytecodeWriter.js";
 import { decompile } from "../dist/decompile.js";
 import { compareTraces, runSemanticProfile } from "./bench-semantic.mjs";
 
@@ -278,4 +281,33 @@ test("copied length guard with a shared comparison on sealed x5 bytecode", async
   const expected = await run("original", original);
   const actual = await run("recovered", compiled.stdout);
   assert.equal(compareTraces(expected, actual).status, "MATCH", JSON.stringify({ expected, actual }));
+});
+
+
+// Verify the isolated bytecode rewrite on the real VM. Its entry is
+// already in the layout the matcher accepts.
+test("sealed numeric step entry retains VM results and poll", async t => {
+  const temp = await mkdtemp(join(tmpdir(), "luau-first-literal-guard-"));
+  t.after(() => rm(temp, {recursive: true, force: true}));
+  const original = await readFile(new URL("../tests/fixtures/initial-literal-guard/initial-literal-guard.luauc", import.meta.url));
+  assert.equal(createHash("sha256").update(original).digest("hex"), "a94b4be7c46083e980979035dea0f2dc54c2a3cac9c2db8e05c3b5738247f49b");
+  const {module} = decodeBytecode(original, {opcodeEncoding: "official"});
+  const raw = module.prototypes[module.mainProtoId];
+  const rewritten = linkNumericStepEntries(raw, module.prototypes);
+  assert.notEqual(rewritten, raw);
+  const repacked = writeBytecode({
+    numParams: raw.numParams, numUpvalues: raw.numUpvalues, maxStackSize: raw.maxStackSize,
+    constants: raw.constants,
+    instructions: Array.from(rewritten.code),
+  }, {version: 6, typesVersion: 1});
+  const run = async (name, bytes) => {
+    const p = join(temp, name + ".luauc");
+    await writeFile(p, bytes);
+    const result = spawnSync(process.env.LUAU_BYTECODE_RUNNER, [p], {timeout: 15000});
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr?.toString("utf8"));
+    return result.stdout;
+  };
+  const before = await run("before", original);
+  assert.equal(before.toString("utf8").trimEnd(), "3\tnil");
+  assert.deepEqual(await run("after", repacked), before);
 });
