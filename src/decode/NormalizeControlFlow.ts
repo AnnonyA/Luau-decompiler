@@ -312,6 +312,60 @@ function normalizePrototype(proto: Prototype): Prototype {
       rewritten[index] = { ...insn, jumpTarget: thread(insn.jumpTarget) };
     }
   }
+  // A copied entry test can make the first trip and later trips appear to
+  // use different bodies. Link a numeric step to the preparation's entry
+  // only if both instruction paths perform the same register operations
+  // and converge at the same actual continuations.
+  const equivalentEntries = (first: number, second: number): boolean => {
+    const pending = [[first, second] as const];
+    const visited = new Set<string>();
+    let budget = 64;
+    let converges = false;
+    while (pending.length) {
+      const [left, right] = pending.pop()!;
+      const lpc = thread(left), rpc = thread(right);
+      if (lpc === rpc) { converges = true; continue; }
+      if (--budget < 0 || pinned.has(lpc) || pinned.has(rpc)) return false;
+      const key = `${lpc}:${rpc}`;
+      if (visited.has(key)) continue;
+      visited.add(key);
+      const li = indexOf.get(lpc), ri = indexOf.get(rpc);
+      if (li === undefined || ri === undefined) return false;
+      const l = rewritten[li]!, r = rewritten[ri]!;
+      if (l.opcode !== r.opcode || l.width !== r.width || l.aux !== r.aux ||
+          isFastCall(l.opcode) || l.opcode === Opcode.CAPTURE || l.opcode === Opcode.NEWCLOSURE ||
+          l.opcode === Opcode.DUPCLOSURE || l.opcode === Opcode.CLOSEUPVALS ||
+          l.opcode === Opcode.NAMECALL || l.opcode === Opcode.JUMPBACK || l.opcode === Opcode.FORNLOOP ||
+          l.opcode === Opcode.FORNPREP || l.opcode === Opcode.FORGLOOP || l.opcode === Opcode.FORGPREP ||
+          l.opcode === Opcode.FORGPREP_INEXT || l.opcode === Opcode.FORGPREP_NEXT || l.opcode === Opcode.PREPVARARGS ||
+          l.opcode === Opcode.FINCONSTRUCT || (l.opcode === Opcode.LOADB && l.c !== 0)) return false;
+      if (l.jumpTarget === undefined) {
+        if (r.jumpTarget !== undefined || l.rawWord !== r.rawWord) return false;
+      } else if (r.jumpTarget === undefined || l.a !== r.a) return false;
+      const le = successors(l, original[li + 1]?.pc), re = successors(r, original[ri + 1]?.pc);
+      if (le.length !== re.length) return false;
+      for (let i = 0; i < le.length; i++) pending.push([le[i]!, re[i]!]);
+    }
+    return converges;
+  };
+  if (proto.locals.length === 0) {
+    const preparations = new Map<number, number[]>();
+    for (const [index, insn] of rewritten.entries()) {
+      if (insn.opcode !== Opcode.FORNPREP || original[index + 1] === undefined) continue;
+      const entry = thread(original[index + 1]!.pc);
+      const group = preparations.get(insn.a);
+      if (group) group.push(entry);
+      else preparations.set(insn.a, [entry]);
+    }
+    for (const [index, insn] of rewritten.entries()) {
+      if (insn.opcode !== Opcode.FORNLOOP || insn.jumpTarget === undefined) continue;
+      const entries = preparations.get(insn.a);
+      if (!entries || entries.length !== 1 || entries[0] === insn.jumpTarget) continue;
+      if (equivalentEntries(entries[0]!, insn.jumpTarget)) {
+        rewritten[index] = { ...insn, jumpTarget: entries[0]! };
+      }
+    }
+  }
   const reachable = new Set<number>(), work = [original[0]!.pc];
   while (work.length) {
     const pc = work.pop()!;
