@@ -33,7 +33,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
     const shared = factorClosedRepeatGate(factorPrivateConstructorArms(factorRefGuardArms(laidOutNormalized, module.prototypes)), module.prototypes);
-    const ready = recoverCapturedLoopScratch(threadLiteralLatchEntry(shareStepLessPrepExit(foldStepLessLiteralPrep(shared))));
+    const ready = sharePeeledRepeatContinue(recoverCapturedLoopScratch(threadLiteralLatchEntry(shareStepLessPrepExit(foldStepLessLiteralPrep(shared)))));
     const normalized = shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes)))));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
@@ -250,6 +250,64 @@ function linkEquivalentNestedGuard(proto: Prototype): Prototype {
     return {...proto, code, instructions};
   }
   return proto;
+}
+
+/** Rejoin a peeled update/continue guard only when both copies use the
+ * same register and enter the same ordered paths of the same repeat test. */
+function sharePeeledRepeatContinue(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i => i.opcode === Opcode.JUMPXEQKN))
+    return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const pinned = new Set<number>();
+  for (const i of proto.instructions) if (i.jumpTarget !== undefined &&
+      (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT))
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  const ordinary = (id: number | undefined): number | undefined => {
+    for (let n=0; n<5 && id!==undefined; n++) {
+      const b=cfg.blocks[id]!;
+      if (!b.instructions.every(i=>i.opcode===Opcode.NOP || i.opcode===Opcode.JUMP)) return id;
+      if (b.successors.length!==1 || b.instructions.some(i=>pinned.has(i.pc))) return undefined;
+      id=b.successors[0];
+    }
+    return undefined;
+  };
+  type Lane = {id:number; update:DecodedInstruction; gate:DecodedInstruction; repeat:number; step:number};
+  const groups=new Map<string,Lane[]>();
+  for (const b of cfg.blocks) {
+    const update=b.instructions.at(-2), gate=b.instructions.at(-1);
+    if (b.unreachable || gate?.opcode!==Opcode.JUMPXEQKN || !update ||
+        (update.opcode!==Opcode.ADDK && update.opcode!==Opcode.SUBK) || update.a!==update.b ||
+        update.a!==gate.a || pinned.has(update.pc) || pinned.has(gate.pc)) continue;
+    const taken=ordinary(b.branch), fall=ordinary(b.fallthrough);
+    if (taken===undefined || fall===undefined || taken===fall) continue;
+    const test=cfg.blocks[taken]!, compare=test.instructions.at(-1);
+    if (!compare || (compare.opcode!==Opcode.JUMPIFLE && compare.opcode!==Opcode.JUMPIFNOTLT) ||
+        (compare.aux!==gate.a && compare.a!==gate.a)) continue;
+    const step=ordinary(test.fallthrough);
+    if (step===undefined || step===taken || step===fall) continue;
+    const key=[update.rawWord,gate.opcode,gate.a,gate.aux,fall,taken].join(":");
+    const group=groups.get(key)??[];
+    group.push({id:b.id,update,gate,repeat:taken,step});
+    groups.set(key,group);
+  }
+  let code:Uint32Array|undefined;
+  for (const group of groups.values()) {
+    if (group.length!==2) continue;
+    const repeated=group.find(lane=>lane.id===lane.step);
+    const first=group.find(lane=>lane.id!==lane.step);
+    if (!first || !repeated || cfg.blocks[repeated.id]!.startPc!==repeated.update.pc ||
+        cfg.blocks[repeated.id]!.predecessors.some(id=>id!==repeated.repeat && !cfg.blocks[id]!.unreachable)) continue;
+    const offset=first.update.pc-repeated.update.pc-1;
+    if(offset<-32768 || offset>32767) continue;
+    code??=proto.code.slice();
+    code[repeated.update.pc]=encodeAd(Opcode.JUMP,0,offset);
+    code.fill(0,repeated.update.pc+1,repeated.gate.pc+repeated.gate.width);
+  }
+  if(!code) return proto;
+  const old=new Map(proto.instructions.map(i=>[i.pc,i]));
+  const instructions=decodeCodeStream(code,proto.constants.length);
+  for(const i of instructions) i.originalPc=old.get(i.pc)?.originalPc??i.pc;
+  return {...proto,code,instructions};
 }
 
 /** Some layouts use a later REF slot to carry the same numeric operand
