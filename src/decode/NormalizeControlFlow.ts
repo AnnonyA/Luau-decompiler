@@ -329,18 +329,23 @@ function shareRepeatParityEntry(proto: Prototype): Prototype {
     for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
   let code: Uint32Array | undefined;
   for (const guard of cfg.blocks) {
-    const mod = guard.instructions[0], preds=guard.predecessors.filter(id=>!cfg.blocks[id]!.unreachable);
+    // The divisor may already be loaded in the shared guard, rather
+    // than being duplicated alongside each counter update.
+    const sharedDiv = guard.instructions[0]?.opcode === Opcode.LOADK ? guard.instructions[0] : undefined;
+    const mod = guard.instructions[sharedDiv ? 1 : 0], preds=guard.predecessors.filter(id=>!cfg.blocks[id]!.unreachable);
     if (guard.unreachable || mod?.opcode !== Opcode.MOD || preds.length !== 2) continue;
     const proof = (id: number) => {
       const b=cfg.blocks[id]!;
       if (b.successors.length !== 1 || b.successors[0] !== guard.id) return undefined;
       let n=b.instructions.length;
       while (n > 0 && (b.instructions[n-1]!.opcode === Opcode.JUMP || b.instructions[n-1]!.opcode === Opcode.NOP)) n--;
-      const x=b.instructions[n-3], inc=b.instructions[n-2], div=b.instructions[n-1];
+      const count=sharedDiv ? 2 : 3;
+      const x=b.instructions[n-count], inc=b.instructions[n-count+1], div=sharedDiv ?? b.instructions[n-1];
       if (x?.opcode!==Opcode.LOADK || inc?.opcode!==Opcode.ADD || div?.opcode!==Opcode.LOADK ||
           inc.a!==inc.b || inc.a!==mod.b || inc.c!==x.a || x.a===inc.a ||
           div.a!==mod.c || div.a===inc.a || proto.constants[x.d]?.kind!=="number" ||
-          proto.constants[div.d]?.kind!=="number" || b.instructions.slice(n-3).some(i=>pinned.has(i.pc))) return undefined;
+          proto.constants[div.d]?.kind!=="number" || (sharedDiv && (pinned.has(sharedDiv.pc) || pinned.has(mod.pc))) ||
+          b.instructions.slice(n-count).some(i=>pinned.has(i.pc))) return undefined;
       return {id,start:x.pc,key:[x.rawWord,inc.rawWord,div.rawWord].join(":")};
     };
     const a=proof(preds[0]!), b=proof(preds[1]!);

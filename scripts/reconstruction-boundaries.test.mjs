@@ -167,7 +167,7 @@ for (const [id, program] of Object.entries(programs)) {
 
 // These deliberately peeled CFGs are hand-assembled, so the original must
 // execute from the fixture bytes, not from an approximation in Luau.
-for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "fixed-iterator-join", "shared-fresh", "vararg-call", "peeled-fastcall", "peeled-namecall", "private-template-tail", "table-allocation-join", "close-only-prep", "fixed-call-frame", "template-scalar-preamble", "private-repeat-gate", "table-lookup-join", "peeled-guard", "step-less-body", "rotated-latch", "shared-fixed-return", "terminal-while-exit", "shared-prep-exit", "literal-step-less-prep", "captured-loop-scratch", "peeled-repeat-continue", "iterator-exhaustion-literal", "repeat-parity-entry", "nested-open-return", "open-tail-base", "terminal-open-call", "terminal-fixed-call-control", "ordinary-layout-bridge", "reused-terminal-prep", "reused-live-step-control", "shared-repeat-table-tail", "different-repeat-table-tail", "split-repeat-table-tail", "peeled-fast-vararg", "shared-open-continuation", "shared-fixed-continuation", "peeled-closure-store", "shared-repeat-prepared-store", "different-prepared-store", "iterator-exhaustion-phi", "iterator-exhaustion-overwrite", "iterator-exhaustion-closed", "repeat-known-first-guard", "repeat-first-guard-control", "shared-upvalue-header", "different-upvalue-header", "dual-entry", "private-open-list-diamond", "observed-fixed-list-diamond"]) {
+for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "fixed-iterator-join", "shared-fresh", "vararg-call", "peeled-fastcall", "peeled-namecall", "private-template-tail", "table-allocation-join", "close-only-prep", "fixed-call-frame", "template-scalar-preamble", "private-repeat-gate", "table-lookup-join", "peeled-guard", "step-less-body", "rotated-latch", "shared-fixed-return", "terminal-while-exit", "shared-prep-exit", "literal-step-less-prep", "captured-loop-scratch", "peeled-repeat-continue", "iterator-exhaustion-literal", "repeat-parity-entry", "nested-open-return", "open-tail-base", "terminal-open-call", "terminal-fixed-call-control", "ordinary-layout-bridge", "reused-terminal-prep", "reused-live-step-control", "shared-repeat-table-tail", "different-repeat-table-tail", "split-repeat-table-tail", "peeled-fast-vararg", "shared-open-continuation", "shared-fixed-continuation", "peeled-closure-store", "shared-repeat-prepared-store", "different-prepared-store", "iterator-exhaustion-phi", "iterator-exhaustion-overwrite", "iterator-exhaustion-closed", "repeat-known-first-guard", "repeat-first-guard-control", "shared-upvalue-header", "different-upvalue-header", "dual-entry", "private-open-list-diamond", "observed-fixed-list-diamond", "shared-parity-divisor"]) {
   test(`sealed control flow: ${id}`, async t => {
     const tempDir = await mkdtemp(join(tmpdir(), "luau-shared-call-"));
     t.after(() => rm(tempDir, { recursive: true, force: true }));
@@ -207,6 +207,7 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
       id === "dual-entry" ? "dual-entry-loop" :
       (id === "private-open-list-diamond" || id === "observed-fixed-list-diamond") ? "private-open-list-diamond" :
       (id === "shared-upvalue-header" || id === "different-upvalue-header") ? "shared-upvalue-header" :
+      id === "shared-parity-divisor" ? "shared-parity-divisor" :
       id === "repeat-parity-entry" ? "repeat-parity-entry" :
       (id === "repeat-known-first-guard" || id === "repeat-first-guard-control") ? "repeat-known-first-guard" :
       id === "nested-open-return" ? "nested-open-return" :
@@ -278,7 +279,7 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
     if (id === "dual-entry") assert.equal(original.toString("utf8").trimEnd(), "2\tnil\n2\tnil\n3\tnil\n2\tnil");
     if (id === "shared-upvalue-header") assert.equal(original.toString("utf8").trimEnd(), "1\n2\n3\n99\tnil");
     if (id === "different-upvalue-header") assert.equal(original.toString("utf8").trimEnd(), "2\n99\tnil");
-    if (id === "repeat-parity-entry") assert.equal(original.toString("utf8").trimEnd(), "1\n3\n5\n7\n8\tnil");
+    if (id === "repeat-parity-entry" || id === "shared-parity-divisor") assert.equal(original.toString("utf8").trimEnd(), "1\n3\n5\n7\n8\tnil");
     if (id === "iterator-exhaustion-phi") assert.equal(original.toString("utf8").trimEnd(), "4\t0\tnil\n17\t9\n3\t5\tnil\n17\t9\n-1\t0\tnil\n17\t9");
     if (id === "iterator-exhaustion-closed") assert.equal(original.toString("utf8").trimEnd(), "4\t0\tnil\n17\t9\n123\n3\t5\tnil\n17\t9\n123\n-1\t0\tnil\n17\t9\n123");
     if (id === "iterator-exhaustion-overwrite") assert.equal(original.toString("utf8").trimEnd(), "77\t0\tnil\n17\t9\n3\t5\tnil\n17\t9\n77\t0\tnil\n17\t9");
