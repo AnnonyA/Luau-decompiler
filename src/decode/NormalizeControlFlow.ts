@@ -770,6 +770,71 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
         if (!group) candidates.set(key, [idx]);
         else if (group.length <= 24) group.push(idx);
       }
+      // A cloned while guard can read length (including __len) before
+      // branching. Only redirect the whole, exact guard: the opcode pair
+      // executes once in the same order and sees the original registers.
+      let incomingToLengthTest: ReadonlySet<number> | undefined;
+      const lengthGuard = (start: number): string | undefined => {
+        const at = indexOf.get(start);
+        if (at === undefined || shortWindowPcs.has(start)) return undefined;
+        const length = rewritten[at]!, cmp = original[at + 1];
+        if (length.opcode !== Opcode.LENGTH || original[at]!.opcode !== Opcode.LENGTH ||
+            !cmp || (cmp.opcode !== Opcode.JUMPIFLE && cmp.opcode !== Opcode.JUMPIFNOTLE &&
+                     cmp.opcode !== Opcode.JUMPIFLT && cmp.opcode !== Opcode.JUMPIFNOTLT) ||
+            rewritten[at + 1]!.opcode !== cmp.opcode || shortWindowPcs.has(cmp.pc) ||
+            (cmp.a !== length.a && cmp.aux !== length.a)) return undefined;
+        incomingToLengthTest ??= new Set([...original, ...rewritten].flatMap(insn =>
+          insn.jumpTarget === undefined ? [] : [insn.jumpTarget]));
+        if (incomingToLengthTest.has(cmp.pc)) return undefined;
+        const plainTarget = (initial: number | undefined): number | undefined => {
+          let pc = initial;
+          for (let i = 0; pc !== undefined && i < 20; i++) {
+            const index = indexOf.get(pc);
+            if (index === undefined || pinned.has(pc)) return undefined;
+            const insn = original[index]!;
+            if (insn.opcode === Opcode.JUMPX || insn.opcode === Opcode.JUMPBACK) return undefined;
+            if (insn.opcode === Opcode.JUMP) { pc = insn.jumpTarget; continue; }
+            if (insn.opcode === Opcode.NOP) { pc = original[index + 1]?.pc; continue; }
+            return pc;
+          }
+          return undefined;
+        };
+        const fall = plainTarget(original[at + 2]?.pc), taken = plainTarget(cmp.jumpTarget);
+        if (fall === undefined || taken === undefined || fall === taken) return undefined;
+        return [length.rawWord, cmp.opcode, cmp.a, cmp.aux, fall, taken].join(":");
+      };
+      // Padded entry copies can also feed the very same comparison rather
+      // than copies of it. Use the already-proven dead scalar/folded branch
+      // facts for the bounded path AFTER LENGTH. Do not skip original
+      // interruptible jumps, open captures, or VM instruction bundles.
+      const sharedLengthComparison = (start: number): number | undefined => {
+        const at = indexOf.get(start);
+        if (at === undefined || shortWindowPcs.has(start) ||
+            original[at]!.opcode !== Opcode.LENGTH || rewritten[at]!.opcode !== Opcode.LENGTH) return undefined;
+        const register = original[at]!.a;
+        let index = at + 1;
+        for (let steps = 0; steps < 12; steps++) {
+          const insn = original[index], normalized = rewritten[index];
+          if (!insn || !normalized || shortWindowPcs.has(insn.pc) || pinned.has(insn.pc)) return undefined;
+          if (insn.opcode === Opcode.JUMPX || insn.opcode === Opcode.JUMPBACK) return undefined;
+          if (normalized.opcode === Opcode.NOP && (insn.opcode === Opcode.NOP || dead.has(insn.pc))) {
+            index++; continue;
+          }
+          if (insn.opcode === Opcode.JUMP && insn.jumpTarget !== undefined) {
+            index = indexOf.get(insn.jumpTarget) ?? -1; continue;
+          }
+          const state = facts?.get(insn.pc);
+          const known = state === undefined ? undefined : branchOf(insn, state, proto);
+          if (known !== undefined && normalized.opcode === (known ? Opcode.JUMP : Opcode.NOP)) {
+            index = known ? indexOf.get(insn.jumpTarget ?? -1) ?? -1 : index + 1;
+            continue;
+          }
+          return (insn.opcode === Opcode.JUMPIFLE || insn.opcode === Opcode.JUMPIFNOTLE ||
+                  insn.opcode === Opcode.JUMPIFLT || insn.opcode === Opcode.JUMPIFNOTLT) &&
+            normalized.opcode === insn.opcode && (insn.a === register || insn.aux === register) ? insn.pc : undefined;
+        }
+        return undefined;
+      };
       // A peeled first iteration may duplicate the accumulator update and
       // iterator CALL but use the same result copies and exit/latch afterward.
       // Pair the entire prefix, including the observable call; only ordinary
@@ -814,6 +879,15 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
         const idx = indexOf.get(head);
         if (idx === undefined || shortWindowPcs.has(head)) continue;
         const h = rewritten[idx]!;
+        if (h.opcode === Opcode.LENGTH) {
+          const key = lengthGuard(head), shared = sharedLengthComparison(head), entries = candidates.get(opcodeKey(h));
+          if ((key !== undefined || shared !== undefined) && entries && entries.length <= 24) for (const c of entries) {
+            const candidate = rewritten[c]!;
+            if ((key !== undefined && lengthGuard(candidate.pc) === key) ||
+                (shared !== undefined && sharedLengthComparison(candidate.pc) === shared)) redirectEntry(candidate.pc, head);
+          }
+          continue;
+        }
         if ((h.opcode === Opcode.MUL || h.opcode === Opcode.ADD || h.opcode === Opcode.SUB) && h.a === h.b &&
             original[idx]!.rawWord === h.rawWord) {
           const entries = candidates.get(opcodeKey(h));

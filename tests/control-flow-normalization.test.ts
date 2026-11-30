@@ -38,6 +38,64 @@ describe("reconstruction control-flow normalization", () => {
     expect(source).not.toContain("break");
   });
 
+  // Both copies are reached according to an unknown parameter. The primary
+  // one is also the target of a real interruptible backedge.
+  it.each([
+    ["same guard", 0, Opcode.JUMPIFNOTLE, false, false, Opcode.JUMP, true],
+    ["different length input", 1, Opcode.JUMPIFNOTLE, false, false, Opcode.JUMP, false],
+    ["reversed continuations", 0, Opcode.JUMPIFNOTLE, true, false, Opcode.JUMP, false],
+    ["different comparator", 0, Opcode.JUMPIFLE, false, false, Opcode.JUMP, false],
+    ["an independent path to the comparison", 0, Opcode.JUMPIFNOTLE, false, true, Opcode.JUMP, false],
+    ["interruptible adapter", 0, Opcode.JUMPIFNOTLE, false, false, Opcode.JUMPX, false],
+  ] as const)("pairs length pretests only with exact semantics: %s", (_label, operand, comparator, reverse, midEntry, adapter, merge) => {
+    const { normalized } = normalize([
+      ad(Opcode.JUMPIF, 1, midEntry ? 9 : 8), // 0 -> copied guard, or into its comparison
+      abc(Opcode.LENGTH, 4, 0, 0),            // 1
+      ad(Opcode.JUMPIFNOTLE, 2, 10), 4,     // 2 -> 13 (exit)
+      ad(Opcode.JUMPIF, 3, 1),               // 4 -> 6
+      ad(Opcode.JUMP, 0, 3),                 // 5 -> 9 (copy)
+      ad(Opcode.JUMPBACK, 0, -6),            // 6 -> 1
+      abc(Opcode.NOP, 0, 0, 0),              // 7
+      abc(Opcode.NOP, 0, 0, 0),              // 8
+      abc(Opcode.LENGTH, 4, operand, 0),      // 9
+      ad(comparator, 2, reverse ? -7 : 2), 4,// 10 -> 13, or 4
+      adapter === Opcode.JUMPX ? encodeE(adapter, -9) : ad(adapter, 0, reverse ? 0 : -9), // 12 -> 4, or 13
+      abc(Opcode.RETURN, 4, 2, 0),            // 13
+    ], { maxStackSize: 5, numParams: 5 });
+    const ops = normalized.prototypes[0]!.instructions;
+    expect(ops.some(insn => insn.opcode === Opcode.JUMPBACK && ops.some(
+      head => head.pc === insn.jumpTarget && head.originalPc === 1))).toBe(true);
+    if (midEntry) {
+      expect(ops.some(insn => insn.originalPc === 10 && insn.opcode === comparator)).toBe(true);
+    } else {
+      expect(ops.filter(i => i.opcode === Opcode.LENGTH).map(i => i.originalPc)).toEqual(merge ? [1] : [1, 9]);
+    }
+  });
+
+  it.each(["plain adapter", "effect before comparison", "overwrite compared length", "interruptible adapter"])("pairs LENGTH feeding a shared original comparison: %s", kind => {
+    const adapter = kind === "interruptible adapter" ? encodeE(Opcode.JUMPX, -11) : ad(Opcode.JUMP, 0, -11);
+    const { normalized } = normalize([
+      ad(Opcode.JUMPIF, 1, 8),                // 0 -> 9
+      abc(Opcode.LENGTH, 4, 0, 0),            // 1
+      ad(Opcode.JUMPIFNOTLE, 2, 10), 4,       // 2 -> 13
+      ad(Opcode.JUMPIF, 3, 1),                // 4 -> 6
+      ad(Opcode.JUMP, 0, 3),                  // 5 -> 9
+      ad(Opcode.JUMPBACK, 0, -6),             // 6 -> 1
+      abc(Opcode.NOP, 0, 0, 0),               // 7
+      abc(Opcode.NOP, 0, 0, 0),               // 8
+      abc(Opcode.LENGTH, 4, 0, 0),            // 9
+      kind === "effect before comparison" ? abc(Opcode.SETTABLEN, 4, 0, 0) :
+        kind === "overwrite compared length" ? ad(Opcode.LOADN, 4, 7) : abc(Opcode.NOP, 0, 0, 0),
+      abc(Opcode.NOP, 0, 0, 0),               // 11
+      adapter,                               // 12 -> 2
+      abc(Opcode.RETURN, 4, 2, 0),            // 13
+    ], { maxStackSize: 5, numParams: 5 });
+    const ops = normalized.prototypes[0]!.instructions;
+    expect(ops.filter(insn => insn.opcode === Opcode.LENGTH).map(i => i.originalPc))
+      .toEqual(kind === "plain adapter" ? [1] : [1, 9]);
+    if (kind === "effect before comparison") expect(ops.some(i => i.opcode === Opcode.SETTABLEN)).toBe(true);
+  });
+
   it("gives a boolean load with a skip only its taken successor", () => {
     const input = decode(proto({ numParams: 1, instructions: [ad(Opcode.JUMPIF, 0, 1),
       abc(Opcode.LOADB, 1, 0, 1), abc(Opcode.LOADB, 1, 1, 0), abc(Opcode.RETURN, 1, 2, 0)] })).module.prototypes[0]!;

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { decompile } from "../dist/decompile.js";
-import { runSemanticProfile } from "./bench-semantic.mjs";
+import { compareTraces, runSemanticProfile } from "./bench-semantic.mjs";
 
 // A scalar choice in the middle of a list, followed by an open result pack.
 // Both the nil holes and the order of the two calls are observable.
@@ -125,7 +126,11 @@ local function build()
 end
 print(build())
 `;
+const copiedLengthGuardEffects = await readFile(new URL(
+  "../tests/fixtures/control-flow-normalization/length-guard-observations.luau", import.meta.url,
+), "utf8");
 const programs = {
+  copiedLengthGuardEffects,
   longConstructorMixed,
   pendingCellEffectsControl,
   pendingNumberedStoreControl,
@@ -182,3 +187,33 @@ for (const id of ["same", "different", "monitor"]) {
     }
   });
 }
+
+// The Rosetta transform can emit different byte layouts for the same source.
+// Seal one authored O1g1+x5 input; compile only the reconstructed source.
+test("copied length guard with a shared comparison on sealed x5 bytecode", async t => {
+  const original = await readFile(new URL(
+    "../tests/fixtures/control-flow-normalization/length-guard-observations-O1g1-x5.luauc", import.meta.url,
+  ));
+  const temp = await mkdtemp(join(tmpdir(), "luau-length-guard-"));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  assert.equal(createHash("sha256").update(original).digest("hex"),
+    "df0ecb5994a187753470d8a0bafc7691b55ab2743c9bffe6b37e1839124f8bd8");
+  const result = decompile(original, { opcodeEncoding: "official" });
+  assert.equal(result.ok, true, JSON.stringify(result.error));
+  const source = join(temp, "recovered.luau");
+  await writeFile(source, result.source);
+  const compiled = spawnSync(process.env.LUAU_COMPILE, ["--binary", "-O1", "-g1", source],
+    { timeout: 15000, maxBuffer: 1024 * 1024 });
+  assert.equal(compiled.status, 0, compiled.stderr?.toString());
+  assert.equal(compiled.stdout[0], original[0]);
+  const run = async (name, bytes) => {
+    const path = join(temp, name + ".luauc");
+    await writeFile(path, bytes);
+    const trace = spawnSync(process.env.LUAU_BYTECODE_RUNNER, [path],
+      { timeout: 3000, encoding: "utf8", maxBuffer: 1024 * 1024 });
+    return { ok: trace.status === 0 && !trace.signal && !trace.error, stdout: trace.stdout, stderr: trace.stderr };
+  };
+  const expected = await run("original", original);
+  const actual = await run("recovered", compiled.stdout);
+  assert.equal(compareTraces(expected, actual).status, "MATCH", JSON.stringify({ expected, actual }));
+});
