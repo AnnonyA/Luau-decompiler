@@ -164,7 +164,7 @@ for (const [id, program] of Object.entries(programs)) {
 
 // These deliberately peeled CFGs are hand-assembled, so the original must
 // execute from the fixture bytes, not from an approximation in Luau.
-for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "fixed-iterator-join", "shared-fresh", "vararg-call", "peeled-fastcall"]) {
+for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "fixed-iterator-join", "shared-fresh", "vararg-call", "peeled-fastcall", "peeled-namecall"]) {
   test(`sealed control flow: ${id}`, async t => {
     const tempDir = await mkdtemp(join(tmpdir(), "luau-shared-call-"));
     t.after(() => rm(tempDir, { recursive: true, force: true }));
@@ -178,7 +178,8 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
       id === "fixed-iterator-join" ? "fixed-iterator-join" :
       id === "shared-fresh" ? "shared-fresh-entry" :
       id === "vararg-call" ? "shared-open-vararg-call" :
-      id === "peeled-fastcall" ? "peeled-fastcall-packet" : "shared-fixed-call";
+      id === "peeled-fastcall" ? "peeled-fastcall-packet" :
+      id === "peeled-namecall" ? "peeled-namecall" : "shared-fixed-call";
     const fixture = fileURLToPath(new URL(`../tests/fixtures/${family}/${id}.luauc`, import.meta.url));
     const bytes = await readFile(fixture);
     const run = (program, args) => {
@@ -211,6 +212,7 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
       "args\t10\tnil\thole\tnil\n17\tnil\nargs\t10\tnil\thole\tnil\n23\tnil");
     if (id === "peeled-fastcall") assert.equal(original.toString("utf8").trimEnd(),
       "5\tnil\nfallback\t1\t2\nfallback\t2\t2\nfallback\t3\t2\n66\tnil");
+    if (id === "peeled-namecall") assert.equal(original.toString("utf8").trimEnd(), "6\tnil");
     const output = decompile(bytes, {opcodeEncoding: "official"});
     assert.equal(output.ok, true, output.error);
     const sourcePath = join(tempDir, "recovered.luau"), binaryPath = join(tempDir, "recovered.luauc");
