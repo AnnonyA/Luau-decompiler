@@ -34,7 +34,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
     const shared = factorClosedRepeatGate(factorPrivateConstructorArms(factorRefGuardArms(laidOutNormalized, module.prototypes)), module.prototypes);
     const ready = shareRepeatParityEntry(sharePeeledRepeatContinue(recoverCapturedLoopScratch(threadLiteralLatchEntry(shareStepLessPrepExit(foldStepLessLiteralPrep(shared))))));
-    const normalized = splitLinearOpenConsumer(shareKnownFirstRepeatGuard(shareRepeatTableTail(shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes))))))));
+    const normalized = splitLinearOpenConsumer(shareUpvalueLoopHeader(shareKnownFirstRepeatGuard(shareRepeatTableTail(shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes)))))))));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
@@ -524,6 +524,51 @@ function shareRepeatTableTail(proto: Prototype): Prototype {
   const instructions=decodeCodeStream(code,proto.constants.length);
   const original=new Map(proto.instructions.map(i=>[i.pc,i.originalPc??i.pc]));
   for(const i of instructions)i.originalPc=original.get(i.pc);
+  return {...proto,code,instructions};
+}
+
+/** A latch can reread the same upvalue before reentering the condition.
+ * Share the actual loop header's exact read with that latch instead of
+ * creating two apparent loops that break out of each other's body. */
+function shareUpvalueLoopHeader(proto: Prototype): Prototype {
+  if(proto.locals.length || proto.feedback.length ||
+     !proto.instructions.some(i=>i.opcode===Opcode.JUMPBACK))return proto;
+  const cfg=buildControlFlowGraph(proto);
+  let dom:ReturnType<typeof computeDominators>|undefined;
+  const pinned=new Set<number>();
+  for(const i of proto.instructions){
+    if(i.jumpTarget!==undefined && (isFastCall(i.opcode)||i.opcode===Opcode.FINCONSTRUCT||i.opcode===Opcode.LOADB))
+      for(let pc=i.pc;pc<=i.jumpTarget;pc++)pinned.add(pc);
+  }
+  let code:Uint32Array|undefined;
+  for(const head of cfg.blocks){
+    const [read,adapter,extra]=head.instructions;
+    if(head.unreachable || head.successors.length!==1 || read?.opcode!==Opcode.GETUPVAL ||
+       (adapter && adapter.opcode!==Opcode.JUMP) || extra ||
+       head.instructions.some(i=>pinned.has(i.pc)) ||
+       !head.predecessors.some(id=>cfg.blocks[id]!.instructions.at(-1)?.opcode===Opcode.JUMPBACK))continue;
+    const check=cfg.blocks[head.successors[0]!]!;
+    const test=check.instructions.at(-1);
+    if(check.successors.length!==2 || !test?.uses.includes(read.a) ||
+       check.instructions.slice(0,-1).some(i=>i.defs.includes(read.a)))continue;
+    dom??=computeDominators(cfg);
+    for(const id of check.predecessors){
+      const tail=cfg.blocks[id]!;
+      if(tail===head || tail.unreachable || tail.successors.length!==1 ||
+         tail.instructions.length!==2 || tail.instructions[0]!.rawWord!==read.rawWord ||
+         tail.instructions[1]!.opcode!==Opcode.JUMP || tail.instructions.some(i=>pinned.has(i.pc)) ||
+         !dom.dominates(head.id,tail.id))continue;
+      const offset=read.pc-tail.startPc-1;
+      if(offset< -32768 || offset>32767)continue;
+      code??=proto.code.slice();
+      code.fill(0,tail.startPc,tail.endPc);
+      code[tail.startPc]=encodeAd(Opcode.JUMP,0,offset);
+    }
+  }
+  if(!code)return proto;
+  const instructions=decodeCodeStream(code,proto.constants.length);
+  const old=new Map(proto.instructions.map(i=>[i.pc,i.originalPc??i.pc]));
+  for(const i of instructions)i.originalPc=old.get(i.pc);
   return {...proto,code,instructions};
 }
 
