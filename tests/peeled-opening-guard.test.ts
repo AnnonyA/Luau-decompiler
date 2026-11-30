@@ -104,3 +104,14 @@ it.each([["peeled-upvalue-prelude", 1], ["different-upvalue-store-key", 2]] as c
     expect(new Set(live.filter(i => i.opcode === Opcode.SETTABLEKS).map(i => i.aux)).size).toBe(count);
   },
 );
+
+it.each([["peeled-fixed-fastcall", 1], ["different-fastcall-guard-operand", 2]] as const)(
+  "keeps comparison operands after a copied fixed fastcall exact (%s)", (id, count) => {
+    const bytes = readFileSync(new URL(`./fixtures/peeled-fixed-fastcall/${id}.luauc`, import.meta.url));
+    const {module} = decodeBytecode(bytes, {opcodeEncoding: "official"});
+    const cfg = buildControlFlowGraph(normalizeControlFlow(module).prototypes[module.mainProtoId]!);
+    const live = cfg.blocks.filter(b => !b.unreachable).flatMap(b => b.instructions);
+    expect(live.filter(i => i.opcode === Opcode.FASTCALL1)).toHaveLength(count);
+    expect(new Set(live.filter(i => i.opcode === Opcode.JUMPIFNOTEQ).map(i => i.aux)).size).toBe(count);
+  },
+);

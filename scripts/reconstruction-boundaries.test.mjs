@@ -407,6 +407,8 @@ test("peeled loop packets preserve values, ordered exits, and object identity", 
     ["peeled-inner-test", "observed-inner-test-bound", "477\tnil\n", false],
     ["peeled-upvalue-prelude", "peeled-upvalue-prelude", "tick\t1\tnil\ntick\t2\tnil\ntick\t3\tnil\n13\tnil\n", true],
     ["peeled-upvalue-prelude", "different-upvalue-store-key", "tick\t1\tnil\ntick\t2\tnil\ntick\t3\tnil\n11\t13\n", false],
+    ["peeled-fixed-fastcall", "peeled-fixed-fastcall", "33\tnil\n", true],
+    ["peeled-fixed-fastcall", "different-fastcall-guard-operand", "13\tnil\n", false],
   ]) {
     const originalPath = fileURLToPath(new URL(`../tests/fixtures/${family}/${id}.luauc`, import.meta.url));
     const original = run(bytecodeRunner, [originalPath]);

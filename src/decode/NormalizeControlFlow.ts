@@ -1336,7 +1336,9 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
   let openingPost: ReturnType<typeof computePostDominators> | undefined;
   const sameOpeningGuard = (left: number, right: number, step: DecodedInstruction): boolean => {
     const x=insns[left]!,y=insns[right]!;
-    if ((x.opcode!==Opcode.JUMPIF && x.opcode!==Opcode.JUMPIFNOT) || x.opcode!==y.opcode || x.a!==y.a) return false;
+    if ((x.opcode!==Opcode.JUMPIF && x.opcode!==Opcode.JUMPIFNOT &&
+         x.opcode!==Opcode.JUMPIFEQ && x.opcode!==Opcode.JUMPIFNOTEQ) ||
+        x.opcode!==y.opcode || x.a!==y.a || x.aux!==y.aux) return false;
     const xYes=skip(index.get(x.jumpTarget!)),yYes=skip(index.get(y.jumpTarget!));
     const xNo=skip(left+1),yNo=skip(right+1);
     if(xYes===undefined||xNo===undefined||xYes===xNo||xYes!==yYes||xNo!==yNo) return false;
@@ -1811,15 +1813,18 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
     } else if (insns[repeatedAt]?.opcode === Opcode.GETUPVAL) {
       matching = candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step));
     } else {
-      const repeated = packet(repeatedAt);
-      if (!repeated) continue;
-      // One common straight body operation before this exact step proves
-      // ownership, even when several numeric loops share the base slots.
-      const common = insns[repeated.tail]!;
-      if (common.opcode !== Opcode.SETTABLE || common.jumpTarget !== undefined || skip(repeated.tail + 1) !== at) continue;
+      const repeated = packet(repeatedAt), common = repeated && insns[repeated.tail];
+      // Retain the original specialized SETTABLE path. A fixed FASTCALL1
+      // can also open a wider packet, provided the ordinary fallback,
+      // guarded operands/destinations, and real continuation all match.
+      const directStore = common?.opcode === Opcode.SETTABLE && common.jumpTarget === undefined &&
+        repeated !== undefined && skip(repeated.tail + 1) === at;
+      const widerFastCall = insns[repeatedAt]?.opcode === Opcode.FASTCALL1;
+      if (!directStore && !widerFastCall) continue;
       matching = candidates.filter(first => {
-        const entry = packet(first);
-        return entry?.key === repeated.key && entry.tail === repeated.tail;
+        const entry = directStore ? packet(first) : undefined;
+        return (repeated !== undefined && entry?.key === repeated.key && entry.tail === repeated.tail) ||
+          (widerFastCall && sharesPeeledOpening(first, repeatedAt, step));
       });
     }
     if (matching.length !== 1) continue;
