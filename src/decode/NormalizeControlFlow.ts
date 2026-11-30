@@ -30,7 +30,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const laidOutNormalized = laidOut !== compact && normalizedLayout.locals.length === 0 && normalizedLayout.feedback.length === 0 &&
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
-    const normalized = linkEquivalentNestedGuard(linkSharedCallEntry(laidOutNormalized));
+    const normalized = threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(laidOutNormalized)));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
@@ -242,6 +242,59 @@ function linkEquivalentNestedGuard(proto: Prototype): Prototype {
     return {...proto, code, instructions};
   }
   return proto;
+}
+
+/** A shuffled loop can bypass its body on an early path by jumping into
+ * its latch test. Specialize only explicit incoming edges on which the
+ * tested private register is already known. Preserve the jump's opcode,
+ * execution order, fallthrough, polling and stack protocol. */
+function threadKnownTruthEntries(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length || proto.instructions.length < 8) return proto;
+  const insns = proto.instructions;
+  const index = new Map(insns.map((insn, at) => [insn.pc, at]));
+  const captured = new Set(insns.flatMap(i => i.capture?.type === CaptureType.REF ? [i.capture.source] : []));
+  const touched = new Set<number>();
+  for (const i of insns) {
+    if (i.jumpTarget === undefined || !(isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT)) continue;
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) touched.add(pc);
+  }
+  const entries = new Map<number, DecodedInstruction[]>();
+  for (const insn of insns) {
+    if (insn.jumpTarget === undefined) continue;
+    const test = insns[index.get(insn.jumpTarget) ?? -1];
+    if (!test || (test.opcode !== Opcode.JUMPIF && test.opcode !== Opcode.JUMPIFNOT) ||
+        test.jumpTarget === undefined || test.jumpTarget >= test.pc || captured.has(test.a) ||
+        touched.has(insn.pc) || touched.has(test.pc)) continue;
+    if (insn.opcode !== Opcode.JUMP && insn.opcode !== Opcode.JUMPX &&
+        insn.opcode !== Opcode.JUMPIF && insn.opcode !== Opcode.JUMPIFNOT) continue;
+    const group = entries.get(test.pc);
+    if (group) group.push(insn); else entries.set(test.pc, [insn]);
+  }
+  if (![...entries.values()].some(xs => xs.length >= 2)) return proto;
+  const facts = constantsAt(proto);
+  const code = proto.code.slice();
+  let changed = false;
+  for (const [pc, sources] of entries) {
+    const test = insns[index.get(pc)!]!;
+    if (sources.length < 2 || facts.get(pc)?.has(test.a)) continue;
+    for (const from of sources) {
+      const before = facts.get(from.pc);
+      if (!before?.has(test.a)) continue;
+      // These source opcodes never define a register. Preserve the
+      // originally taken source edge and change only its destination.
+      const target = branchOf(test, before, proto) ? test.jumpTarget : insns[index.get(pc)! + 1]?.pc;
+      if (target === undefined || target === from.pc || target === pc || target === 0) continue;
+      const offset = target - from.pc - 1;
+      const wide = from.opcode === Opcode.JUMPX;
+      if (wide ? offset < -8388608 || offset > 8388607 : offset < -32768 || offset > 32767) continue;
+      code[from.pc] = wide ? encodeE(from.opcode, offset) : encodeAd(from.opcode, from.a, offset);
+      changed = true;
+    }
+  }
+  if (!changed) return proto;
+  const instructions = decodeCodeStream(code, proto.constants.length);
+  for (const [i, insn] of instructions.entries()) insn.originalPc = insns[i]!.originalPc ?? insns[i]!.pc;
+  return {...proto, code, instructions};
 }
 
 /** Source debug aliases can be nested (including inlined parameters).

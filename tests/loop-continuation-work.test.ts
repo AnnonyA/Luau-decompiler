@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { buildControlFlowGraph } from "../src/cfg/ControlFlowGraph.ts";
 import { computePostDominators } from "../src/cfg/Dominators.ts";
+import type { NaturalLoop } from "../src/cfg/NaturalLoops.ts";
 import { followOfLoop } from "../src/cfg/Structure.ts";
 import { abc, ad, decode, Opcode, proto } from "./helpers.ts";
 
@@ -23,10 +24,20 @@ it.each([false, true])(
     ]})).module;
     const cfg = buildControlFlowGraph(original.prototypes[0]!);
     const block = (pc: number) => cfg.blockOfPc.get(pc)!;
-    const publicFollow = followOfLoop(cfg, computePostDominators(cfg), {
+    const outer: NaturalLoop = {kind:"numeric-for", header:block(0), latch:block(6),
+      blocks:[block(0), block(3), block(4), block(6)], backEdges:[]};
+    const inner: NaturalLoop = {
       kind: "infinite", header: block(0), latch: block(4), blocks: [block(0), block(3), block(4)],
       backEdges: [{from: block(4), to: block(0)}],
-    });
-    expect(publicFollow).toBe(block(branching ? 1 : 6));
+    };
+    const post = computePostDominators(cfg);
+    expect(followOfLoop(cfg, post, inner)).toBe(block(branching ? 1 : 6));
+    // In a repeat, the fallback normally respects its test continuation.
+    // Prefer the proven enclosing-iterator continuation only when the
+    // test arm is a linear function return and all other exits agree.
+    inner.kind = "repeat";
+    inner.testBlock = block(0);
+    expect(followOfLoop(cfg, post, inner)).toBe(block(1));
+    expect(followOfLoop(cfg, post, inner, [outer])).toBe(block(branching ? 1 : 6));
   },
 );

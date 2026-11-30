@@ -49,7 +49,7 @@ export function structureControlFlow(
   const loopFollow = new Map<number, number>();
   const loopFollowByLoop = new Map<NaturalLoop, number>();
   for (const loop of loops) {
-    const follow = followOfLoop(cfg, postDominators, loop);
+    const follow = followOfLoop(cfg, postDominators, loop, loops);
     if (follow !== undefined) {
       loopFollow.set(loop.header, follow);
       loopFollowByLoop.set(loop, follow);
@@ -79,6 +79,7 @@ export function followOfLoop(
   cfg: ControlFlowGraph,
   postDominators: PostDominatorTree,
   loop: NaturalLoop,
+  enclosingCandidates: readonly NaturalLoop[] = [],
 ): number | undefined {
   const latch = cfg.blocks[loop.latch];
   const opcode = latch?.instructions.at(-1)?.opcode;
@@ -113,14 +114,6 @@ export function followOfLoop(
     const exit = cfg.blocks[loop.header]?.successors.find(id => !loop.blocks.includes(id));
     if (exit !== undefined) return followPureJumps(cfg, exit);
   }
-  if (loop.kind === "repeat") {
-    // The terminating until test identifies the ordinary continuation even
-    // when an earlier body arm returns from the function. Both may be RETURN
-    // blocks, so instruction order and terminal/nonterminal status cannot
-    // distinguish the source loop exit from the early return.
-    const exits = cfg.blocks[loop.testBlock ?? loop.latch]?.successors.filter(id => !loop.blocks.includes(id)) ?? [];
-    if (exits.length === 1) return followPureJumps(cfg, exits[0]!);
-  }
   const outside: number[] = [];
   for (const id of loop.blocks) {
     for (const succ of cfg.blocks[id]?.successors ?? []) {
@@ -146,6 +139,22 @@ export function followOfLoop(
     return false;
   };
   const continuing = exits.filter(id => !returns(id));
+  if (loop.kind === "repeat") {
+    const testExits = cfg.blocks[loop.testBlock ?? loop.latch]?.successors.filter(id => !loop.blocks.includes(id)) ?? [];
+    if (testExits.length === 1) {
+      const testFollow = followPureJumps(cfg, testExits[0]!);
+      // The strongest backedge may be a resource-exhaustion guard whose
+      // opposite arm returns. Only prefer a different follow if that
+      // different path demonstrably belongs to an enclosing iterator and
+      // every other departure from the inner loop terminates the function.
+      const next = continuing[0];
+      if (next !== undefined && continuing.length === 1 && returns(testFollow) &&
+          enclosingCandidates.some(outer => outer !== loop &&
+            (outer.kind === "numeric-for" || outer.kind === "generic-for") &&
+            outer.blocks.includes(next) && loop.blocks.every(id => outer.blocks.includes(id)))) return next;
+      return testFollow;
+    }
+  }
   if (continuing.length === 1 && exits.length > 1) return continuing[0];
   return outside.sort((a, b) => a - b)[0];
 }
