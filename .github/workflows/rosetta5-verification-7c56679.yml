@@ -1,4 +1,4 @@
-name: Rosetta 5 Hard Quick and earlier tiers (fd67d2d)
+name: Rosetta 5 Hard Quick and earlier tiers (afdf76d)
 on:
   push:
     branches: [verification/rosetta5-7c56679]
@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 330
     env:
-      ENGINE: fd67d2dc1488a3da81606d378436dac151920b21
+      ENGINE: afdf76d6f6b171cd54ce07c7adfb13c216fa1204
       ROSETTA: 5806735e41e6ecfe236991bc06bffabb35459dd7
       RAYON_NUM_THREADS: "2"
     steps:
@@ -58,6 +58,27 @@ jobs:
           chmod +x "$RUNNER_TEMP/save-and-decompile"
           rosetta5/target/release/rosetta bench --tier hard-quick --decompiler "luvex=$RUNNER_TEMP/save-and-decompile {}" --version "luvex=$ENGINE" --gallery --out "$out" |& tee "$out/run.log"
           jq -er '"\(.suite.tier): \(.score.passed)/\(.score.total) [\(.suite.hash)]"' "$out/luvex-hard-quick.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rosetta5-afdf76d-hard-quick-report
+          path: results/hard-quick/
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rosetta5-afdf76d-hard-quick-exact-inputs
+          path: inputs/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Run official Quick and Full sequentially
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset ROSETTA_TRANSFORM_OFF ROSETTA_TRANSFORM_ONLY LUAU_DECOMPILE_OPTS
+          export ENGINE_CLI="$GITHUB_WORKSPACE/engine/dist/cli.js"
+          out="$GITHUB_WORKSPACE/results/hard-quick"
           for tier in quick full; do
             check="$GITHUB_WORKSPACE/results/$tier"
             mkdir -p "$check"
@@ -68,14 +89,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rosetta5-fd67d2d-complete-tier-reports
+          name: rosetta5-afdf76d-complete-tier-reports
           path: results/
           if-no-files-found: error
           retention-days: 30
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: rosetta5-fd67d2d-hard-quick-exact-inputs
-          path: inputs/
-          if-no-files-found: error
-          retention-days: 14
