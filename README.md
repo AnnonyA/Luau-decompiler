@@ -22,29 +22,39 @@ In LUVEX, upload a bytecode file, paste Base64 or try the built-in example.
 Processing runs in a cancellable browser worker; uploaded bytecode stays in your
 browser. The current limits are **16 MiB** per input and **15 seconds** per run.
 
-## Rosetta 3 results
+## Rosetta 5 results
 
-The latest development checkpoint focuses on **Quick**, using the pinned
-Rosetta 3 corpus and unchanged default options.
+Official [Rosetta 5](https://github.com/Scrensayol/rosetta/tree/5806735e41e6ecfe236991bc06bffabb35459dd7)
+runs use Luau 0.747 and the unmodified suites, profiles, and scoring. These
+measurements are pinned to the **engine commit shown**, not to every revision
+of `main` or to the browser deployment.
 
-| Tier | Behavioral pass | Source similarity | Output/original tokens |
-| --- | ---: | ---: | ---: |
-| Quick | **882/882** | **77.64%** | **97.75%** |
-| Hard Quick | **882/882** | **77.02%** | **98.30%** |
+| Tier | Behavioral pass | Similarity to source | Engine | Complete report |
+| --- | ---: | ---: | --- | --- |
+| Quick | **1,062/1,062 (100%)** | 81.11% | `149c23c` | [Report](https://github.com/AnnonyA/Luau-decompiler/actions/runs/46455055809/artifacts/15403491982) |
+| Full | **12,462/12,462 (100%)** | 77.44% | `149c23c` | [Report](https://github.com/AnnonyA/Luau-decompiler/actions/runs/46455055809/artifacts/15403491982) |
+| Hard Quick | **1,057/1,062 (99.53%)** | 77.77% | `149c23c` | [Report](https://github.com/AnnonyA/Luau-decompiler/actions/runs/46455055809/artifacts/15403491982) |
+| Hard Full | **12,355/12,462 (99.14%)** | 74.97% | `e7f7e79` | [Report](https://github.com/AnnonyA/Luau-decompiler/actions/runs/46508232833/artifacts/15424274686) |
+| Obfuscated | Not yet verified | Not yet verified | `1b5658f` candidate | [Verification](https://github.com/AnnonyA/Luau-decompiler/actions/runs/46520086037) |
 
-Quick source similarity increased from **77.50% to 77.64%** in this round. The **100% similarity
-target remains unmet**; a behavioral pass does not imply identical source.
-Token ratios describe normalized tokens, not file size. No Quick originals
-are excluded. These are finite-corpus results.
+- **Behavior** compares the original with the recompiled decompiler output in
+  the benchmark's execution environment. It is a finite-corpus result.
+- **Similarity to source** compares normalized token sequences on behavioral
+  passes only. It is separate from the pass rate and from name recovery.
+  Compiler optimizations can discard source structure even when behavior is
+  fully preserved.
 
-The [previous four-tier baseline](benchmarks/results/rosetta-source-similarity-2026-11-27/README.md)
-retains the historical Full and Hard Full results, source-similarity measurements and
-the six unusable upstream profiles in Full/Hard Full. Those historical numbers
-have not been reassigned to this newer engine.
+**What's new in the engine:** recovery for split and duplicated loop entries,
+better treatment of exits and nested control flow, more accurate closure captures
+and upvalue lifetimes, and stronger reconstruction of table constructors and
+fixed or variable-length call/return lists (including trailing `nil` values).
+Changes are tested on original bytecodes and negative controls with genuinely
+different effects, captures, operands, or branch destinations.
 
-[Integrated Quick report and raw evidence](benchmarks/results/quick-source-round2-2026-11-27/README.md) ·
-[Published-result comparison](benchmarks/results/rosetta-source-similarity-2026-11-27/comparison.md) ·
-[Reproduce the measurements](docs/benchmarks/rosetta.md)
+[Release verification for Quick, Full, Hard Quick and Obfuscated](https://github.com/AnnonyA/Luau-decompiler/actions/runs/46520086037) ·
+[Hard Full release verification](https://github.com/AnnonyA/Luau-decompiler/actions/runs/46511768630) ·
+[Saved-byte Hard Full diagnostics](https://github.com/AnnonyA/Luau-decompiler/tree/1993eb82fd44f482c7827fd811dc7c4aa1e9372a/benchmarks/results/rosetta5-hard-full/1b5658f) ·
+[Historical Rosetta 3 results](benchmarks/results/quick-source-round2-2026-11-27/README.md)
 
 ## Quick start
 
