@@ -781,6 +781,13 @@ class SourceBuilder {
         directTransfer = true;
         continue;
       }
+      const exhaustedPrep = this.emitCloseOnlyNumericPrep(block);
+      if (exhaustedPrep) {
+        statements.push(...exhaustedPrep.statements);
+        current = exhaustedPrep.follow;
+        directTransfer = true;
+        continue;
+      }
       const branch = this.tryIf(block, stop, visited);
       if (branch) {
         // Value/boolean guards can emit their prelude without emitStraight.
@@ -1360,6 +1367,71 @@ class SourceBuilder {
       }
     }
     return undefined;
+  }
+
+  /** Some permuted chunks retain a numeric prep and its close-only body
+   * but the step is gone. Keep the VM's numeric coercion and continue at
+   * the real common successor only when the close affects no open cell. */
+  private emitCloseOnlyNumericPrep(header: BasicBlock): {statements: Statement[]; follow: number} | undefined {
+    const prep=header.instructions.at(-1), follow=header.branch;
+    if (prep?.opcode!==Opcode.FORNPREP || follow===undefined || header.fallthrough===undefined ||
+        header.fallthrough===follow || this.proto.locals.length || this.proto.feedback.length ||
+        this.openPacks.size || this.pendingStack.some(t=>!t.flushed)) return undefined;
+    const arm=this.ir.cfg.blocks[header.fallthrough]!, next=this.ir.cfg.blocks[follow]!;
+    if (arm.unreachable || next.unreachable || arm.predecessors.length!==1 || arm.predecessors[0]!==header.id ||
+        arm.successors.length!==1 || arm.successors[0]!==follow ||
+        arm.instructions.some(i=>i.opcode!==Opcode.CLOSEUPVALS && i.opcode!==Opcode.NOP && i.opcode!==Opcode.JUMP)) return undefined;
+    const close = arm.instructions.find(i=>i.opcode===Opcode.CLOSEUPVALS);
+    if (!close || arm.instructions.filter(i=>i.opcode===Opcode.CLOSEUPVALS).length !== 1) return undefined;
+    // The slow path can rewrite all three VM slots, before either edge.
+    // Require a direct, unconditional overwrite of each before any use.
+    const slots=new Set([prep.a,prep.a+1,prep.a+2]);
+    for (const i of next.instructions.slice(0,10)) {
+      if (i.uses.some(r=>slots.has(r)) ||
+          (i.capture && i.capture.type!==CaptureType.UPVAL && slots.has(i.capture.source)) ||
+          i.call || i.jumpTarget!==undefined || i.opcode===Opcode.RETURN || i.opcode===Opcode.NATIVECALL) break;
+      for (const r of i.defs) slots.delete(r);
+      if (!slots.size) break;
+    }
+    if (slots.size) return undefined;
+    const cutoff=Math.min(prep.a,close.a);
+    if (!this.noOpenCellsAtPrep(header.id,prep.pc,cutoff)) return undefined;
+    const statements=this.emitStraight(header);
+    const start=this.readRegister(prep.a+2,prep), limit=this.readRegister(prep.a,prep), stride=this.readRegister(prep.a+1,prep);
+    const name=this.allocator.reserve("index");
+    statements.push({kind:"numeric-for", name, start, stop:limit, step:isLiteralOne(stride)?undefined:stride,
+      body:block([{kind:"break"}])});
+    this.emitted.add(arm.id);
+    for (const r of [prep.a,prep.a+1,prep.a+2]) this.env.delete(r);
+    return {statements,follow};
+  }
+
+  private noOpenCellsAtPrep(home: number, pc: number, cutoff: number): boolean {
+    const cfg=this.ir.cfg, todo=[{id:home,end:pc,closed:Infinity}], seen=new Set<string>();
+    let budget=1400;
+    while (todo.length) {
+      const state=todo.pop()!;
+      const {id,end}=state;
+      let closed=state.closed;
+      // Carry the lowest intervening close threshold along this path.
+      // Captures above that threshold have already ended.
+      const key=id+":"+end+":"+closed;
+      if (seen.has(key)) continue;
+      if (seen.size>=120) return false;
+      seen.add(key);
+      const b=cfg.blocks[id]!;
+      if (b.unreachable) continue;
+      for (let n=b.instructions.length-1;n>=0;n--) {
+        const i=b.instructions[n]!;
+        if (i.pc>=end) continue;
+        if (--budget<0) return false;
+        if (i.opcode===Opcode.CLOSEUPVALS) closed=Math.min(closed,i.a);
+        if (closed<=cutoff) break;
+        if (i.capture?.type===CaptureType.REF && i.capture.source>=cutoff && i.capture.source<closed) return false;
+      }
+      if (closed>cutoff) for (const id of b.predecessors) todo.push({id,end:Infinity,closed});
+    }
+    return true;
   }
 
   private numericForPrep(loop: NaturalLoop): DecodedInstruction | undefined {

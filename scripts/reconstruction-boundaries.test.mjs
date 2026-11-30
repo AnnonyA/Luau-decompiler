@@ -164,7 +164,7 @@ for (const [id, program] of Object.entries(programs)) {
 
 // These deliberately peeled CFGs are hand-assembled, so the original must
 // execute from the fixture bytes, not from an approximation in Luau.
-for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "fixed-iterator-join", "shared-fresh", "vararg-call", "peeled-fastcall", "peeled-namecall", "private-template-tail", "table-allocation-join"]) {
+for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "fixed-iterator-join", "shared-fresh", "vararg-call", "peeled-fastcall", "peeled-namecall", "private-template-tail", "table-allocation-join", "close-only-prep"]) {
   test(`sealed control flow: ${id}`, async t => {
     const tempDir = await mkdtemp(join(tmpdir(), "luau-shared-call-"));
     t.after(() => rm(tempDir, { recursive: true, force: true }));
@@ -181,7 +181,8 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
       id === "peeled-fastcall" ? "peeled-fastcall-packet" :
       id === "peeled-namecall" ? "peeled-namecall" :
       id === "private-template-tail" ? "private-template-tail" :
-      id === "table-allocation-join" ? "shared-table-allocation-join" : "shared-fixed-call";
+      id === "table-allocation-join" ? "shared-table-allocation-join" :
+      id === "close-only-prep" ? "close-only-numeric-prep" : "shared-fixed-call";
     const fixture = fileURLToPath(new URL(`../tests/fixtures/${family}/${id}.luauc`, import.meta.url));
     const bytes = await readFile(fixture);
     const run = (program, args) => {
@@ -218,6 +219,7 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
     if (id === "private-template-tail") assert.equal(original.toString("utf8").trimEnd(), "10\t99\tnil");
     if (id === "table-allocation-join") assert.equal(original.toString("utf8").trimEnd(),
       "only-first\nkeyed\t100\t200\tnil\t17\tnil\nkeyed\t100\t200\tnil\t17\tnil");
+    if (id === "close-only-prep") assert.equal(original.toString("utf8").trimEnd(), "42\tnil\t0\n42\tnil\t0\nfalse");
     const output = decompile(bytes, {opcodeEncoding: "official"});
     assert.equal(output.ok, true, output.error);
     const sourcePath = join(tempDir, "recovered.luau"), binaryPath = join(tempDir, "recovered.luauc");
