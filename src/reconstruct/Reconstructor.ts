@@ -864,10 +864,31 @@ class SourceBuilder {
       if (!basic || basic.unreachable) return false;
       if (basic.instructions.at(-1)?.opcode === Opcode.RETURN) return true;
       hasWork ||= basic.instructions.some(insn => insn.opcode !== Opcode.NOP && !isControlOnly(insn.opcode));
-      if (basic.successors.length !== 1) return false;
+      if (basic.successors.length !== 1) return this.isTerminalLoopArm(start, loop, follow);
       current = basic.successors[0]!;
     }
     return false;
+  }
+
+  /** A detached exit can branch to several real function returns. Keep
+   * it transactional like a linear early return, so shared return blocks
+   * can still be emitted from the normal continuation. */
+  private isTerminalLoopArm(start: number, loop: NaturalLoop, follow: number | undefined): boolean {
+    const state = new Map<number, "visiting" | "returned">();
+    const visit = (id: number): boolean => {
+      if (id === follow || loop.blocks.includes(id)) return false;
+      const known = state.get(id);
+      if (known) return known === "returned";
+      if (state.size >= 12) return false;
+      const b = this.ir.cfg.blocks[id];
+      if (!b || b.unreachable) return false;
+      state.set(id, "visiting");
+      if (b.instructions.at(-1)?.opcode !== Opcode.RETURN &&
+          (b.successors.length === 0 || !b.successors.every(visit))) return false;
+      state.set(id, "returned");
+      return true;
+    };
+    return visit(start);
   }
 
   private loopExit(target: number): Statement[] | undefined {
@@ -1594,7 +1615,10 @@ class SourceBuilder {
     if (activeLoop) {
       const thenLatch = this.isPureLoopLatch(thenId, activeLoop);
       const elseLatch = this.isPureLoopLatch(elseId, activeLoop);
-      if (thenLatch || elseLatch) {
+      const terminalAlternative = (thenLatch || elseLatch) && !this.loopTails.has(activeLoop) &&
+        this.openPacks.size === 0 && !this.pendingStack.some(pending => !pending.flushed) &&
+        this.isTerminalLoopArm(thenLatch ? elseId : thenId, activeLoop, this.loopFollow(activeLoop));
+      if ((thenLatch || elseLatch) && !terminalAlternative) {
         this.consumed.add(last.pc);
         const statements = this.emitStraight(basic);
         const other = thenLatch ? elseId : thenId;
