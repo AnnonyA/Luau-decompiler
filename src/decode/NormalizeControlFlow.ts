@@ -33,7 +33,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
     const shared = factorClosedRepeatGate(factorPrivateConstructorArms(factorRefGuardArms(laidOutNormalized, module.prototypes)), module.prototypes);
-    const ready = threadLiteralLatchEntry(shareStepLessPrepExit(foldStepLessLiteralPrep(shared)));
+    const ready = recoverCapturedLoopScratch(threadLiteralLatchEntry(shareStepLessPrepExit(foldStepLessLiteralPrep(shared))));
     const normalized = shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes)))));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
@@ -250,6 +250,91 @@ function linkEquivalentNestedGuard(proto: Prototype): Prototype {
     return {...proto, code, instructions};
   }
   return proto;
+}
+
+/** Some layouts use a later REF slot to carry the same numeric operand
+ * into every trip, before overwriting it for this trip's new cell. Use the
+ * ordinary register/constant opcode at that first update so the incoming
+ * scratch operand cannot be mistaken for the identity of the REF cell. */
+function recoverCapturedLoopScratch(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i => i.capture?.type === CaptureType.REF))
+    return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const dom = computeDominators(cfg);
+  const pinned = new Set<number>();
+  for (const i of proto.instructions) if (i.jumpTarget !== undefined &&
+      (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT))
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  let code: Uint32Array | undefined;
+  for (const body of cfg.blocks) {
+    const op = body.instructions[0];
+    if (body.unreachable || !op || (op.opcode !== Opcode.ADD && op.opcode !== Opcode.SUB) ||
+        op.a !== op.b || op.b === op.c || pinned.has(op.pc) || body.predecessors.length < 2) continue;
+    const slot = op.c;
+    const capture = body.instructions.findIndex(i => i.capture?.type === CaptureType.REF && i.capture.source === slot);
+    if (capture <= 1 || !body.instructions.slice(1,capture).some(i => i.a === slot &&
+        (i.opcode === Opcode.MUL || i.opcode === Opcode.MULK || i.opcode === Opcode.MOVE))) continue;
+    const preds = body.predecessors.filter(id => !cfg.blocks[id]!.unreachable);
+    if (!preds.some(id => dom.dominates(body.id,id)) || !preds.some(id => !dom.dominates(body.id,id))) continue;
+    const choices = preds.map(id => {
+      const block = cfg.blocks[id]!;
+      let n = block.instructions.length - 1;
+      while (n >= 0 && (block.instructions[n]!.opcode === Opcode.NOP ||
+          block.instructions[n]!.opcode === Opcode.JUMP)) n--;
+      const i = block.instructions[n];
+      if (i?.opcode !== Opcode.LOADK || pinned.has(i.pc) || i.a !== slot || i.d < 0 || i.d > 255 ||
+          proto.constants[i.d]?.kind !== "number") return undefined;
+      if (dom.dominates(body.id,id)) {
+        const close = block.instructions[n-1];
+        if (close?.opcode !== Opcode.CLOSEUPVALS || close.a > slot) return undefined;
+      }
+      return i.d;
+    });
+    const choice = choices[0];
+    if (choice === undefined || choices.some(i => i !== choice)) continue;
+    code ??= proto.code.slice();
+    code[op.pc] = encodeAbc(op.opcode === Opcode.ADD ? Opcode.ADDK : Opcode.SUBK, op.a, op.b, choice);
+  }
+  // At a different optimization level, both lanes may already compute
+  // the captured value in separate prefixes. Move neither calculation:
+  // join the exact packets after the backedge's CLOSE and before capture.
+  for (const body of cfg.blocks) {
+    const captured = body.instructions.find(i => i.capture?.type === CaptureType.REF);
+    const slot = captured?.capture?.source;
+    const preds = body.predecessors.filter(id => !cfg.blocks[id]!.unreachable);
+    if (body.unreachable || slot === undefined || preds.length !== 2 ||
+        body.instructions.slice(0,body.instructions.indexOf(captured!)).some(i => i.defs.includes(slot))) continue;
+    const preId = preds.find(id => !dom.dominates(body.id,id));
+    const backId = preds.find(id => dom.dominates(body.id,id));
+    if (preId === undefined || backId === undefined) continue;
+    const entry = cfg.blocks[preId]!, back = cfg.blocks[backId]!;
+    if (entry.successors.length !== 1 || back.successors.length !== 1 ||
+        proto.instructions.some(i => i.capture?.type === CaptureType.REF && i.capture.source === slot &&
+          !dom.dominates(body.id,cfg.blockOfPc.get(i.pc)!))) continue;
+    const packet = (b: typeof entry) => {
+      let n=b.instructions.length;
+      while(n>0 && (b.instructions[n-1]!.opcode === Opcode.JUMP || b.instructions[n-1]!.opcode === Opcode.NOP)) n--;
+      const multiply=b.instructions[n-1], update=b.instructions[n-2];
+      if (multiply?.opcode !== Opcode.MULK || multiply.a !== slot || !update ||
+          (update.opcode !== Opcode.ADDK && update.opcode !== Opcode.SUBK) ||
+          update.a !== update.b || update.a === slot || multiply.b !== update.a ||
+          b.instructions.slice(n-2).some(i => pinned.has(i.pc))) return undefined;
+      return {update, multiply, n};
+    };
+    const first = packet(entry), repeated = packet(back);
+    if (!first || !repeated || first.update.rawWord !== repeated.update.rawWord ||
+        first.multiply.rawWord !== repeated.multiply.rawWord ||
+        !back.instructions.slice(0,repeated.n-2).some(i => i.opcode === Opcode.CLOSEUPVALS && i.a <= slot)) continue;
+    const off = first.update.pc - repeated.update.pc - 1;
+    if (off < -32768 || off > 32767) continue;
+    code ??= proto.code.slice();
+    code.fill(0, repeated.update.pc, back.endPc);
+    code[repeated.update.pc] = encodeAd(Opcode.JUMP,0,off);
+  }
+  if (!code) return proto;
+  const instructions = decodeCodeStream(code, proto.constants.length);
+  for (const [i, op] of instructions.entries()) op.originalPc = proto.instructions[i]!.originalPc ?? op.pc;
+  return {...proto, code, instructions};
 }
 
 /** An optimized FORNPREP can retain the one possible trip after the
