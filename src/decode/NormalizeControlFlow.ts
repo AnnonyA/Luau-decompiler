@@ -32,7 +32,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const laidOutNormalized = laidOut !== compact && normalizedLayout.locals.length === 0 && normalizedLayout.feedback.length === 0 &&
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
-    const shared = factorPrivateConstructorArms(factorRefGuardArms(laidOutNormalized, module.prototypes));
+    const shared = factorClosedRepeatGate(factorPrivateConstructorArms(factorRefGuardArms(laidOutNormalized, module.prototypes)), module.prototypes);
     const normalized = shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(shared))), module.prototypes)))));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
@@ -1057,6 +1057,75 @@ function factorPrivateConstructorArms(proto: Prototype): Prototype {
     const origins=new Map(proto.instructions.map(i=>[i.pc,i.originalPc??i.pc]));
     const instructions=decodeCodeStream(code,proto.constants.length);
     for (const i of instructions) i.originalPc=origins.get(i.pc)??clone.table.originalPc??clone.table.pc;
+    return {...proto,code,instructions};
+  }
+  return proto;
+}
+
+/** A rotated repeat can have two first-trip entries and one physical
+ * polling backedge. Share the exact counter update and condition with the
+ * backedge target, without rewriting the real interrupting instruction. */
+function factorClosedRepeatGate(proto:Prototype, prototypes:readonly Prototype[]):Prototype {
+  if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i=>i.opcode===Opcode.DUPCLOSURE)) return proto;
+  const cfg=buildControlFlowGraph(proto), targeted=new Set<number>(), pinned=new Set<number>();
+  for (const i of proto.instructions) {
+    if (i.jumpTarget===undefined) continue;
+    targeted.add(i.jumpTarget);
+    if (isFastCall(i.opcode) || i.opcode===Opcode.FINCONSTRUCT || i.opcode===Opcode.LOADB)
+      for(let pc=i.pc;pc<=i.jumpTarget;pc++) pinned.add(pc);
+  }
+  const ordinary=(id:number|undefined):number|undefined=>{
+    const seen=new Set<number>();
+    while(id!==undefined && seen.size<4 && !seen.has(id)){
+      seen.add(id);
+      const b=cfg.blocks[id]!;
+      if (b.unreachable) return undefined;
+      if (b.successors.length!==1 || !b.instructions.every(i=>i.opcode===Opcode.JUMP || i.opcode===Opcode.NOP)) return id;
+      id=b.successors[0];
+    }
+    return undefined;
+  };
+  const read=(b:(typeof cfg.blocks)[number])=>{
+    const [update,load,capture,bound,test]=b.instructions.slice(-5);
+    if (update?.opcode!==Opcode.ADDK || update.a!==update.b ||
+        load?.opcode!==Opcode.DUPCLOSURE || load.a===update.a ||
+        capture?.opcode!==Opcode.CAPTURE || capture.capture?.type!==CaptureType.VAL ||
+        capture.capture.source===load.a || capture.capture.source===update.a ||
+        bound?.opcode!==Opcode.LOADN || bound.a===load.a || bound.a===update.a ||
+        test?.opcode!==Opcode.JUMPIFLE || test.a!==bound.a || test.aux!==update.a ||
+        [load,capture,bound,test].some(i=>targeted.has(i.pc))) return undefined;
+    const yes=ordinary(b.branch),no=ordinary(b.fallthrough);
+    if (yes===undefined || no===undefined || yes===no) return undefined;
+    return {update,load,yes,no,key:[update.rawWord,load.rawWord,capture.rawWord,bound.rawWord,test.a,test.aux,yes,no].join(":")};
+  };
+  for(const root of cfg.blocks){
+    if(root.unreachable || root.instructions.length!==5) continue;
+    const chosen=read(root);
+    if(!chosen) continue;
+    const latch=cfg.blocks[chosen.no]!, exit=cfg.blocks[chosen.yes]!;
+    if(latch.successors.length!==1 || latch.successors[0]!==root.id || latch.instructions.length!==1 ||
+       latch.instructions[0]?.opcode!==Opcode.JUMPBACK) continue;
+    // The mutable cached capture is never observed. The concrete slot is
+    // loaded only in these two packets, with no open cell for its register.
+    const slot=chosen.load.d, dest=chosen.load.a, k=proto.constants[slot];
+    if(k?.kind!=="closure" || prototypes[k.protoId]?.numUpvalues!==1 ||
+       proto.instructions.filter(i=>i.opcode===Opcode.DUPCLOSURE&&i.d===slot).length!==2 ||
+       proto.instructions.some(i=>i.capture?.type===CaptureType.REF && i.capture.source===dest)) continue;
+    const first=exit.instructions[0];
+    if(!first || (first.opcode!==Opcode.GETIMPORT && first.opcode!==Opcode.GETGLOBAL &&
+       first.opcode!==Opcode.LOADN && first.opcode!==Opcode.LOADK) || first.a!==dest) continue;
+    const candidates=exit.predecessors.map(id=>cfg.blocks[id]!).filter(b=>b!==root && !b.unreachable).flatMap(b=>{
+      const entry=read(b);
+      return entry?.key===chosen.key && entry.update.pc!==b.startPc && !targeted.has(entry.update.pc) && !pinned.has(entry.update.pc)
+        ? [entry] : [];
+    });
+    if(candidates.length!==1) continue;
+    const source=candidates[0]!.update;
+    const offset=chosen.update.pc-source.pc-1;
+    if(offset< -32768 || offset>32767) continue;
+    const code=proto.code.slice();code[source.pc]=encodeAd(Opcode.JUMP,0,offset);
+    const instructions=decodeCodeStream(code,proto.constants.length);
+    for(const [j,i] of instructions.entries()) i.originalPc=proto.instructions[j]!.originalPc??proto.instructions[j]!.pc;
     return {...proto,code,instructions};
   }
   return proto;
