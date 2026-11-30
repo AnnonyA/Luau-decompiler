@@ -39,8 +39,8 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
 }
 
 /** After opaque instructions are removed, a shared fixed call can still
- * have two copies of its first argument moves: a peeled entry and a restart.
- * Replace the outside copy with an ordinary jump into the in-cycle copy.
+ * have peeled and restarted copies of its leading register moves.
+ * Replace the outside copies with ordinary jumps into one in-cycle copy.
  * The copied operations and all paths to the common continuation agree
  * exactly; this changes the shape used for loop/SSA recovery, not the VM
  * operation order. Keep the other copy's PCs stable for jump metadata. */
@@ -66,32 +66,37 @@ function linkSharedCallEntry(proto: Prototype): Prototype {
     }
     return undefined;
   };
-  type Prefix = {first: DecodedInstruction; second: DecodedInstruction; join: number};
+  type Prefix = {first: DecodedInstruction; second?: DecodedInstruction; join: number};
   const groups = new Map<string, Prefix[]>();
-  for (const [i, first] of insns.entries()) {
-    if (first.opcode !== Opcode.MOVE || first.pc === 0 || protectedPcs.has(first.pc)) continue;
-    const secondAt = index.get(measurePrefix(insns[i + 1]?.pc) ?? -1);
-    if (secondAt === undefined) continue;
-    const second = insns[secondAt]!;
-    if (second.opcode !== Opcode.MOVE || second.a !== first.a + 1) continue;
-    const join = measurePrefix(insns[secondAt + 1]?.pc);
-    if (join === undefined || join === first.pc || join === second.pc) continue;
+  const add = (first: DecodedInstruction, join: number, second?: DecodedInstruction) => {
+    if (join === first.pc || join === second?.pc) return;
     let at: number | undefined = index.get(join)!;
-    for (let reg = second.a + 1; at !== undefined && reg <= second.a + 4; reg++) {
+    for (let reg = (second?.a ?? first.a) + 1; at !== undefined && reg <= first.a + 5; reg++) {
       const op = insns[at]!;
       if (op.opcode !== Opcode.MOVE || op.a !== reg) break;
       const next = measurePrefix(insns[at + 1]?.pc);
       at = next === undefined ? undefined : index.get(next);
     }
-    if (at === undefined) continue;
+    if (at === undefined) return;
     const call = insns[at]!;
-    if (call.opcode !== Opcode.CALL || call.a !== first.a || call.b <= 1 || call.c !== 2) continue;
-    const key = [join, first.rawWord, second.rawWord].join(":");
+    if (call.opcode !== Opcode.CALL || call.a !== first.a || call.b <= 1 || call.c !== 2) return;
+    const key = [join, first.rawWord, second?.rawWord].join(":");
     const group = groups.get(key);
     if (group) group.push({first, second, join});
     else groups.set(key, [{first, second, join}]);
+  };
+  for (const [i, first] of insns.entries()) {
+    if (first.opcode !== Opcode.MOVE || first.pc === 0 || protectedPcs.has(first.pc)) continue;
+    const next = measurePrefix(insns[i + 1]?.pc);
+    if (next === undefined) continue;
+    add(first, next);
+    const secondAt = index.get(next)!;
+    const second = insns[secondAt]!;
+    if (second.opcode !== Opcode.MOVE || second.a !== first.a + 1) continue;
+    const join = measurePrefix(insns[secondAt + 1]?.pc);
+    if (join !== undefined) add(first, join, second);
   }
-  if (![...groups.values()].some(group => group.length === 2)) return proto;
+  if (![...groups.values()].some(group => group.length >= 2 && group.length <= 4)) return proto;
 
   // Work on instruction edges to distinguish a prefix inside another block
   // from a real independently enterable instruction. Drop only ordinary
@@ -125,11 +130,12 @@ function linkSharedCallEntry(proto: Prototype): Prototype {
     return false;
   };
   for (const group of groups.values()) {
-    if (group.length !== 2 || group.some(entry => !forward.has(entry.first.pc) ||
-        !solePrefix(entry.first, entry.second.pc) || reverse.get(entry.second.pc)?.length !== 1 ||
-        !solePrefix(entry.second, entry.join))) continue;
+    if (group.length < 2 || group.length > 4 || group.some(entry => !forward.has(entry.first.pc) ||
+        (entry.second !== undefined && (!solePrefix(entry.first, entry.second.pc) ||
+          reverse.get(entry.second.pc)?.length !== 1)) ||
+        !solePrefix(entry.second ?? entry.first, entry.join))) continue;
     const join = group[0]!.join;
-    if (reverse.get(join)?.length !== 2) continue;
+    if (reverse.get(join)?.length !== group.length) continue;
     const closure = new Set<number>(), scan = [join];
     while (scan.length && closure.size < 512) {
       const pc = scan.pop()!;
@@ -138,18 +144,16 @@ function linkSharedCallEntry(proto: Prototype): Prototype {
       scan.push(...(forward.get(pc) ?? []));
     }
     if (scan.length) continue;
-    const [a, b] = group as [Prefix, Prefix];
-    const inA = closure.has(a.first.pc), inB = closure.has(b.first.pc);
-    if (inA === inB) continue;
-    const [inside, outside] = inA ? [a.first, b.first] : [b.first, a.first];
-    const offset = inside.pc - outside.pc - 1;
-    if (offset < -32768 || offset > 32767) continue;
-    const rawWord = encodeAd(Opcode.JUMP, 0, offset);
+    const internal = group.filter(path => closure.has(path.first.pc));
+    if (internal.length !== 1) continue;
+    const inside = internal[0]!.first, external = group.filter(path => path.first !== inside);
+    const destinations = external.map(({first}) => ({pc: first.pc, offset: inside.pc - first.pc - 1}));
+    if (destinations.some(({offset}) => offset < -32768 || offset > 32767)) continue;
     const code = proto.code.slice();
-    code[outside.pc] = rawWord;
+    for (const {pc, offset} of destinations) code[pc] = encodeAd(Opcode.JUMP, 0, offset);
     const instructions = decodeCodeStream(code, proto.constants.length);
     for (const [i, insn] of instructions.entries()) insn.originalPc = insns[i]!.originalPc ?? insns[i]!.pc;
-    return { ...proto, code, instructions };
+    return {...proto, code, instructions};
   }
   return proto;
 }
@@ -297,11 +301,11 @@ function threadKnownTruthEntries(proto: Prototype): Prototype {
   return {...proto, code, instructions};
 }
 
-/** FORNPREP and FORNLOOP may initially enter two copies of FASTCALL1.
- * Prove equivalence of the selector, complete fallback CALL packet, and
- * common body tail reaching that exact step before changing its target.
- * The VM's fast-success and fallback modes both resume past the same
- * ordinary call; neither mode is replaced with a presumed builtin. */
+/** FORNPREP and FORNLOOP may enter copies of the same opening guard or
+ * FASTCALL1 packet. For comparisons, prove identical ordered continuations.
+ * For fast calls, compare the selector, complete fallback CALL packet, and
+ * common body tail to the exact step. Both fast-success and fallback modes
+ * are retained; neither mode is replaced with a presumed builtin. */
 function linkNumericStepEntries(proto: Prototype): Prototype {
   if (proto.locals.length || proto.feedback.length) return proto;
   const insns = proto.instructions, index = new Map(insns.map((insn, at) => [insn.pc, at]));
