@@ -23,12 +23,12 @@ export function normalizationSource(prototype: Prototype): Prototype {
 export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
   const prototypes = module.prototypes.map(prototype => {
     const source = hasConflictingLocalRanges(prototype) ? { ...prototype, locals: [] } : prototype;
-    const compact = normalizePrototype(source);
+    const compact = normalizePrototype(source, module.prototypes);
     const laidOut = layoutControlFlow(compact);
-    const normalizedLayout = laidOut === compact ? compact : normalizePrototype(laidOut);
+    const normalizedLayout = laidOut === compact ? compact : normalizePrototype(laidOut, module.prototypes);
     const normalized = laidOut !== compact && normalizedLayout.locals.length === 0 && normalizedLayout.feedback.length === 0 &&
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
-      ? normalizePrototype(normalizedLayout, true) : normalizedLayout;
+      ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
@@ -271,7 +271,7 @@ function deadResults(proto: Prototype, insns: DecodedInstruction[], facts: Map<n
   return budget < 0 ? new Set() : dead;
 }
 
-function normalizePrototype(proto: Prototype, allocationSuffixesOnly = false): Prototype {
+function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], allocationSuffixesOnly = false): Prototype {
   if (proto.instructions.length === 0) return proto;
   // The allocation pass is a factoring-only cleanup of the already
   // normalized graph. Do not use it as another round of constant/DCE proofs.
@@ -322,22 +322,57 @@ function normalizePrototype(proto: Prototype, allocationSuffixesOnly = false): P
   // use different bodies. Link a numeric step to the preparation's entry
   // only if both instruction paths perform the same register operations
   // and converge at the same actual continuations.
-  const equivalentEntries = (first: number, second: number): boolean => {
+  let explicitTargets: ReadonlySet<number> | undefined;
+  const equivalentEntries = (first: number, second: number, numericStep?: number): boolean => {
     const pending = [[first, second] as const];
     const visited = new Set<string>();
     let budget = 64;
-    let converges = false;
+    let converges = false, endedSeparately = false, revisited = false;
+    const commonTargets = new Set<number>();
+    const mutableCaptures: number[][] = [];
     while (pending.length) {
       const [left, right] = pending.pop()!;
       const lpc = thread(left), rpc = thread(right);
-      if (lpc === rpc) { converges = true; continue; }
+      if (lpc === rpc) { converges = true; commonTargets.add(lpc); continue; }
       if (--budget < 0 || pinned.has(lpc) || pinned.has(rpc)) return false;
       const key = `${lpc}:${rpc}`;
-      if (visited.has(key)) continue;
+      if (visited.has(key)) { revisited = true; continue; }
       visited.add(key);
       const li = indexOf.get(lpc), ri = indexOf.get(rpc);
       if (li === undefined || ri === undefined) return false;
       const l = rewritten[li]!, r = rewritten[ri]!;
+      // The VM creates a fresh closure on every NEWCLOSURE and consumes its
+      // validated child capture packet atomically. A numeric step may enter
+      // an exact copy, but only if both copies bind the same stack cells (or
+      // values/upvalues) and every path reaches common instructions after
+      // the packet. Neither a distinct CLOSEUPVALS nor a native DUPCLOSURE
+      // identity check can be compared as part of this proof.
+      if (numericStep !== undefined && l.opcode === Opcode.NEWCLOSURE && r.opcode === Opcode.NEWCLOSURE) {
+        if (l.rawWord !== r.rawWord) return false;
+        const child = prototypes[proto.childProtoIds[l.d] ?? -1];
+        if (!child) return false;
+        const count = child.numUpvalues;
+        const writes = new Set(child.instructions.filter(insn => insn.opcode === Opcode.SETUPVAL).map(insn => insn.b));
+        const refs: number[] = [];
+        explicitTargets ??= new Set([...original, ...rewritten].flatMap(insn =>
+          insn.jumpTarget === undefined ? [] : [insn.jumpTarget]));
+        for (let i = 1; i <= count; i++) {
+          const a = rewritten[li + i], b = rewritten[ri + i];
+          if (--budget < 0 || a?.opcode !== Opcode.CAPTURE || b?.opcode !== Opcode.CAPTURE ||
+              a.pc !== l.pc + i || b.pc !== r.pc + i || a.rawWord !== b.rawWord ||
+              explicitTargets.has(a.pc) || explicitTargets.has(b.pc)) return false;
+          if (a.capture?.type === CaptureType.REF && writes.has(i - 1)) refs.push(a.capture.source);
+        }
+        // Require positive evidence for a locally mutable capture, rather
+        // than rediscovering an allocation that Luau can compile as a load
+        // of a shared constant from a capture-free or immutable source.
+        if (refs.length === 0) return false;
+        const a = rewritten[li + count + 1], b = rewritten[ri + count + 1];
+        if (!a || !b || a.opcode === Opcode.CAPTURE || b.opcode === Opcode.CAPTURE) return false;
+        mutableCaptures.push(refs);
+        pending.push([a.pc, b.pc]);
+        continue;
+      }
       if (l.opcode !== r.opcode || l.width !== r.width || l.aux !== r.aux ||
           isFastCall(l.opcode) || l.opcode === Opcode.CAPTURE || l.opcode === Opcode.NEWCLOSURE ||
           l.opcode === Opcode.DUPCLOSURE || l.opcode === Opcode.CLOSEUPVALS ||
@@ -350,25 +385,60 @@ function normalizePrototype(proto: Prototype, allocationSuffixesOnly = false): P
       } else if (r.jumpTarget === undefined || l.a !== r.a) return false;
       const le = successors(l, original[li + 1]?.pc), re = successors(r, original[ri + 1]?.pc);
       if (le.length !== re.length) return false;
+      if (le.length === 0) endedSeparately = true;
       for (let i = 0; i < le.length; i++) pending.push([le[i]!, re[i]!]);
     }
-    return converges;
+    if (!converges || mutableCaptures.length === 0) return converges;
+    if (endedSeparately || revisited) return false;
+    // Every paired path leads into the same actual region. Require a
+    // single-path shared close of each closure's mutable capture before
+    // this numeric latch, not an equal-looking close from a different
+    // predecessor or a close performed only on loop exhaustion.
+    for (const target of commonTargets) {
+      let current = target;
+      let closesFrom = proto.maxStackSize;
+      for (let steps = 0; current !== numericStep && steps < 24; steps++) {
+        const index = indexOf.get(current);
+        if (index === undefined) return false;
+        const entry = rewritten[index]!;
+        if (entry.opcode === Opcode.CLOSEUPVALS) closesFrom = Math.min(closesFrom, entry.a);
+        const targets = successors(entry, original[index + 1]?.pc);
+        if (targets.length !== 1) return false;
+        current = thread(targets[0]!);
+      }
+      if (current !== numericStep || !mutableCaptures.every(refs => refs.some(reg => reg >= closesFrom))) return false;
+    }
+    return true;
   };
   if (!allocationSuffixesOnly && proto.locals.length === 0) {
-    const preparations = new Map<number, number[]>();
+    const preparations = new Map<number, Array<{ entry: number; exit: number }>>();
     for (const [index, insn] of rewritten.entries()) {
-      if (insn.opcode !== Opcode.FORNPREP || original[index + 1] === undefined) continue;
-      const entry = thread(original[index + 1]!.pc);
+      if (insn.opcode !== Opcode.FORNPREP || insn.jumpTarget === undefined || original[index + 1] === undefined) continue;
+      const prep = { entry: thread(original[index + 1]!.pc), exit: insn.jumpTarget };
       const group = preparations.get(insn.a);
-      if (group) group.push(entry);
-      else preparations.set(insn.a, [entry]);
+      if (group) group.push(prep);
+      else preparations.set(insn.a, [prep]);
     }
     for (const [index, insn] of rewritten.entries()) {
-      if (insn.opcode !== Opcode.FORNLOOP || insn.jumpTarget === undefined) continue;
+      if (insn.opcode !== Opcode.FORNLOOP || insn.jumpTarget === undefined || original[index + 1] === undefined) continue;
       const entries = preparations.get(insn.a);
-      if (!entries || entries.length !== 1 || entries[0] === insn.jumpTarget) continue;
-      if (equivalentEntries(entries[0]!, insn.jumpTarget)) {
-        rewritten[index] = { ...insn, jumpTarget: entries[0]! };
+      if (!entries || entries.length > 24) continue;
+      const target = insn.jumpTarget;
+      if (entries.length === 1) {
+        const prep = entries[0]!;
+        if (prep.entry !== target && equivalentEntries(prep.entry, target, insn.pc)) {
+          rewritten[index] = { ...insn, jumpTarget: prep.entry };
+        }
+        continue;
+      }
+      // Register reuse is not loop ownership. A unique candidate must
+      // agree on both the repeated entry and the exhausted continuation.
+      // Keep the stronger closure proof confined to the single-prep case.
+      const exhausted = thread(original[index + 1]!.pc);
+      const matching = entries.filter(prep => equivalentEntries(prep.exit, exhausted) &&
+        equivalentEntries(prep.entry, target));
+      if (matching.length === 1 && matching[0]!.entry !== target) {
+        rewritten[index] = { ...insn, jumpTarget: matching[0]!.entry };
       }
     }
   }
