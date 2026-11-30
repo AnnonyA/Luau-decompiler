@@ -990,9 +990,9 @@ class SourceBuilder {
     }
     const tail = this.loopTails.get(loop);
     if (tail) {
-      const previousExhaustion = this.iteratorExhaustionLiteral;
+      const previousExhaustion = this.iteratorExhaustion;
       const latch = this.ir.cfg.blocks[loop.latch]?.instructions.at(-1);
-      this.iteratorExhaustionLiteral = loop.kind === "generic-for" && latch?.opcode === Opcode.FORGLOOP
+      this.iteratorExhaustion = loop.kind === "generic-for" && latch?.opcode === Opcode.FORGLOOP
         ? {entry: tail.entry, base: latch.a} : undefined;
       this.pushScope();
       let body: Statement[];
@@ -1000,7 +1000,7 @@ class SourceBuilder {
         body = this.emitRange(tail.entry, tail.follow, new Set(visited));
       } finally {
         this.popScope();
-        this.iteratorExhaustionLiteral = previousExhaustion;
+        this.iteratorExhaustion = previousExhaustion;
       }
       statements.push({kind: "if", test: ident(tail.flag), consequent: block(body), branches: []});
       for (const phi of this.ir.ssa.phis.get(tail.follow) ?? []) {
@@ -1092,7 +1092,7 @@ class SourceBuilder {
     return declared.length ? [{ kind: "local", names: declared, values: [] }, ...rewritten] : rewritten;
   }
 
-  private iteratorExhaustionLiteral?: { entry: number; base: number };
+  private iteratorExhaustion?: { entry: number; base: number };
   private readonly loopHoists = new Map<NaturalLoop, Array<{ register: number; binding: Binding }>>();
   private liveness?: Liveness;
 
@@ -5079,14 +5079,21 @@ class SourceBuilder {
       return cloneExpr(binding.expression);
     }
     // A normal-exit tail can outlive the lexical name used by the
-    // iterator emitter. A reaching VM number is still available even when
-    // that source binding was consumed. Do not guess values at a join or
-    // when a reference cell can change between the load and this read.
-    const exhaustion = this.iteratorExhaustionLiteral;
+    // iterator emitter. Recover only the exact dominating SSA value: a
+    // known number or the declared lexical owner of a reaching phi. Do not
+    // reuse a name from an open reference cell or guess a reaching value.
+    const exhaustion = this.iteratorExhaustion;
     if (insn && exhaustion && register < exhaustion.base) {
       const home = this.ir.cfg.blockOfPc.get(insn.pc);
       const id = home !== exhaustion.entry ? undefined : this.ir.ssa.useAt.get(`${home}:${insn.pc}:${register}`);
       const value = id === undefined ? undefined : this.ir.ssa.values[id];
+      if (value?.op.kind === "phi" && value.register === register && home !== undefined &&
+          this.ir.dominators.dominates(value.block, home) &&
+          (!this.referenceCaptureCanReach(register, insn.pc) || this.noOpenCellsAtPrep(home, insn.pc, register))) {
+        const key = `phi:${value.block}:${register}`;
+        const owner = this.phiNames.get(key);
+        if (owner && this.declaredPhis.has(key) && this.isDeclaredInScope(owner)) return ident(owner);
+      }
       const op = value?.op;
       const constant = op?.kind === "constant" ? this.proto.constants[op.constantIndex] : undefined;
       const number = op?.kind === "immediate" && typeof op.value === "number" ? op.value

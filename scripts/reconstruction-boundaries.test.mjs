@@ -167,7 +167,7 @@ for (const [id, program] of Object.entries(programs)) {
 
 // These deliberately peeled CFGs are hand-assembled, so the original must
 // execute from the fixture bytes, not from an approximation in Luau.
-for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "fixed-iterator-join", "shared-fresh", "vararg-call", "peeled-fastcall", "peeled-namecall", "private-template-tail", "table-allocation-join", "close-only-prep", "fixed-call-frame", "template-scalar-preamble", "private-repeat-gate", "table-lookup-join", "peeled-guard", "step-less-body", "rotated-latch", "shared-fixed-return", "terminal-while-exit", "shared-prep-exit", "literal-step-less-prep", "captured-loop-scratch", "peeled-repeat-continue", "iterator-exhaustion-literal", "repeat-parity-entry", "nested-open-return", "open-tail-base", "terminal-open-call", "terminal-fixed-call-control", "ordinary-layout-bridge", "reused-terminal-prep", "reused-live-step-control", "shared-repeat-table-tail", "different-repeat-table-tail", "split-repeat-table-tail", "peeled-fast-vararg", "shared-open-continuation", "shared-fixed-continuation", "peeled-closure-store", "shared-repeat-prepared-store", "different-prepared-store"]) {
+for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "fixed-iterator-join", "shared-fresh", "vararg-call", "peeled-fastcall", "peeled-namecall", "private-template-tail", "table-allocation-join", "close-only-prep", "fixed-call-frame", "template-scalar-preamble", "private-repeat-gate", "table-lookup-join", "peeled-guard", "step-less-body", "rotated-latch", "shared-fixed-return", "terminal-while-exit", "shared-prep-exit", "literal-step-less-prep", "captured-loop-scratch", "peeled-repeat-continue", "iterator-exhaustion-literal", "repeat-parity-entry", "nested-open-return", "open-tail-base", "terminal-open-call", "terminal-fixed-call-control", "ordinary-layout-bridge", "reused-terminal-prep", "reused-live-step-control", "shared-repeat-table-tail", "different-repeat-table-tail", "split-repeat-table-tail", "peeled-fast-vararg", "shared-open-continuation", "shared-fixed-continuation", "peeled-closure-store", "shared-repeat-prepared-store", "different-prepared-store", "iterator-exhaustion-phi", "iterator-exhaustion-overwrite", "iterator-exhaustion-closed"]) {
   test(`sealed control flow: ${id}`, async t => {
     const tempDir = await mkdtemp(join(tmpdir(), "luau-shared-call-"));
     t.after(() => rm(tempDir, { recursive: true, force: true }));
@@ -203,6 +203,7 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
       id === "captured-loop-scratch" ? "captured-loop-scratch" :
       id === "peeled-repeat-continue" ? "peeled-repeat-continue" :
       id === "iterator-exhaustion-literal" ? "iterator-exhaustion-literal" :
+      (id === "iterator-exhaustion-phi" || id === "iterator-exhaustion-overwrite" || id === "iterator-exhaustion-closed") ? "iterator-exhaustion-phi" :
       id === "repeat-parity-entry" ? "repeat-parity-entry" :
       id === "nested-open-return" ? "nested-open-return" :
       id === "open-tail-base" ? "open-tail-base" :
@@ -267,6 +268,9 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
     if (id === "open-tail-base" || id === "terminal-open-call") assert.equal(original.toString("utf8").trimEnd(), "1\n2\nleft\tnil\ttail\tnil\n1\n2\nright\tnil\ttail\tnil");
     if (id === "nested-open-return") assert.equal(original.toString("utf8").trimEnd(), "first\nfalse\tfirst\tnil\tmiddle\tnil\nsecond\nfalse\tsecond\tnil\tmiddle\tnil\ntrue\tok\nfalse\tmissing\nfalse\tmissing");
     if (id === "repeat-parity-entry") assert.equal(original.toString("utf8").trimEnd(), "1\n3\n5\n7\n8\tnil");
+    if (id === "iterator-exhaustion-phi") assert.equal(original.toString("utf8").trimEnd(), "4\t0\tnil\n17\t9\n3\t5\tnil\n17\t9\n-1\t0\tnil\n17\t9");
+    if (id === "iterator-exhaustion-closed") assert.equal(original.toString("utf8").trimEnd(), "4\t0\tnil\n17\t9\n123\n3\t5\tnil\n17\t9\n123\n-1\t0\tnil\n17\t9\n123");
+    if (id === "iterator-exhaustion-overwrite") assert.equal(original.toString("utf8").trimEnd(), "77\t0\tnil\n17\t9\n3\t5\tnil\n17\t9\n77\t0\tnil\n17\t9");
     if (id === "iterator-exhaustion-literal") assert.equal(original.toString("utf8").trimEnd(), "-7\t-10\t-11\tnil\n-7\t-7\t-11\tnil");
     if (id === "peeled-repeat-continue") assert.equal(original.toString("utf8").trimEnd(), "1\n3\n4\n5\n5\tnil\n1\n1\tnil\n1\n2\tnil");
     if (id === "captured-loop-scratch") assert.equal(original.toString("utf8").trimEnd(), "3\t3\t4\t5\t7\tnil\n3\t3\t4\t5\t7\tnil\n3\t7\t8\t9\t10\tnil");
