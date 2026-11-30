@@ -1,0 +1,3 @@
+suite rosetta-5 obfuscated (83829f9ce21fb3c2): 171 programs at 6 profiles, ready in 6.1s
+  gallery: 352 failures -> results/obfuscated/luvex-obfuscated.gallery.json
+luvex: 220/616 (35.7%) | cases 104/235, libraries 12/58, generated 49/151, mutants 55/172 | same calls on 216/220 passes, same output again on 55/220 | 7649.9s -> results/obfuscated/luvex-obfuscated.json
