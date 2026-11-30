@@ -1,4 +1,5 @@
 import { isReservedKeyword } from "../reconstruct/Naming.js";
+import { findNaturalLoops, type NaturalLoop } from "../cfg/NaturalLoops.js";
 import { computeDominators } from "../cfg/Dominators.js";
 import { buildControlFlowGraph } from "../cfg/ControlFlowGraph.js";
 import { layoutControlFlow } from "./ControlFlowLayout.js";
@@ -653,6 +654,7 @@ function shareNumericLatchTests(proto: Prototype): Prototype {
   if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i => i.opcode === Opcode.FORNLOOP))
     return proto;
   const cfg = buildControlFlowGraph(proto);
+  let loops: NaturalLoop[] | undefined;
   const pinned = new Set<number>();
   for (const i of proto.instructions) if (i.jumpTarget !== undefined &&
       (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT))
@@ -673,9 +675,20 @@ function shareNumericLatchTests(proto: Prototype): Prototype {
     if (b.unreachable || !t || (t.opcode !== Opcode.JUMPIFEQ && t.opcode !== Opcode.JUMPIFNOTEQ) ||
         pinned.has(t.pc) || pinned.has(t.pc+1) || t.width !== 2) continue;
     const fall = ordinary(b.fallthrough), branch = ordinary(b.branch);
-    if (fall === undefined || branch === undefined || fall === branch ||
-        cfg.blocks[branch]!.instructions.at(-1)?.opcode !== Opcode.FORNLOOP) continue;
-    const key = [t.opcode,t.a,t.aux,fall,branch].join(":");
+    if (fall === undefined || branch === undefined || fall === branch) continue;
+    const branchIsStep = cfg.blocks[branch]!.instructions.at(-1)?.opcode === Opcode.FORNLOOP;
+    let owner: number | undefined;
+    if (!branchIsStep) {
+      loops ??= findNaturalLoops(cfg, computeDominators(cfg)).filter(loop => loop.kind === "numeric-for")
+        .sort((a,b) => a.blocks.length - b.blocks.length);
+      // A shared test may gate two routes in the same enclosing iteration,
+      // not just target the iterator step directly. Use the exact loop
+      // identity and insist both destinations remain inside that region.
+      owner = loops.find(loop => loop.blocks.includes(b.id) && loop.blocks.includes(fall) &&
+        loop.blocks.includes(branch))?.header;
+      if (owner === undefined) continue;
+    }
+    const key = [owner,t.opcode,t.a,t.aux,fall,branch].join(":");
     const group = groups.get(key), item={insn:t,inputs:b.predecessors.filter(p=>!cfg.blocks[p]!.unreachable).length};
     if (group) group.push(item); else groups.set(key,[item]);
   }
