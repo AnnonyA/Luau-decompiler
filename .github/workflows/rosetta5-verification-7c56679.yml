@@ -1,4 +1,4 @@
-name: Rosetta 5 Hard Quick baseline (8209bed)
+name: Rosetta 5 Hard Quick and earlier tiers (af9afc2)
 on:
   push:
     branches: [verification/rosetta5-7c56679]
@@ -6,11 +6,11 @@ permissions:
   contents: read
 jobs:
   baseline:
-    name: Official full Hard Quick tier on verified main
+    name: Official Hard Quick followed by the existing Quick and Full tiers
     runs-on: ubuntu-latest
     timeout-minutes: 330
     env:
-      ENGINE: 8209bedd42ad4d60f0b1e9da50b84e915c303737
+      ENGINE: af9afc238b553b95a19f8285db52de37dbe9bfd6
       ROSETTA: 5806735e41e6ecfe236991bc06bffabb35459dd7
       RAYON_NUM_THREADS: "2"
     steps:
@@ -28,7 +28,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Build verified main engine
+      - name: Build pinned Hard Quick candidate
         working-directory: engine
         run: npm ci && npm run build
       - name: Build unchanged official Rosetta
@@ -58,17 +58,24 @@ jobs:
           chmod +x "$RUNNER_TEMP/save-and-decompile"
           rosetta5/target/release/rosetta bench --tier hard-quick --decompiler "luvex=$RUNNER_TEMP/save-and-decompile {}" --version "luvex=$ENGINE" --gallery --out "$out" |& tee "$out/run.log"
           jq -er '"\(.suite.tier): \(.score.passed)/\(.score.total) [\(.suite.hash)]"' "$out/luvex-hard-quick.json" >> "$GITHUB_STEP_SUMMARY"
+          for tier in quick full; do
+            check="$GITHUB_WORKSPACE/results/$tier"
+            mkdir -p "$check"
+            cp "$out/provenance.txt" "$check/provenance.txt"
+            rosetta5/target/release/rosetta bench --tier "$tier" --decompiler "luvex=node $ENGINE_CLI decompile {}" --version "luvex=$ENGINE" --gallery --out "$check" |& tee "$check/run.log"
+            jq -er '"\(.suite.tier): \(.score.passed)/\(.score.total) [\(.suite.hash)]"' "$check/luvex-$tier.json" >> "$GITHUB_STEP_SUMMARY"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rosetta5-8209bed-hard-quick-baseline
+          name: rosetta5-af9afc2-complete-tier-reports
           path: results/
           if-no-files-found: error
           retention-days: 30
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rosetta5-8209bed-hard-quick-exact-inputs
+          name: rosetta5-af9afc2-hard-quick-exact-inputs
           path: inputs/
           if-no-files-found: error
           retention-days: 14
