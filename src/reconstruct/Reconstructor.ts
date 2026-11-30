@@ -756,6 +756,18 @@ class SourceBuilder {
       }
       if (current === requestedStop || current === stop) break;
       if (visited.has(current) || this.emitted.has(current)) {
+        // An earlier nested guard may already have emitted the same bare
+        // RETURN for a different edge. The return is terminal and its fixed
+        // inputs belong to the current path, not the earlier guard.
+        const shared = this.ir.cfg.blocks[current];
+        const ret = shared?.instructions.at(-1);
+        if (!activeLoop && directTransfer && !visited.has(current) && shared &&
+            !shared.unreachable && shared.predecessors.length > 1 && ret?.opcode === Opcode.RETURN &&
+            ret.b !== 0 && !this.consumed.has(ret.pc) &&
+            shared.instructions.slice(0, -1).every(i => i.opcode === Opcode.NOP)) {
+          statements.push(...this.emitStraight(shared));
+          break;
+        }
         const loop = this.currentLoop();
         if (loop && this.loopTails.has(loop) && current === loop.header) statements.push({kind: "continue"});
         break;
