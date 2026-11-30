@@ -1,4 +1,4 @@
-name: Validate Hard Full engine 4c8845f on exact inputs
+name: Validate Hard Full engine 31db595 on exact inputs
 on:
   push:
     branches: [verification/hard-full-semantic-replay]
@@ -7,7 +7,7 @@ permissions:
   actions: read
 env:
   BEFORE: 1b5658f9541ed5d81047d0de1486a6d42f947241
-  AFTER: 4c8845fc1bd9ac9b39d7f723fa8d6336110fab4a
+  AFTER: 31db595054634860f4fab978985ee0999a265b6a
   ROSETTA: 5806735e41e6ecfe236991bc06bffabb35459dd7
   RAYON_NUM_THREADS: "2"
 jobs:
@@ -110,7 +110,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: hard-full-4c8845f-same-byte-evidence
+          name: hard-full-31db595-same-byte-evidence
           path: |
             results/ledger.jsonl
             results/*/comparison.json
