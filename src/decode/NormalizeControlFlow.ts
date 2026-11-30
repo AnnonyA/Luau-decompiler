@@ -30,7 +30,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const laidOutNormalized = laidOut !== compact && normalizedLayout.locals.length === 0 && normalizedLayout.feedback.length === 0 &&
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
-    const normalized = linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(laidOutNormalized))));
+    const normalized = linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(laidOutNormalized))), module.prototypes);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
@@ -372,7 +372,7 @@ function threadKnownTruthEntries(proto: Prototype): Prototype {
  * For fast calls, compare the selector, complete fallback CALL packet, and
  * common body tail to the exact step. Both fast-success and fallback modes
  * are retained; neither mode is replaced with a presumed builtin. */
-function linkNumericStepEntries(proto: Prototype): Prototype {
+function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype[]): Prototype {
   if (proto.locals.length || proto.feedback.length) return proto;
   const insns = proto.instructions, index = new Map(insns.map((insn, at) => [insn.pc, at]));
   const targets = new Set(insns.flatMap(insn => insn.jumpTarget === undefined ? [] : [insn.jumpTarget]));
@@ -400,6 +400,23 @@ function linkNumericStepEntries(proto: Prototype): Prototype {
     const tail = skip(landing);
     if (tail === undefined) return undefined;
     return {entry: fast.pc, key: [fast.rawWord, ...fallback.map(i => i.rawWord), call.rawWord].join(":"), tail};
+  };
+  // An exact fresh closure packet may capture the actual iteration
+  // value. Unlike DUPCLOSURE, NEWCLOSURE never uses a prototype cache:
+  // changing only the entry preserves the count and identity of allocations.
+  const valueClosure = (at: number, step: DecodedInstruction):
+    {key: string; tail: number} | undefined => {
+    const creation = insns[at], cap = insns[at + 1];
+    if (creation?.opcode !== Opcode.NEWCLOSURE || cap?.opcode !== Opcode.CAPTURE ||
+        targets.has(cap.pc) || cap.capture?.type !== CaptureType.VAL ||
+        cap.capture.source !== step.a + 2 || creation.a <= step.a + 2 ||
+        prototypes[proto.childProtoIds[creation.d] ?? -1]?.numUpvalues !== 1) return undefined;
+    const tail = skip(at + 2);
+    if (tail === undefined) return undefined;
+    const store = insns[tail]!;
+    if (store.opcode !== Opcode.SETTABLE || store.a !== creation.a || store.c !== cap.capture.source ||
+        insns[skip(tail + 1) ?? -1] !== step) return undefined;
+    return {key: [creation.rawWord, cap.rawWord].join(":"), tail};
   };
   const comparison = (at: number | undefined): string | undefined => {
     if (at === undefined) return undefined;
@@ -431,6 +448,13 @@ function linkNumericStepEntries(proto: Prototype): Prototype {
       // the same order. This also rules out reused slots in a separate
       // loop without requiring duplicated exit closures to be equivalent.
       matching = candidates.filter(first => comparison(first) === test);
+    } else if (insns[repeatedAt]?.opcode === Opcode.NEWCLOSURE) {
+      const repeated = valueClosure(repeatedAt, step);
+      if (!repeated) continue;
+      matching = candidates.filter(first => {
+        const entry = valueClosure(first, step);
+        return entry?.key === repeated.key && entry.tail === repeated.tail;
+      });
     } else {
       const repeated = packet(repeatedAt);
       if (!repeated) continue;
