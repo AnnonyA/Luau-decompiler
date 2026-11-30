@@ -360,6 +360,11 @@ class SourceBuilder {
   private readonly deadLoopPhis = new Set<string>();
   private readonly scopeStack: Array<Set<string>> = [new Set()];
   private readonly openPacks = new Set<number>();
+  private readonly terminalVarargReturns = new Set<number>();
+  private readonly terminalVarargProducers = new Set<number>();
+  private readonly terminalPathPackJoins = new Set<number>();
+  private readonly terminalPathPackProducers = new Map<number, number>();
+  private readonly activeTerminalPathPackJoins = new Set<number>();
   private pendingStack: PendingTable[] = [];
   // Identity follows the actual fields array, including speculative copies.
   // Only a non-list field is ever spliced; the certified prefix is list-only.
@@ -424,20 +429,21 @@ class SourceBuilder {
     // Shared headers can carry an inner loop's mutable iterator variable.
     // Being control machinery for the outer loop does not kill that phi.
     for (const key of requiredLoopPhis) this.deadLoopPhis.delete(key);
+    this.indexTerminalOpenReturns();
     // Phi-to-phi edges carry the same register value across nested joins.
     // Destruct these connected phis into one lexical binding, declared at
     // the enclosing split, rather than unrelated locals in each arm.
     for (const phis of ir.ssa.phis.values()) {
       for (const phi of phis) {
         const key = `phi:${phi.block}:${phi.register}`;
-        if (this.deadLoopPhis.has(key)) continue;
+        if (this.deadLoopPhis.has(key) || this.isTerminalVarargJoin(phi.block)) continue;
         let family = this.phiFamilies.get(key) ?? new Set([key]);
         this.phiFamilies.set(key, family);
         for (const operand of phi.operands) {
           const incoming = ir.ssa.values[operand.value];
           if (incoming?.op.kind !== "phi" || incoming.register !== phi.register) continue;
           const other = `phi:${incoming.block}:${incoming.register}`;
-          if (this.deadLoopPhis.has(other)) continue;
+          if (this.deadLoopPhis.has(other) || this.isTerminalVarargJoin(incoming.block)) continue;
           const merged = this.phiFamilies.get(other) ?? new Set([other]);
           if (family === merged) continue;
           family = new Set([...family, ...merged]);
@@ -447,7 +453,7 @@ class SourceBuilder {
     }
     for (const phis of ir.ssa.phis.values()) for (const phi of phis) {
       const key = `phi:${phi.block}:${phi.register}`;
-      if (this.deadLoopPhis.has(key)) continue;
+      if (this.deadLoopPhis.has(key) || this.isTerminalVarargJoin(phi.block)) continue;
       for (const operand of phi.operands) {
         const keys = this.phiInputs.get(operand.value) ?? [];
         keys.push(key);
@@ -463,6 +469,56 @@ class SourceBuilder {
       this.env.set(i, { name, expression: ident(name), pinned: true });
     }
     this.indexSharedClosureConstants();
+  }
+
+  /** Separate identical reads of the function's immutable incoming varargs
+   * need no scalar join. Different CALL packs must keep each producer in
+   * its own arm. In either case leave the bytecode graph and its transfers
+   * untouched; only change how a unique terminal consumer is rendered. */
+  private indexTerminalOpenReturns(): void {
+    const blocks = this.ir.cfg.blocks;
+    let highestRef = -1;
+    for (const insn of this.proto.instructions) {
+      if (insn.capture?.type === CaptureType.REF) highestRef = Math.max(highestRef, insn.capture.source);
+    }
+    for (const join of blocks) {
+      const ret = join.instructions[0];
+      if (join.unreachable || join.instructions.length !== 1 || ret?.opcode !== Opcode.RETURN ||
+          ret.b !== 0 || ret.a <= highestRef) continue;
+      const predecessors = join.predecessors.map(id => blocks[id]!).filter(block => !block.unreachable);
+      if (predecessors.length < 2) continue;
+      const producers: DecodedInstruction[] = [];
+      for (const block of predecessors) {
+        if (block.successors.length !== 1 || block.successors[0] !== join.id) break;
+        const tail = block.instructions.at(-1);
+        if (tail?.opcode === Opcode.JUMPBACK) break;
+        // JUMP / JUMPX are not rewritten or removed from the CFG. No source
+        // operation can run between the fixed frame's pack read and return.
+        const producer = tail?.opcode === Opcode.JUMP || tail?.opcode === Opcode.JUMPX
+          ? block.instructions.at(-2) : tail;
+        if (!producer || producer.a < ret.a ||
+            !(producer.call?.resultCount === "multret" ||
+              (this.proto.isVararg && producer.opcode === Opcode.GETVARARGS && producer.b === 0))) break;
+        producers.push(producer);
+      }
+      if (producers.length !== predecessors.length) continue;
+      if (producers.every(producer => producer.opcode === Opcode.GETVARARGS && producer.a === ret.a)) {
+        this.terminalVarargReturns.add(ret.pc);
+        for (const producer of producers) this.terminalVarargProducers.add(producer.pc);
+      } else {
+        this.terminalPathPackJoins.add(join.id);
+        for (const producer of producers) this.terminalPathPackProducers.set(producer.pc, join.id);
+      }
+    }
+  }
+
+  private isTerminalPathPackProducer(pc: number): boolean {
+    const join = this.terminalPathPackProducers.get(pc);
+    return join !== undefined && this.activeTerminalPathPackJoins.has(join);
+  }
+
+  private isTerminalVarargJoin(id: number): boolean {
+    return this.terminalVarargReturns.has(this.ir.cfg.blocks[id]!.startPc);
   }
 
   private indexSharedClosureConstants(): void {
@@ -1645,12 +1701,16 @@ class SourceBuilder {
     // loop tail). A reachability-based candidate can also be bypassed on a
     // path to that boundary. Stop at the enclosing boundary in either case;
     // consuming its tail here and after the outer if executes assignments twice.
-    const join = stop !== undefined && candidateJoin !== undefined &&
+    const separateReturn = candidateJoin !== undefined && stop === undefined && activeLoop === undefined &&
+      this.terminalPathPackJoins.has(candidateJoin);
+    const join = separateReturn ? undefined : stop !== undefined && candidateJoin !== undefined &&
       !this.ir.dominators.dominates(stop, basic.id) &&
       (this.reachesWithoutBackedge(stop, candidateJoin) ||
         (activeLoop?.blocks.includes(stop) &&
           this.reachesWithoutBackedge(basic.id, stop, candidateJoin))) ? stop : candidateJoin;
     if (join === undefined) {
+      const activate = separateReturn && !this.activeTerminalPathPackJoins.has(candidateJoin);
+      if (activate) this.activeTerminalPathPackJoins.add(candidateJoin);
       // Terminal branch: emit the if without a follow; both arms end on their own.
       this.consumed.add(last.pc);
       const statements = this.emitStraight(basic);
@@ -1686,6 +1746,7 @@ class SourceBuilder {
         branches: [],
         alternate: alternateStmts.length > 0 ? block(alternateStmts) : undefined,
       });
+      if (activate) this.activeTerminalPathPackJoins.delete(candidateJoin);
       return { statements, follow: undefined };
     }
 
@@ -1941,6 +2002,7 @@ class SourceBuilder {
   }
 
   private declareJoinPhis(join: number, statements: Statement[], outerScopes = 0): void {
+    if (this.isTerminalVarargJoin(join)) return;
     for (const phi of this.ir.ssa.phis.get(join) ?? []) {
       const key = `phi:${join}:${phi.register}`;
       const established = this.phiNames.get(key);
@@ -3329,7 +3391,7 @@ class SourceBuilder {
           statements.push({ kind: "expression-stmt", expression });
         } else if (resultCount === "multret") {
           this.openPacks.add(insn.a);
-          const forwarded = this.isPackForwarded(insn.a, insn.pc);
+          const forwarded = this.isTerminalPathPackProducer(insn.pc) || this.isPackForwarded(insn.a, insn.pc);
           statements.push(...this.define(insn.a, expression, insn, !forwarded));
         } else if (resultCount === 3 && this.isGenericPrepTarget(insn.a, insn.pc)) {
           // The generic loop consumes the whole iterator triple, including
@@ -3347,6 +3409,10 @@ class SourceBuilder {
         break;
       }
       case Opcode.RETURN: {
+        if (this.terminalVarargReturns.has(insn.pc)) {
+          statements.push({ kind: "return", values: [{ kind: "vararg" }] });
+          break;
+        }
         const count = insn.b === 0 ? -1 : insn.b - 1;
         const values: Expression[] = [];
         if (count < 0) {
@@ -3369,11 +3435,12 @@ class SourceBuilder {
         break;
       }
       case Opcode.GETVARARGS:
+        if (this.terminalVarargProducers.has(insn.pc)) break;
         if (insn.b === 0) {
           this.openPacks.clear();
           this.openPacks.add(insn.a);
           statements.push(
-            ...this.define(insn.a, { kind: "vararg" }, insn, !this.isPackForwarded(insn.a, insn.pc)),
+            ...this.define(insn.a, { kind: "vararg" }, insn, !this.isTerminalPathPackProducer(insn.pc) && !this.isPackForwarded(insn.a, insn.pc)),
           );
         } else {
           const count = insn.b - 1;
