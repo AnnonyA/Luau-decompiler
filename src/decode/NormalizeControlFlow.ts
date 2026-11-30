@@ -478,6 +478,23 @@ function shareRepeatTableTail(proto: Prototype): Prototype {
             typeof constant(proto.constants[step.d])==="number")width=3+count;
       }
     }
+    if(!width){
+      // A peeled arm can also prepare the key/value before the shared
+      // store. Confirm its inputs are exactly the prepared registers.
+      const [one,update,len,offset,key,item]=effects.slice(-6);
+      const sink=cfg.blocks[b.successors[0]!]!.instructions[0];
+      if(sink?.opcode===Opcode.SETTABLE && one?.opcode===Opcode.LOADK &&
+        update?.opcode===Opcode.ADD && update.a===update.b && update.c===one.a &&
+        len?.opcode===Opcode.LENGTH && len.a!==update.a && len.b===sink.b &&
+        offset?.opcode===Opcode.LOADK && key?.opcode===Opcode.ADD &&
+        key.a===sink.c && key.b===len.a && key.c===offset.a &&
+        item?.opcode===Opcode.LOADK && item.a===sink.a &&
+        typeof constant(proto.constants[one.d])==="number" &&
+        typeof constant(proto.constants[offset.d])==="number"){
+        width=6;
+        latchPrefix=true;
+      }
+    }
     if(!width)continue;
     const packet=effects.slice(-width), first=packet[0]!;
     if(packet.some(i=>pinned.has(i.pc)) || (explicit && pinned.has(terminal!.pc)))continue;
