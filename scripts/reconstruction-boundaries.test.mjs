@@ -164,14 +164,14 @@ for (const [id, program] of Object.entries(programs)) {
 
 // These deliberately peeled CFGs are hand-assembled, so the original must
 // execute from the fixture bytes, not from an approximation in Luau.
-for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh"]) {
+for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step"]) {
   test(`sealed control flow: ${id}`, async t => {
     const tempDir = await mkdtemp(join(tmpdir(), "luau-shared-call-"));
     t.after(() => rm(tempDir, { recursive: true, force: true }));
     const family = id === "fresh" ? "iteration-val-closure" : id === "pack" ? "open-argument-entry" :
       id === "invariant" ? "invariant-for-entry" : id === "parameter" || id === "overwritten" ? "parameter-copy-branch" :
       id === "loop-tail" ? "loop-tail-scope" : id === "terminal" ? "numeric-terminal-branch" :
-      id === "paired-fresh" ? "paired-fresh-entry" : "shared-fixed-call";
+      id === "paired-fresh" ? "paired-fresh-entry" : id === "ref-step" ? "ref-capture-step-entry" : "shared-fixed-call";
     const fixture = fileURLToPath(new URL(`../tests/fixtures/${family}/${id}.luauc`, import.meta.url));
     const bytes = await readFile(fixture);
     const run = (program, args) => {
@@ -190,6 +190,7 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
     if (id === "loop-tail") assert.equal(original.toString("utf8").trimEnd(), "100\t0\tnil\n0\t0\tnil\n1\t0\tnil");
     if (id === "terminal") assert.equal(original.toString("utf8").trimEnd(), "2\tnil\n3\tnil\n99\tnil");
     if (id === "paired-fresh") assert.equal(original.toString("utf8").trimEnd(), "true\tfalse\t42\t7\tnil");
+    if (id === "ref-step") assert.equal(original.toString("utf8").trimEnd(), "false\n97\t10\tnil\n97\t20\tnil\n97\t30\tnil");
     const output = decompile(bytes, {opcodeEncoding: "official"});
     assert.equal(output.ok, true, output.error);
     const sourcePath = join(tempDir, "recovered.luau"), binaryPath = join(tempDir, "recovered.luauc");

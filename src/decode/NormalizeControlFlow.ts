@@ -440,6 +440,29 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
         insns[skip(tail + 2) ?? -1] !== step) return undefined;
     return {key: [creation.rawWord, cap.rawWord].join(":"), tail};
   };
+  // Some peeled bodies create a fresh iteration cell and also borrow an
+  // enclosing open cell. Both copies must have the same ordered effects
+  // up to the one close that ends only the iteration cell at the step.
+  const refClosureStore = (at: number, step: DecodedInstruction):
+    {key: string; tail: number} | undefined => {
+    const [factor, init, create, outer, inner, store, delta, update] = insns.slice(at, at + 8);
+    if (factor?.opcode !== Opcode.LOADK || init?.opcode !== Opcode.MUL || init.c !== factor.a ||
+        create?.opcode !== Opcode.NEWCLOSURE || outer?.opcode !== Opcode.CAPTURE ||
+        inner?.opcode !== Opcode.CAPTURE || outer.capture?.type !== CaptureType.REF ||
+        inner.capture?.type !== CaptureType.REF || inner.capture.source !== init.a ||
+        outer.capture.source >= step.a || init.a <= step.a + 2 || init.b !== step.a + 2 ||
+        store?.opcode !== Opcode.SETTABLE || store.a !== create.a || store.c !== step.a + 2 ||
+        delta?.opcode !== Opcode.LOADK || update?.opcode !== Opcode.SUB ||
+        update.a !== outer.capture.source || update.b !== update.a || update.c !== delta.a ||
+        prototypes[proto.childProtoIds[create.d] ?? -1]?.numUpvalues !== 2 ||
+        insns.slice(at + 1, at + 8).some(i => targets.has(i.pc))) return undefined;
+    const tail = skip(at + 8);
+    if (tail === undefined) return undefined;
+    const close = insns[tail];
+    if (close?.opcode !== Opcode.CLOSEUPVALS || close.a !== inner.capture.source ||
+        insns[skip(tail + 1) ?? -1] !== step) return undefined;
+    return {key: insns.slice(at, at + 8).map(i => i.rawWord).join(":"), tail};
+  };
   // The copied global and field lookups may invoke environment or table
   // metamethods, so compare the whole ordered prefix. Keep both lookups
   // once per iteration and the fixed call in the actual shared tail.
@@ -533,6 +556,13 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
       if (!repeated) continue;
       matching = candidates.filter(first => {
         const entry = match(first, step);
+        return entry?.key === repeated.key && entry.tail === repeated.tail;
+      });
+    } else if (insns[repeatedAt]?.opcode === Opcode.LOADK) {
+      const repeated = refClosureStore(repeatedAt, step);
+      if (!repeated) continue;
+      matching = candidates.filter(first => {
+        const entry = refClosureStore(first, step);
         return entry?.key === repeated.key && entry.tail === repeated.tail;
       });
     } else if (insns[repeatedAt]?.opcode === Opcode.GETGLOBAL) {
