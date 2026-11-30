@@ -1,0 +1,8 @@
+a	3	odd
+b	2	even
+10	10	11
+7	10	9
+4	6	5
+1	1	2
+-- Returned
+-- 0 traced calls

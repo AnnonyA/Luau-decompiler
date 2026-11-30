@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { decompile } from "../src/decompile.ts";
 import { normalizeControlFlow } from "../src/decode/NormalizeControlFlow.ts";
@@ -46,9 +47,41 @@ it("retains both until tests when their exits return different registers", () =>
   expect(instructions.filter(i => i.opcode === Opcode.RETURN).map(i => i.a).sort()).toEqual([2, 4]);
 });
 
-it.each(["O0g1+x5", "O2g2+x5"])("recovers the divisor for-loop inside the repeat in the saved %s bytes", profile => {
-  const bytes = readFileSync(new URL(`./fixtures/conditional-repeat-restarts/${profile}.luauc`, import.meta.url));
+it.each([false, true])("compares both destinations of the numeric exit tests (distinct=%s)", distinct => {
+  const input = proto({
+    numParams: 2, maxStackSize: 5,
+    instructions: [
+      ad(Opcode.LOADN, 2, 3), ad(Opcode.LOADN, 3, 1), ad(Opcode.LOADN, 4, 1),
+      ad(Opcode.FORNPREP, 2, 3), ad(Opcode.JUMPIF, 1, 2), ad(Opcode.FORNLOOP, 2, -2),
+      ad(Opcode.JUMP, 0, 2),
+      // First test follows a zero-trip loop or a break. Second follows exhaustion.
+      ad(Opcode.JUMPIF, 0, 3), ad(Opcode.JUMP, 0, 3),
+      ad(Opcode.JUMPIF, 0, distinct ? 3 : 1), ad(Opcode.JUMP, 0, 1),
+      abc(Opcode.RETURN, 0, 2, 0), abc(Opcode.RETURN, 1, 2, 0), abc(Opcode.RETURN, 4, 2, 0),
+    ],
+  });
+  const exits = normalized(input).filter(i => i.opcode === Opcode.JUMPIF && i.a === 0);
+  expect(exits).toHaveLength(distinct ? 2 : 1);
+});
+
+const fixtures = new URL("./fixtures/conditional-repeat-restarts/", import.meta.url);
+const samples = readFileSync(new URL("SHA256SUMS", fixtures), "utf8").trimEnd().split("\n").map(line => {
+  const [hash, file] = line.split("  ");
+  return { file: file!, hash };
+});
+
+it.each(samples)("recovers the divisor for-loop inside the repeat in $file", ({ file, hash }) => {
+  const bytes = readFileSync(new URL(file, fixtures));
+  expect(createHash("sha256").update(bytes).digest("hex")).toBe(hash);
   const result = decompile(bytes);
   if (!result.ok) throw new Error(result.error);
-  expect(result.source).toMatch(/\brepeat\b(?:(?!\buntil\b)[\s\S])*?\bfor \w+ = 2,[^\n]+ do\s+if [^\n]+ % \w+ == 0 then\s+\w+ = false\s+break\s+end\s+end\s+until \w+/);
+  const functionBody = result.ast.body.statements.filter(s => s.kind === "function-decl")
+    .flatMap(fn => fn.body.statements);
+  const divisorLoops = functionBody.filter(s => s.kind === "repeat").flatMap(loop => loop.body.statements)
+    .filter(s => s.kind === "numeric-for");
+  expect(divisorLoops).toHaveLength(1);
+  expect(divisorLoops[0]!.start).toMatchObject({ kind: "literal", value: 2 });
+  const breaks = divisorLoops[0]!.body.statements.filter(s => s.kind === "if")
+    .flatMap(s => s.consequent.statements).filter(s => s.kind === "break");
+  expect(breaks).toHaveLength(1);
 });
