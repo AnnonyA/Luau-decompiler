@@ -22,6 +22,8 @@ import type { Diagnostic } from "../diagnostics.js";
 import { buildSsa, type SsaFunction } from "../ssa/SsaBuilder.js";
 import { computeLiveness, type Liveness } from "../dataflow/Liveness.js";
 import { NameAllocator, debugNameAt, isValidIdentifier, parameterNames } from "./Naming.js";
+import { repeatedArithmeticRegion } from "./RepeatedArithmetic.js";
+import { sharedPrototypeFamily } from "./SharedPrototypeFamily.js";
 import { namedClosureDeclaration } from "./ClosureNames.js";
 import { eventCallbackName, nameFromMethod, nameFromProperty } from "./RobloxSemantics.js";
 import { ClosureEffects } from "./ClosureEffects.js";
@@ -229,8 +231,9 @@ class ReconstructionNames {
 
 function buildFunction(
   module: BytecodeModule, proto: Prototype, allocator: NameAllocator,
-  captures: Map<number, CaptureBinding>, names: ReconstructionNames,
+  captures: Map<number, CaptureBinding>, names: ReconstructionNames, family?: PrototypeFactories,
 ): ReconstructedFunction {
+  if (family) allocator.protectCapture(family.table);
   const expressions: Expression[] = [];
   for (let index = 0; index < proto.numUpvalues; index++) {
     const capture = captures.get(index);
@@ -243,7 +246,7 @@ function buildFunction(
     for (const name of free) allocator.protectCapture(name);
   }
   const ir = analyzePrototype(proto);
-  const builder = new SourceBuilder(module, proto, ir, allocator, captures, names);
+  const builder = new SourceBuilder(module, proto, ir, allocator, captures, names, family);
   const reconstructedBody = block(builder.build());
   const body = proto.locals.length ? groupDebugDeclarations(reconstructedBody) : reconstructedBody;
   names.functions.push({prototypeId: proto.id, allocator});
@@ -321,7 +324,13 @@ interface ValuePath {
   value?: Expression;
 }
 
+interface PrototypeFactories {
+  table: string;
+  members: ReadonlySet<number>;
+}
+
 class SourceBuilder {
+  private readonly localFactories = new Map<string, PrototypeFactories>();
   readonly params: string[] = [];
   private readonly env = new Map<number, Binding>();
   private readonly refCells = new Set<string>();
@@ -365,6 +374,7 @@ class SourceBuilder {
     private readonly allocator: NameAllocator,
     private readonly captures: Map<number, CaptureBinding>,
     private readonly reconstructionNames: ReconstructionNames,
+    private readonly family?: PrototypeFactories,
   ) {
     this.closureEffects = new ClosureEffects(module, proto, ir.cfg, ir.ssa);
     this.parallelLocals = parallelLocalDefinitions(proto, ir.cfg);
@@ -1127,6 +1137,12 @@ class SourceBuilder {
         if (this.deadLoopPhis.has(key) || controlRegisters.has(phi.register)) {
           continue;
         }
+        // This latch joins paths within one iteration. A closed cell whose
+        // register is overwritten on re-entry must be declared by its body
+        // definition, so closures from earlier iterations keep their own cell.
+        if (blockId === loop.latch && blockId !== loop.header &&
+            this.ir.cfg.blocks[blockId]!.instructions.some(insn => insn.opcode === Opcode.CLOSEUPVALS && insn.a <= phi.register) &&
+            this.isDeadLoopPhi(loop, phi.register, false)) continue;
         const name =
           namesByRegister.get(phi.register) ??
           this.loopPhiNames.get(`${blockId}:${phi.register}`) ??
@@ -1625,6 +1641,13 @@ class SourceBuilder {
       this.env.set(register, closedOnBoth ? {...binding, forwardRef: false, alias: true} : binding);
     }
     for (const phi of this.ir.ssa.phis.get(join) ?? []) {
+      // Both paths still own the same open cell. Rebinding the register to
+      // an older phi name would detach subsequent writes from its closures.
+      const cell = branchEnv.get(phi.register);
+      if (cell?.forwardRef && [consequentEnv, alternateEnv].every(env => {
+        const owner = env.get(phi.register);
+        return owner?.forwardRef && owner.name === cell.name;
+      })) continue;
       const name = this.phiNames.get(`phi:${join}:${phi.register}`);
       if (name && this.isDeclaredInScope(name)) {
         // Restoring branchEnv also restores its pre-branch open-cell marker.
@@ -2066,6 +2089,7 @@ class SourceBuilder {
   /** Walk a value-if guard block: keep ordinary statements, capture the last
    * define of `t` (the value on the fallthrough path). */
   private walkGuardBlock(basic: BasicBlock, t: number): { statements: Statement[]; value?: Expression } | undefined {
+    if (basic.instructions.length > 128) return undefined;
     const pendingSnapshot = this.snapshotPendings();
     const statements: Statement[] = [];
     let value: Expression | undefined;
@@ -2141,7 +2165,7 @@ class SourceBuilder {
     // Match emitStraight at the guard boundary: fields already written
     // must capture their values before either branch reuses a register.
     for (const pending of [...this.pendingStack].reverse()) {
-      if (!pending.flushed) statements.push(...this.flushPending(pending));
+      if (!pending.flushed && !this.carriesOpenListAcrossGuard(pending, basic)) statements.push(...this.flushPending(pending));
     }
     this.inDryRun = false;
     return { statements, value };
@@ -2246,6 +2270,8 @@ class SourceBuilder {
   }
 
   private dryRunBlock(block: BasicBlock, t: number, capture: (value: Expression) => void): boolean {
+    // A branch this large belongs in a statement block, not one scalar expression.
+    if (block.instructions.length > 128) return false;
     const saved = new Map(this.env);
     const pendingSnapshot = this.snapshotPendings();
     this.inDryRun = true;
@@ -2467,6 +2493,31 @@ class SourceBuilder {
     return false;
   }
 
+  /** A skipped scalar load can split a mixed record/list constructor before
+   * its last open CALL. Carry inert fields to the single common SETLIST. */
+  private carriesOpenListAcrossGuard(table: PendingTable, basic: BasicBlock): boolean {
+    if (table.nested.length || table.fields.some(field => field.value.kind !== "literal" ||
+        (field.key && field.key.kind !== "literal"))) return false;
+    const origin = this.ir.cfg.blockOfPc.get(table.startPc);
+    const guard = this.ir.cfg.blocks[origin ?? -1];
+    if (!guard || guard.successors.length !== 2 || guard.instructions.at(-1)?.uses.includes(table.register)) return false;
+    for (const armId of guard.successors) {
+      const arm = this.ir.cfg.blocks[armId]!;
+      if ((basic !== guard && basic !== arm) || arm === guard || arm.predecessors.length !== 1 ||
+          arm.successors.length !== 1) continue;
+      const join: BasicBlock = this.ir.cfg.blocks[arm.successors[0]!]!;
+      if (join === guard || join === arm || !guard.successors.includes(join.id) || join.predecessors.length !== 2) continue;
+      const loadsOnly = arm.instructions.every(insn =>
+        [Opcode.NOP, Opcode.JUMP, Opcode.JUMPX].includes(insn.opcode) ||
+        ([Opcode.LOADK, Opcode.LOADN, Opcode.LOADB, Opcode.LOADNIL].includes(insn.opcode) && insn.a !== table.register));
+      if (!loadsOnly) continue;
+      const firstUse = join.instructions.find(insn => insn.uses.includes(table.register) || insn.defs.includes(table.register));
+      return firstUse?.opcode === Opcode.SETLIST && firstUse.a === table.register &&
+        firstUse.c === 0 && firstUse.b > table.register;
+    }
+    return false;
+  }
+
   private flushPending(pending: PendingTable): Statement[] {
     pending.flushed = true;
     const prefix: Statement[] = [];
@@ -2630,9 +2681,49 @@ class SourceBuilder {
 
   // ------------------------------------------------------------- statements
 
+  /** Recover a counted loop from a long, byte-for-byte periodic arithmetic
+   * sequence within one basic block. Each scratch slot keeps its last value,
+   * including slots read after the repeated region. */
+  private repeatedArithmetic(basic: BasicBlock, start: number, statements: Statement[]): number {
+    if (basic.instructions.length - start < 512 || this.pendingStack.length || this.openPacks.size ||
+        this.proto.maxStackSize > 180) return 0;
+    const region = repeatedArithmeticRegion(basic.instructions, start, this.proto, this.consumed);
+    if (!region || [...region.written].some(reg => this.env.get(reg)?.forwardRef)) return 0;
+
+    const {cycle, repeats, input, written} = region;
+    const names = new Map<number, string>();
+    for (const reg of written) {
+      const name = this.allocator.reserve("accumulator");
+      names.set(reg, name);
+      this.declareInScope(name);
+      statements.push({kind: "local", names: [name], values: reg === input ? [this.readRegister(reg)] : []});
+    }
+    const slot = (reg: number) => ident(names.get(reg)!);
+    const body: Statement[] = cycle.map(insn => {
+      let value: Expression;
+      if (insn.opcode === Opcode.LOADN) value = lit(insn.d);
+      else if (insn.opcode === Opcode.LOADK) value = this.constantExpr(insn.d);
+      else value = {kind: "binary", op: binop(insn.opcode), left: slot(insn.b),
+        right: insn.constantIndex === undefined ? slot(insn.c) : this.constantExpr(insn.constantIndex)};
+      return {kind: "assign", targets: [slot(insn.a)], values: [value]};
+    });
+    statements.push({kind: "numeric-for", name: this.allocator.reserve("iteration"), start: lit(1),
+      stop: lit(repeats), body: block(body)});
+
+    const length = cycle.length * repeats;
+    const final = new Map<number, DecodedInstruction>();
+    for (const insn of basic.instructions.slice(start + length - cycle.length, start + length)) final.set(insn.a, insn);
+    for (const [reg, insn] of final) statements.push(...this.define(reg, slot(reg), insn));
+    return length;
+  }
+
   private emitStraight(basic: BasicBlock): Statement[] {
+    this.localFactories.clear();
     const statements: Statement[] = [];
-    for (const insn of basic.instructions) {
+    for (let index = 0; index < basic.instructions.length; index++) {
+      const insn = basic.instructions[index]!;
+      const repeated = this.repeatedArithmetic(basic, index, statements);
+      if (repeated) { index += repeated - 1; continue; }
       if (this.consumed.has(insn.pc) || isControlOnly(insn.opcode)) {
         continue;
       }
@@ -2670,7 +2761,7 @@ class SourceBuilder {
             !(last.opcode === Opcode.SETLIST && last.a === pending.register && last.c === 0) &&
             this.ir.cfg.blocks[next]!.predecessors.filter(pred => !this.ir.cfg.blocks[pred]!.unreachable).length === 1 &&
             this.hasFutureSetList(pending, last.pc, true)) continue;
-        statements.push(...this.flushPending(pending));
+        if (!this.carriesOpenListAcrossGuard(pending, basic)) statements.push(...this.flushPending(pending));
       }
     }
     this.emitted.add(basic.id);
@@ -3156,6 +3247,7 @@ class SourceBuilder {
         statements.push(...this.emitClosure(insn));
         break;
       case Opcode.CLOSEUPVALS:
+        this.localFactories.clear();
         for (const [register, binding] of this.env) {
           if (register >= insn.a && binding.forwardRef) {
             // The register still holds a readable value, but its closed cell
@@ -3356,6 +3448,15 @@ class SourceBuilder {
       }
     });
 
+    const capture = captureMap.get(0);
+    if (insn.opcode === Opcode.NEWCLOSURE && captures.length === 1 && capture?.mutable && capture.name &&
+        !(captures[0]?.capture?.type === CaptureType.REF && captures[0].capture.source === insn.a)) {
+      const factories = this.factoriesFor(child, capture.name, captureMap, statements);
+      if (factories) {
+        const factory: Expression = {kind: "property", object: ident(factories.table), name: "create" + child.id};
+        return [...statements, ...this.define(insn.a, {kind: "call", callee: factory, args: [], open: false}, insn, true)];
+      }
+    }
     const reconstructed = buildFunction(this.module, child, new NameAllocator(this.allocator), captureMap, this.reconstructionNames);
     const fn: Expression = {
       kind: "function-expr",
@@ -3442,6 +3543,34 @@ class SourceBuilder {
     return hasFreshSnapshot
       ? [...statements, {kind: "local", names: [name], values: []}, scopedCreation]
       : [...statements, { kind: "local", names: [name], values: [fn] }];
+  }
+
+  /** Share code for repeated prototypes, but instantiate each closure at its
+   * original site. A factory table belongs to exactly one lexical cell. */
+  private factoriesFor(child: Prototype, cell: string, captures: Map<number, CaptureBinding>,
+    statements: Statement[]): PrototypeFactories | undefined {
+    if (this.family?.members.has(child.id)) return this.family;
+    const cached = this.localFactories.get(cell);
+    if (!this.inDryRun && cached?.members.has(child.id) && this.isDeclaredInScope(cached.table)) return cached;
+    const members = sharedPrototypeFamily(this.module, child);
+    if (!members) return;
+
+    const table = this.allocator.reserve("closureFactories");
+    const factories = {table, members: new Set(members.map(member => member.id))};
+    statements.push({kind: "local", names: [table], values: [{kind: "table", fields: []}]});
+    this.declareInScope(table);
+    for (const member of members) {
+      const impl = buildFunction(this.module, member, new NameAllocator(this.allocator), captures,
+        this.reconstructionNames, factories);
+      const literal: Extract<Expression, {kind: "function-expr"}> = {kind: "function-expr", params: impl.params,
+        body: impl.body, isVararg: impl.isVararg, debugName: member.debugName, line: member.lineDefined || undefined};
+      const named = namedClosureDeclaration(literal);
+      const result: Statement = {kind: "return", values: [named ? ident(named.name) : literal]};
+      statements.push({kind: "function-decl", name: table + ".create" + member.id, local: false,
+        params: [], isVararg: true, body: block(named ? [named, result] : [result])});
+    }
+    if (!this.inDryRun) this.localFactories.set(cell, factories);
+    return factories;
   }
 
   private closurePrototype(value: number | undefined): Prototype | undefined {

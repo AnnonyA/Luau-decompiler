@@ -438,10 +438,10 @@ function simplifyExpression(expression: Expression): Expression {
         return disjunction(expression.test, alternate);
       }
       if (bool(consequent, false) && booleanValue(expression.test)) {
-        return conjunction(negateTest(expression.test), alternate);
+        return conjunction(simplifyExpression({kind: "unary", op: "not", argument: expression.test}), alternate);
       }
       if (bool(alternate, true) && booleanValue(expression.test)) {
-        return disjunction(negateTest(expression.test), consequent);
+        return disjunction(simplifyExpression({kind: "unary", op: "not", argument: expression.test}), consequent);
       }
     }
     if (isInertLiteral(alternate) && consequent.kind === "binary" && consequent.op === "or" &&
