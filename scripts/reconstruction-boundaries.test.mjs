@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { decompile } from "../dist/decompile.js";
 import { runSemanticProfile } from "./bench-semantic.mjs";
 
 // A scalar choice in the middle of a list, followed by an open result pack.
@@ -150,6 +153,32 @@ for (const [id, program] of Object.entries(programs)) {
           compilerError: result.recoveredCompilation?.stderr,
         }));
       });
+    }
+  });
+}
+
+// These deliberately peeled CFGs are hand-assembled, so the original must
+// execute from the fixture bytes, not from an approximation in Luau.
+for (const id of ["same", "different", "monitor"]) {
+  test(`shared-call entry: ${id}`, async t => {
+    const tempDir = await mkdtemp(join(tmpdir(), "luau-shared-call-"));
+    t.after(() => rm(tempDir, { recursive: true, force: true }));
+    const fixture = fileURLToPath(new URL(`../tests/fixtures/shared-fixed-call/${id}.luauc`, import.meta.url));
+    const bytes = await readFile(fixture);
+    const run = (program, args) => {
+      const result = spawnSync(program, args, {cwd: tempDir, timeout: 15000});
+      assert.equal(result.status, 0, result.error?.message ?? result.stderr?.toString("utf8"));
+      return result.stdout;
+    };
+    const original = run(process.env.LUAU_BYTECODE_RUNNER, [fixture]);
+    assert.match(original.toString("utf8"), /\tnil/);
+    const output = decompile(bytes, {opcodeEncoding: "official"});
+    assert.equal(output.ok, true, output.error);
+    const sourcePath = join(tempDir, "recovered.luau"), binaryPath = join(tempDir, "recovered.luauc");
+    await writeFile(sourcePath, output.source);
+    for (const opt of [0, 1, 2]) {
+      await writeFile(binaryPath, run(process.env.LUAU_COMPILE, ["--binary", `-O${opt}`, "-g1", sourcePath]));
+      assert.deepEqual(run(process.env.LUAU_BYTECODE_RUNNER, [binaryPath]), original, `O${opt}`);
     }
   });
 }

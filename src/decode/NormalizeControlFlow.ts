@@ -27,14 +27,131 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const compact = normalizePrototype(source, module.prototypes);
     const laidOut = layoutControlFlow(compact);
     const normalizedLayout = laidOut === compact ? compact : normalizePrototype(laidOut, module.prototypes);
-    const normalized = laidOut !== compact && normalizedLayout.locals.length === 0 && normalizedLayout.feedback.length === 0 &&
+    const laidOutNormalized = laidOut !== compact && normalizedLayout.locals.length === 0 && normalizedLayout.feedback.length === 0 &&
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
+    const normalized = linkSharedCallEntry(laidOutNormalized);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
   return prototypes.some((prototype, index) => prototype !== module.prototypes[index])
     ? { ...module, prototypes } : module;
+}
+
+/** After opaque instructions are removed, a shared fixed call can still
+ * have two copies of its first argument moves: a peeled entry and a restart.
+ * Replace the outside copy with an ordinary jump into the in-cycle copy.
+ * The copied operations and all paths to the common continuation agree
+ * exactly; this changes the shape used for loop/SSA recovery, not the VM
+ * operation order. Keep the other copy's PCs stable for jump metadata. */
+function linkSharedCallEntry(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length || proto.instructions.length < 6) return proto;
+  const insns = proto.instructions;
+  const index = new Map(insns.map((insn, at) => [insn.pc, at]));
+  const protectedPcs = new Set<number>();
+  for (const insn of insns) {
+    if (insn.jumpTarget === undefined || !(isFastCall(insn.opcode) || insn.opcode === Opcode.LOADB ||
+        insn.opcode === Opcode.FINCONSTRUCT)) continue;
+    for (let pc = insn.pc; pc <= insn.jumpTarget; pc++) protectedPcs.add(pc);
+  }
+  const measurePrefix = (pc: number | undefined): number | undefined => {
+    for (let step = 0; pc !== undefined && step < 8; step++) {
+      const at = index.get(pc);
+      if (at === undefined || protectedPcs.has(pc)) return undefined;
+      const insn = insns[at]!;
+      if (insn.opcode === Opcode.JUMP) { pc = insn.jumpTarget; continue; }
+      if (insn.opcode === Opcode.NOP) { pc = insns[at + 1]?.pc; continue; }
+      if (insn.opcode === Opcode.JUMPBACK || insn.opcode === Opcode.JUMPX) return undefined;
+      return pc;
+    }
+    return undefined;
+  };
+  type Prefix = {first: DecodedInstruction; second: DecodedInstruction; join: number};
+  const groups = new Map<string, Prefix[]>();
+  for (const [i, first] of insns.entries()) {
+    if (first.opcode !== Opcode.MOVE || first.pc === 0 || protectedPcs.has(first.pc)) continue;
+    const secondAt = index.get(measurePrefix(insns[i + 1]?.pc) ?? -1);
+    if (secondAt === undefined) continue;
+    const second = insns[secondAt]!;
+    if (second.opcode !== Opcode.MOVE || second.a !== first.a + 1) continue;
+    const join = measurePrefix(insns[secondAt + 1]?.pc);
+    if (join === undefined || join === first.pc || join === second.pc) continue;
+    let at: number | undefined = index.get(join)!;
+    for (let reg = second.a + 1; at !== undefined && reg <= second.a + 4; reg++) {
+      const op = insns[at]!;
+      if (op.opcode !== Opcode.MOVE || op.a !== reg) break;
+      const next = measurePrefix(insns[at + 1]?.pc);
+      at = next === undefined ? undefined : index.get(next);
+    }
+    if (at === undefined) continue;
+    const call = insns[at]!;
+    if (call.opcode !== Opcode.CALL || call.a !== first.a || call.b <= 1 || call.c !== 2) continue;
+    const key = [join, first.rawWord, second.rawWord].join(":");
+    const group = groups.get(key);
+    if (group) group.push({first, second, join});
+    else groups.set(key, [{first, second, join}]);
+  }
+  if (![...groups.values()].some(group => group.length === 2)) return proto;
+
+  // Work on instruction edges to distinguish a prefix inside another block
+  // from a real independently enterable instruction. Drop only ordinary
+  // adapters in this proof; the VM polls on JUMPBACK and JUMPX.
+  const forward = new Map<number, number[]>(), reverse = new Map<number, number[]>();
+  const pending = [0];
+  while (pending.length) {
+    const pc = pending.pop()!;
+    const at = index.get(pc);
+    if (at === undefined || forward.has(pc)) continue;
+    const targets = successors(insns[at]!, insns[at + 1]?.pc);
+    forward.set(pc, targets);
+    for (const target of targets) {
+      const parents = reverse.get(target);
+      if (parents) parents.push(pc);
+      else reverse.set(target, [pc]);
+      pending.push(target);
+    }
+  }
+  const solePrefix = (start: DecodedInstruction, target: number): boolean => {
+    let pc = insns[index.get(start.pc)! + 1]?.pc, previous = start.pc;
+    for (let step = 0; pc !== undefined && step < 8; step++) {
+      if (pc === target) return true;
+      const parents = reverse.get(pc);
+      if (parents?.length !== 1 || parents[0] !== previous) return false;
+      const op = insns[index.get(pc)!]!;
+      if (op.opcode !== Opcode.JUMP && op.opcode !== Opcode.NOP) return false;
+      previous = pc;
+      pc = forward.get(pc)?.[0];
+    }
+    return false;
+  };
+  for (const group of groups.values()) {
+    if (group.length !== 2 || group.some(entry => !forward.has(entry.first.pc) ||
+        !solePrefix(entry.first, entry.second.pc) || reverse.get(entry.second.pc)?.length !== 1 ||
+        !solePrefix(entry.second, entry.join))) continue;
+    const join = group[0]!.join;
+    if (reverse.get(join)?.length !== 2) continue;
+    const closure = new Set<number>(), scan = [join];
+    while (scan.length && closure.size < 512) {
+      const pc = scan.pop()!;
+      if (closure.has(pc)) continue;
+      closure.add(pc);
+      scan.push(...(forward.get(pc) ?? []));
+    }
+    if (scan.length) continue;
+    const [a, b] = group as [Prefix, Prefix];
+    const inA = closure.has(a.first.pc), inB = closure.has(b.first.pc);
+    if (inA === inB) continue;
+    const [inside, outside] = inA ? [a.first, b.first] : [b.first, a.first];
+    const offset = inside.pc - outside.pc - 1;
+    if (offset < -32768 || offset > 32767) continue;
+    const rawWord = encodeAd(Opcode.JUMP, 0, offset);
+    const code = proto.code.slice();
+    code[outside.pc] = rawWord;
+    const instructions = decodeCodeStream(code, proto.constants.length);
+    for (const [i, insn] of instructions.entries()) insn.originalPc = insns[i]!.originalPc ?? insns[i]!.pc;
+    return { ...proto, code, instructions };
+  }
+  return proto;
 }
 
 /** Source debug aliases can be nested (including inlined parameters).
