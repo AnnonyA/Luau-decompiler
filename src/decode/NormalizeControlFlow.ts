@@ -418,6 +418,26 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
         insns[skip(tail + 1) ?? -1] !== step) return undefined;
     return {key: [creation.rawWord, cap.rawWord].join(":"), tail};
   };
+  // The copied global and field lookups may invoke environment or table
+  // metamethods, so compare the whole ordered prefix. Keep both lookups
+  // once per iteration and the fixed call in the actual shared tail.
+  const calleeLookup = (at: number, step: DecodedInstruction):
+    {key: string; tail: number} | undefined => {
+    const global = insns[at], field = insns[at + 1];
+    if (global?.opcode !== Opcode.GETGLOBAL || field?.opcode !== Opcode.GETTABLEKS ||
+        global.a !== field.b || global.a !== field.a || global.a <= step.a + 2 ||
+        targets.has(field.pc)) return undefined;
+    const firstAt = skip(at + 2);
+    const secondAt = firstAt === undefined ? undefined : skip(firstAt + 1);
+    const tail = secondAt === undefined ? undefined : skip(secondAt + 1);
+    if (firstAt === undefined || secondAt === undefined || tail === undefined) return undefined;
+    const arg1 = insns[firstAt], arg2 = insns[secondAt], call = insns[tail];
+    if (arg1?.opcode !== Opcode.MOVE || arg1.a !== global.a + 1 ||
+        arg2?.opcode !== Opcode.GETTABLE || arg2.a !== global.a + 2 || arg2.c !== step.a + 2 ||
+        call?.opcode !== Opcode.CALL || call.a !== global.a || call.b !== 3 || call.c !== 1 ||
+        insns[skip(tail + 1) ?? -1] !== step) return undefined;
+    return {key: [global.rawWord, global.aux, field.rawWord, field.aux, arg1.rawWord, arg2.rawWord].join(":"), tail};
+  };
   const comparison = (at: number | undefined): string | undefined => {
     if (at === undefined) return undefined;
     const test = insns[at];
@@ -453,6 +473,13 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
       if (!repeated) continue;
       matching = candidates.filter(first => {
         const entry = valueClosure(first, step);
+        return entry?.key === repeated.key && entry.tail === repeated.tail;
+      });
+    } else if (insns[repeatedAt]?.opcode === Opcode.GETGLOBAL) {
+      const repeated = calleeLookup(repeatedAt, step);
+      if (!repeated) continue;
+      matching = candidates.filter(first => {
+        const entry = calleeLookup(first, step);
         return entry?.key === repeated.key && entry.tail === repeated.tail;
       });
     } else {
