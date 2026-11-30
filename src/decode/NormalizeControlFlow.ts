@@ -33,7 +33,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
     const shared = factorRefGuardArms(laidOutNormalized, module.prototypes);
-    const normalized = shareNumericLatchTests(linkInvariantNumericGuard(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(shared))), module.prototypes))));
+    const normalized = shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(shared))), module.prototypes)))));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
@@ -896,6 +896,59 @@ function factorOpenArgumentEntries(proto: Prototype): Prototype {
     const instructions = decodeCodeStream(code, proto.constants.length);
     for (const [j,i] of instructions.entries()) i.originalPc = proto.instructions[j]!.originalPc ?? proto.instructions[j]!.pc;
     return {...proto, code,instructions};
+  }
+  return proto;
+}
+
+/** Keep the dynamic top from a copied GETVARARGS at an open-call join.
+ * Share the exact environment lookup and first argument, not a scalar
+ * projection of the variable number of arguments. */
+function factorOpenVarargArgumentEntries(proto: Prototype): Prototype {
+  if (!proto.isVararg || proto.locals.length || proto.feedback.length ||
+      !proto.instructions.some(i => i.opcode === Opcode.GETVARARGS && i.b === 0)) return proto;
+  const cfg = buildControlFlowGraph(proto), targets = new Set<number>(), pinned = new Set<number>();
+  let highestRef = -1;
+  for (const i of proto.instructions) {
+    if (i.capture?.type === CaptureType.REF) highestRef = Math.max(highestRef, i.capture.source);
+    if (i.jumpTarget === undefined) continue;
+    targets.add(i.jumpTarget);
+    if (isFastCall(i.opcode) || i.opcode === Opcode.FINCONSTRUCT || i.opcode === Opcode.LOADB)
+      for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  }
+  for (const join of cfg.blocks) {
+    const call = join.instructions[0];
+    if (join.unreachable || call?.opcode !== Opcode.CALL || call.b !== 0 || call.a <= highestRef ||
+        pinned.has(call.pc)) continue;
+    const preds = join.predecessors.map(id => cfg.blocks[id]!).filter(b => !b.unreachable);
+    if (preds.length !== 2 || preds.some(b => b.successors.length !== 1)) continue;
+    const read = (b: typeof preds[number]) => {
+      const last = b.instructions.at(-1);
+      if (!last || last.opcode === Opcode.JUMPX || last.opcode === Opcode.JUMPBACK) return undefined;
+      const jump = last.opcode === Opcode.JUMP;
+      const pack = jump ? b.instructions.at(-2) : last;
+      const first = b.instructions.at(jump ? -3 : -2), callee = b.instructions.at(jump ? -4 : -3);
+      if (callee?.opcode !== Opcode.GETGLOBAL || callee.a !== call.a ||
+          first?.opcode !== Opcode.LOADK || first.a !== call.a + 1 ||
+          pack?.opcode !== Opcode.GETVARARGS || pack.b !== 0 || pack.a !== call.a + 2 ||
+          targets.has(first.pc) || targets.has(pack.pc) || (jump && (pinned.has(callee.pc) || pinned.has(last.pc)))) return undefined;
+      return {callee, first, pack, jump};
+    };
+    const a = read(preds[0]!), b = read(preds[1]!);
+    if (!a || !b || a.jump === b.jump || a.callee.rawWord !== b.callee.rawWord || a.callee.aux !== b.callee.aux ||
+        a.first.rawWord !== b.first.rawWord || a.pack.rawWord !== b.pack.rawWord) continue;
+    const [clone, shared] = a.jump ? [a,b] : [b,a];
+    if (shared.pack.pc + shared.pack.width !== call.pc) continue;
+    const offset = shared.callee.pc - clone.callee.pc - 1;
+    if (offset < -32768 || offset > 32767) continue;
+    const code = proto.code.slice();
+    code[clone.callee.pc] = encodeAd(Opcode.JUMP, 0, offset);
+    // GETGLOBAL occupied two words. Keep all remaining branch offsets
+    // fixed and make its former auxiliary word an inert instruction.
+    code[clone.callee.pc + 1] = encodeAbc(Opcode.NOP, 0, 0, 0);
+    const originals = new Map(proto.instructions.map(i => [i.pc, i.originalPc ?? i.pc]));
+    const instructions = decodeCodeStream(code, proto.constants.length);
+    for (const i of instructions) i.originalPc = originals.get(i.pc) ?? clone.callee.originalPc ?? clone.callee.pc;
+    return {...proto, code, instructions};
   }
   return proto;
 }

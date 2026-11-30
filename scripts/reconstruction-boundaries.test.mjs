@@ -164,7 +164,7 @@ for (const [id, program] of Object.entries(programs)) {
 
 // These deliberately peeled CFGs are hand-assembled, so the original must
 // execute from the fixture bytes, not from an approximation in Luau.
-for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "fixed-iterator-join", "shared-fresh"]) {
+for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "fixed-iterator-join", "shared-fresh", "vararg-call"]) {
   test(`sealed control flow: ${id}`, async t => {
     const tempDir = await mkdtemp(join(tmpdir(), "luau-shared-call-"));
     t.after(() => rm(tempDir, { recursive: true, force: true }));
@@ -176,7 +176,8 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
       id === "open-fast-entry" ? "open-fastcall1-entry" : id === "fast-ref" ? "fastcall-ref-initializer" :
       id === "ref-diamond" ? "ref-before-diamond-guard" :
       id === "fixed-iterator-join" ? "fixed-iterator-join" :
-      id === "shared-fresh" ? "shared-fresh-entry" : "shared-fixed-call";
+      id === "shared-fresh" ? "shared-fresh-entry" :
+      id === "vararg-call" ? "shared-open-vararg-call" : "shared-fixed-call";
     const fixture = fileURLToPath(new URL(`../tests/fixtures/${family}/${id}.luauc`, import.meta.url));
     const bytes = await readFile(fixture);
     const run = (program, args) => {
@@ -205,6 +206,8 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
     if (id === "fixed-iterator-join") assert.equal(original.toString("utf8").trimEnd(),
       "left factory\n17\tnil\nright factory\n23\tnil");
     if (id === "shared-fresh") assert.equal(original.toString("utf8").trimEnd(), "false\n102\t1\tnil\n102\t2\tnil");
+    if (id === "vararg-call") assert.equal(original.toString("utf8").trimEnd(),
+      "args\t10\tnil\thole\tnil\n17\tnil\nargs\t10\tnil\thole\tnil\n23\tnil");
     const output = decompile(bytes, {opcodeEncoding: "official"});
     assert.equal(output.ok, true, output.error);
     const sourcePath = join(tempDir, "recovered.luau"), binaryPath = join(tempDir, "recovered.luauc");
