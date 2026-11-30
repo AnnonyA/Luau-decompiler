@@ -82,3 +82,31 @@ it("refuses a cycle with an independent outside entry into an arm", () => {
   const normalized = normalizeControlFlow(decode(input).module).prototypes[0]!;
   expect(normalized.instructions.filter(insn => insn.opcode === Opcode.ADD)).toHaveLength(3);
 });
+
+function singleCopy(varied: boolean) {
+  return proto({
+    maxStackSize: 4,
+    numParams: 1,
+    constants: [{kind: "number", value: 1}, {kind: "number", value: 2}, {kind: "number", value: 3}],
+    instructions: [
+      ad(Opcode.LOADN, 1, 0), abc(Opcode.NEWTABLE, 2, 0, 0), 0,
+      abc(Opcode.ADDK, 1, 1, 0), ad(Opcode.JUMPXEQKN, 1, 4), 1,
+      abc(Opcode.LENGTH, 3, 2, 0), abc(Opcode.ADDK, 3, 3, 0), abc(Opcode.SETTABLE, 1, 2, 3),
+      ad(Opcode.JUMPIFLE, 0, 6), 1, ad(Opcode.JUMPBACK, 0, 0),
+      abc(Opcode.ADDK, 1, 1, 0), ad(Opcode.JUMPXEQKN, 1, -5), varied ? 2 : 1,
+      ad(Opcode.JUMP, 0, -10), abc(Opcode.RETURN, 2, 2, 0),
+    ],
+  });
+}
+
+it("restores a single copied restart prefix before shared continue and body arms", () => {
+  const after = normalizeControlFlow(decode(singleCopy(false)).module).prototypes[0]!;
+  const graph = buildControlFlowGraph(after);
+  expect(findNaturalLoops(graph, computeDominators(graph))).toHaveLength(1);
+  expect(after.instructions.filter(insn => insn.opcode === Opcode.ADDK && insn.a === 1)).toHaveLength(1);
+});
+
+it("keeps a single restart copy whose continue predicate differs", () => {
+  const after = normalizeControlFlow(decode(singleCopy(true)).module).prototypes[0]!;
+  expect(after.instructions.filter(insn => insn.opcode === Opcode.ADDK && insn.a === 1)).toHaveLength(2);
+});

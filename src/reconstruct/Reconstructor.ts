@@ -284,6 +284,7 @@ function moduleNameAllocator(module: BytecodeModule): NameAllocator {
 }
 
 type NumericInputs = { prep: DecodedInstruction | undefined; start: Expression; stop: Expression; step: Expression };
+type GenericInputs = { step: DecodedInstruction | undefined; iterators: Expression[] };
 
 interface Binding {
   name?: string;
@@ -829,9 +830,10 @@ class SourceBuilder {
   }
 
   private emitLoop(loop: NaturalLoop, visited: Set<number>): Statement[] {
-    // Read FORNPREP inputs before exit-phi declarations reuse the VM
-    // bound/step registers for values that exist only after the loop.
+    // Read iterator inputs before exit-phi declarations reuse those VM
+    // slots for values that exist only after the loop.
     const numericInputs = loop.kind === "numeric-for" ? this.numericInputs(loop) : undefined;
+    const genericInputs = loop.kind === "generic-for" ? this.genericInputs(loop) : undefined;
     const follow = this.loopFollow(loop);
     const normalEdge = loop.kind === "numeric-for" || loop.kind === "generic-for"
       ? this.ir.cfg.blocks[loop.latch]?.fallthrough
@@ -869,7 +871,7 @@ class SourceBuilder {
     const entryEnv = new Map(this.env);
     let statements: Statement[];
     try {
-      statements = this.emitStructuredLoop(loop, visited, numericInputs);
+      statements = this.emitStructuredLoop(loop, visited, numericInputs, genericInputs);
       const merged = new Set((follow === undefined ? [] : this.ir.ssa.phis.get(follow) ?? []).map(phi => phi.register));
       // Terminal alternatives do not belong to the natural loop. Their writes
       // must not leak into the normal exit, except through an explicit phi.
@@ -932,8 +934,9 @@ class SourceBuilder {
     return level;
   }
 
-  private emitStructuredLoop(loop: NaturalLoop, visited: Set<number>, numericInputs: NumericInputs | undefined): Statement[] {
-    const statements = this.emitLoopStatements(loop, visited, numericInputs);
+  private emitStructuredLoop(loop: NaturalLoop, visited: Set<number>, numericInputs: NumericInputs | undefined,
+    genericInputs: GenericInputs | undefined): Statement[] {
+    const statements = this.emitLoopStatements(loop, visited, numericInputs, genericInputs);
     const hoists = this.loopHoists.get(loop);
     this.loopHoists.delete(loop);
     return hoists?.length ? this.hoistLoopLocals(statements, hoists) : statements;
@@ -993,7 +996,8 @@ class SourceBuilder {
     return this.liveness.liveIn[follow]?.has(register) ?? false;
   }
 
-  private emitLoopStatements(loop: NaturalLoop, visited: Set<number>, numericInputs: NumericInputs | undefined): Statement[] {
+  private emitLoopStatements(loop: NaturalLoop, visited: Set<number>, numericInputs: NumericInputs | undefined,
+    genericInputs: GenericInputs | undefined): Statement[] {
     const header = this.ir.cfg.blocks[loop.header]!;
     const declarations = this.hoistLoopPhis(loop);
     this.pushScope();
@@ -1002,7 +1006,7 @@ class SourceBuilder {
         return [...declarations, this.emitNumericFor(loop, header, visited, numericInputs!)];
       }
       if (loop.kind === "generic-for") {
-        return [...declarations, this.emitGenericFor(loop, header, visited)];
+        return [...declarations, this.emitGenericFor(loop, header, visited, genericInputs!)];
       }
       if (loop.kind === "repeat") {
         return [...declarations, this.emitRepeat(loop, header, visited)];
@@ -1312,7 +1316,8 @@ class SourceBuilder {
     return { kind: "numeric-for", name, start, stop, step, body: block(body) };
   }
 
-  private emitGenericFor(loop: NaturalLoop, header: BasicBlock, visited: Set<number>): Statement {
+  private genericInputs(loop: NaturalLoop): GenericInputs {
+    const header = this.ir.cfg.blocks[loop.header]!;
     const latch = this.ir.cfg.blocks[loop.latch]!;
     const loopInsn =
       latch.instructions.find((insn) => insn.opcode === Opcode.FORGLOOP) ??
@@ -1320,22 +1325,6 @@ class SourceBuilder {
       header.instructions.at(-1);
     const prep = this.genericForPrep(loop);
     const base = loopInsn?.a ?? 0;
-    const count = loopInsn?.aux !== undefined ? loopInsn.aux & 0xff : 2;
-    const names: string[] = [];
-    const usedRegisters = this.registersReadInLoopRegion(loop);
-    for (let i = 0; i < count; i++) {
-      const register = base + 3 + i;
-      if (!usedRegisters.has(register)) {
-        // An unused iterator result may be printed as `_`, but `_` is
-        // still a Luau binding. Do not capture an existing local, global,
-        // or upvalue with that spelling inside the loop body.
-        const discard = this.allocator.isUsed("_") ? this.allocator.reserve("_") : "_";
-        this.env.set(register, { name: discard, expression: ident(discard), pinned: true });
-        names.push(discard);
-        continue;
-      }
-      names.push(this.bindLocal(register, loopInsn?.pc ?? header.startPc, i === 0 ? "key" : "value"));
-    }
     let iterators: Expression[];
     {
       const slots = [base, base + 1, base + 2];
@@ -1355,6 +1344,28 @@ class SourceBuilder {
         }
         iterators[iterators.length - 1] = singleValue(iterators[iterators.length - 1]!);
       }
+    }
+    return {step: loopInsn, iterators};
+  }
+
+  private emitGenericFor(loop: NaturalLoop, header: BasicBlock, visited: Set<number>, inputs: GenericInputs): Statement {
+    const {step: loopInsn, iterators} = inputs;
+    const base = loopInsn?.a ?? 0;
+    const count = loopInsn?.aux !== undefined ? loopInsn.aux & 0xff : 2;
+    const names: string[] = [];
+    const usedRegisters = this.registersReadInLoopRegion(loop);
+    for (let i = 0; i < count; i++) {
+      const register = base + 3 + i;
+      if (!usedRegisters.has(register)) {
+        // An unused iterator result may be printed as `_`, but `_` is
+        // still a Luau binding. Do not capture an existing local, global,
+        // or upvalue with that spelling inside the loop body.
+        const discard = this.allocator.isUsed("_") ? this.allocator.reserve("_") : "_";
+        this.env.set(register, { name: discard, expression: ident(discard), pinned: true });
+        names.push(discard);
+        continue;
+      }
+      names.push(this.bindLocal(register, loopInsn?.pc ?? header.startPc, i === 0 ? "key" : "value"));
     }
     const follow = this.loopFollow(loop);
     const body: Statement[] = this.terminalGenericFollow(loop) !== undefined
@@ -3285,12 +3296,14 @@ class SourceBuilder {
           );
         } else {
           const count = insn.b - 1;
-          const names: string[] = [];
-          for (let i = 0; i < count; i++) {
-            names.push(this.bindLocal(insn.a + i, insn.pc, i === 0 ? "first" : "value"));
-          }
-          if (names.length > 0) {
-            statements.push({ kind: "local", names, values: [{ kind: "vararg" }] });
+          if (!this.emitFixedVarargPhis(insn, count, statements)) {
+            const names: string[] = [];
+            for (let i = 0; i < count; i++) {
+              names.push(this.bindLocal(insn.a + i, insn.pc, i === 0 ? "first" : "value"));
+            }
+            if (names.length > 0) {
+              statements.push({ kind: "local", names, values: [{ kind: "vararg" }] });
+            }
           }
         }
         break;
@@ -4600,6 +4613,42 @@ class SourceBuilder {
       }
     }
     return false;
+  }
+
+  /** Fixed tuple producers can feed an outer join on only some result slots.
+   * A branch-local shadow loses that value at the join. Keep the VM's single
+   * parallel adjustment, including nil-filling and the original result order. */
+  private emitFixedVarargPhis(insn: DecodedInstruction, count: number, statements: Statement[]): boolean {
+    const home = this.ir.cfg.blockOfPc.get(insn.pc);
+    if (home === undefined || count < 1 || this.proto.locals.length > 0) return false;
+    const slots = Array.from({length: count}, (_, i) => insn.a + i);
+    if (slots.some(register => this.env.get(register)?.forwardRef)) return false;
+    const owners = slots.map(register => {
+      const id = this.ir.ssa.defAt.get(`${home}:${insn.pc}:${register}`);
+      const keys = id === undefined ? [] : this.phiInputs.get(id) ?? [];
+      return [...new Set(keys.flatMap(key => {
+        const name = this.phiNames.get(key);
+        return name && this.isDeclaredInScope(name) ? [name] : [];
+      }))];
+    });
+    if (owners.every(names => !names.length) || owners.some(names => names.length > 1)) return false;
+    const existing = owners.flat();
+    if (new Set(existing).size !== existing.length) return false;
+    const fresh: string[] = [];
+    const targets = slots.map((register, i) => {
+      const owner = owners[i]![0];
+      if (!owner) {
+        const name = this.bindLocal(register, insn.pc, i === 0 ? "first" : "value");
+        fresh.push(name);
+        return ident(name);
+      }
+      statements.push(...this.snapshotRegisterAliases(register, owner));
+      this.bindPhi(register, owner, false);
+      return ident(owner);
+    });
+    if (fresh.length > 0) statements.push({kind: "local", names: fresh, values: []});
+    statements.push({kind: "assign", targets, values: [{kind: "vararg"}]});
+    return true;
   }
 
   private bindLocal(register: number, pc: number, role: string): string {

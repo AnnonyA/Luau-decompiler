@@ -555,10 +555,10 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
         const index = indexOf.get(head);
         if (index === undefined || repeatPrefix(head) === undefined) continue;
         const entries = candidates.get(opcodeKey(rewritten[index]!));
-        if (!entries || entries.length < 2 || entries.length > 24) continue;
+        if (!entries?.length || entries.length > 24) continue;
         const equivalent = entries.map(i => rewritten[i]!.pc).filter(pc =>
           repeatPrefix(pc) !== undefined && equivalentEntries(pc, head));
-        if (equivalent.length < 2) continue;
+        if (equivalent.length === 0) continue;
         graph ??= collectEdges();
         if (!graph.forward.has(head)) continue;
         const before = visit(head, graph.reverse);
@@ -566,7 +566,7 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
         if (!component || component.size < 2) continue;
         const outside = equivalent.filter(pc => !component.has(pc) && graph!.forward.has(pc));
         const inside = [head, ...equivalent.filter(pc => component.has(pc))];
-        if (outside.length !== 1 || inside.length < 2) continue;
+        if (outside.length !== 1) continue;
         const canonical = outside[0]!, prefix = repeatPrefix(canonical)!, test = prefix.at(-1)!;
         const entriesToComponent = [...component].filter(pc =>
           graph!.reverse.get(pc)?.some(parent => !component.has(parent)));
@@ -579,6 +579,14 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
         // Require the exact ordered continuations for every clone's test,
         // not merely an eventual common block after additional work.
         const prefixes = [prefix, ...inside.map(pc => repeatPrefix(pc)!)];
+        if (inside.length === 1) {
+          // A distinct internal conditional may be another restart copy
+          // that our equality proof refused. Coalescing the exact copy alone
+          // would turn only one of the cycle's restart paths into a backedge.
+          const tests = new Set(prefixes.map(path => path.at(-1)!));
+          if (entriesToComponent.some(pc => graph!.reverse.get(pc)!.some(parent =>
+            component.has(parent) && !tests.has(parent) && (graph!.forward.get(parent)?.length ?? 0) > 1))) continue;
+        }
         if (!prefixes.every(path => path.slice(1).every((pc, i) =>
               graph!.reverse.get(pc)?.every(parent => parent === path[i])) &&
             graph!.forward.get(path.at(-1)!)?.every((target, i) => target === selected[i]) &&
