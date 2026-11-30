@@ -3106,6 +3106,12 @@ class SourceBuilder {
           if (nested) {
             this.removePureField(pendingTable, { key: lit(insn.c + 1), value: lit(null) });
             pendingTable.nested.push({ before: pendingTable.fields.length, field: { key: lit(insn.c + 1) }, child: nested });
+          } else if (this.mutableFieldValue(insn.a, insn)) {
+            // A numbered write captures the current register value just
+            // like a named or computed key. Keep its slot and original
+            // write position without forcing open list tails into scalars.
+            this.addSnapshottedField(pendingTable,
+              { key: lit(insn.c + 1), value: this.readRegister(insn.a, insn) }, statements);
           } else {
             this.addField(pendingTable, { key: lit(insn.c + 1), value: this.readRegister(insn.a, insn) });
           }

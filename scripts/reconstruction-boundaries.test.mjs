@@ -86,7 +86,15 @@ const numericForOpenCapture = await readFile(new URL(
 const numericForCaptureControls = await readFile(new URL(
   "../tests/fixtures/numeric-for-open-capture/controls.luau", import.meta.url,
 ), "utf8");
+const pendingNumberedStore = await readFile(new URL(
+  "../tests/fixtures/pending-numbered-store/source.luau", import.meta.url,
+), "utf8");
+const pendingNumberedStoreControl = await readFile(new URL(
+  "../tests/fixtures/pending-numbered-store/control.luau", import.meta.url,
+), "utf8");
 const programs = {
+  pendingNumberedStoreControl,
+  pendingNumberedStore,
   numericForOpenCapture, numericForCaptureControls,
   choices, captures, arithmetic, closures: nestedClosures(32), repeatObservations,
   nestedTableFieldOrder, nestedTableFieldEffects,
