@@ -461,6 +461,21 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
         w1.c!==g2.c || w2.c!==g1.c) return undefined;
     return {key:[left.rawWord,right.rawWord,method.rawWord,method.aux,call.rawWord].join(":"),tail};
   };
+  const indexedFastCall = (at: number, step: DecodedInstruction):
+    {key: string; tail: number} | undefined => {
+    const lookup = insns[at], fast = insns[at+1];
+    if (lookup?.opcode !== Opcode.GETTABLE || lookup.c !== step.a + 2 ||
+        fast?.opcode !== Opcode.FASTCALL2 || fast.aux !== lookup.a ||
+        fast.jumpTarget === undefined || fast.c > 8 || targets.has(fast.pc)) return undefined;
+    const landing = index.get(fast.jumpTarget);
+    if (landing === undefined || landing <= at + 2) return undefined;
+    const call = insns[landing - 1]!, fallback = insns.slice(at + 2, landing - 1);
+    if (call.opcode !== Opcode.CALL || call.b !== 3 || call.c !== 1 || targets.has(call.pc) ||
+        fallback.some(i => targets.has(i.pc) || (i.opcode !== Opcode.MOVE && i.opcode !== Opcode.GETIMPORT))) return undefined;
+    const tail=skip(landing);
+    if (tail === undefined || insns[tail] !== step) return undefined;
+    return {key:[lookup.rawWord,fast.rawWord,fast.aux,...fallback.flatMap(i=>[i.rawWord,i.aux]),call.rawWord].join(":"),tail};
+  };
   const comparison = (at: number | undefined): string | undefined => {
     if (at === undefined) return undefined;
     const test = insns[at];
@@ -510,6 +525,13 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
       if (!repeated) continue;
       matching = candidates.filter(first => {
         const entry = methodCall(first, step);
+        return entry?.key === repeated.key && entry.tail === repeated.tail;
+      });
+    } else if (insns[repeatedAt]?.opcode === Opcode.GETTABLE) {
+      const repeated = indexedFastCall(repeatedAt, step);
+      if (!repeated) continue;
+      matching = candidates.filter(first => {
+        const entry = indexedFastCall(first, step);
         return entry?.key === repeated.key && entry.tail === repeated.tail;
       });
     } else {
