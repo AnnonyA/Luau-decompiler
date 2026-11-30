@@ -1361,6 +1361,11 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
         insns[repeatedAt]?.opcode === Opcode.LOADB) {
       matching = candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step) ||
         sameLiteralGuardOpening(first, repeatedAt, step));
+    } else if (insns[repeatedAt]?.opcode === Opcode.FASTCALL1 &&
+        insns[(index.get(insns[repeatedAt]!.jumpTarget!) ?? -1)-1]?.call?.argumentCount === "multret") {
+      // Open fallback arguments must be supplied by the adjacent vararg pack
+      // proved by openingPacket; keep both the fast and ordinary paths.
+      matching = candidates.filter(first => sharesPeeledOpening(first,repeatedAt,step));
     } else if (insns[repeatedAt]?.opcode === Opcode.FASTCALL2 || insns[repeatedAt]?.opcode === Opcode.FASTCALL2K) {
       const repeated = fastRefInitializer(repeatedAt, step);
       matching = repeated ? candidates.filter(first => {
