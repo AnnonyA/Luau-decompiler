@@ -366,6 +366,61 @@ function normalizePrototype(proto: Prototype): Prototype {
       }
     }
   }
+  if (proto.locals.length === 0) {
+    // A surviving interruptible backedge names the loop entry. Rejoin an
+    // equivalent copied prelude, even if its prefix was appended to a
+    // predecessor's straight instructions rather than a separate block.
+    const heads = new Set(rewritten.flatMap(insn => insn.opcode === Opcode.JUMPBACK &&
+      insn.jumpTarget !== undefined ? [insn.jumpTarget] : []));
+    if (heads.size) {
+      const opcodeKey = (insn: DecodedInstruction) => `${insn.opcode}:${insn.jumpTarget === undefined
+        ? insn.rawWord : insn.a}:${insn.aux ?? ""}`;
+      const candidates = new Map<string, number[]>();
+      const shortWindowPcs = new Set<number>();
+      for (const insn of original) if (insn.jumpTarget !== undefined &&
+          (insn.opcode === Opcode.LOADB || isFastCall(insn.opcode) || insn.opcode === Opcode.FINCONSTRUCT)) {
+        for (let pc = insn.pc; pc <= insn.jumpTarget; pc++) shortWindowPcs.add(pc);
+      }
+      for (const [idx, insn] of rewritten.entries()) {
+        if (heads.has(insn.pc) || shortWindowPcs.has(insn.pc) || insn.pc === 0 || insn.opcode === Opcode.NOP ||
+            insn.opcode === Opcode.JUMP || insn.opcode === Opcode.JUMPX) continue;
+        const key = opcodeKey(insn);
+        const group = candidates.get(key);
+        if (!group) candidates.set(key, [idx]);
+        else if (group.length <= 24) group.push(idx);
+      }
+      for (const head of heads) {
+        const idx = indexOf.get(head);
+        if (idx === undefined || shortWindowPcs.has(head)) continue;
+        const h = rewritten[idx]!;
+        // Limit this second proof to a guarded pre-test. A repeat body's
+        // first real effects must not be moved into a pre-test region.
+        const prefix = new Set([Opcode.LOADNIL, Opcode.LOADB, Opcode.LOADN, Opcode.LOADK, Opcode.LOADKX,
+          Opcode.MOVE, Opcode.NOT]);
+        let testPc = head;
+        let hasTest = false;
+        for (let step = 0; step < 6; step++) {
+          const at = indexOf.get(testPc);
+          if (at === undefined || shortWindowPcs.has(testPc)) break;
+          const entry = rewritten[at]!;
+          if (entry.jumpTarget !== undefined && !unconditional(entry) && !isFastCall(entry.opcode) &&
+              entry.opcode !== Opcode.FORNLOOP && entry.opcode !== Opcode.FORNPREP &&
+              entry.opcode !== Opcode.FORGLOOP && entry.opcode !== Opcode.FINCONSTRUCT) { hasTest = true; break; }
+          if (!prefix.has(entry.opcode) || entry.jumpTarget !== undefined || original[at + 1] === undefined) break;
+          testPc = thread(original[at + 1]!.pc);
+        }
+        if (!hasTest) continue;
+        const entries = candidates.get(opcodeKey(h));
+        if (!entries || entries.length > 24) continue;
+        for (const c of entries) {
+          const candidate = rewritten[c]!;
+          if (!equivalentEntries(head, candidate.pc)) continue;
+          rewritten[c] = { ...candidate, opcode: Opcode.JUMP, rawWord: encodeAd(Opcode.JUMP, 0, 0),
+            width: 1, aux: undefined, a: 0, jumpTarget: head, uses: [], defs: [] };
+        }
+      }
+    }
+  }
   const reachable = new Set<number>(), work = [original[0]!.pc];
   while (work.length) {
     const pc = work.pop()!;
