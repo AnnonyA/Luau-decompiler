@@ -16,3 +16,14 @@ it.each([["shared-parity-divisor", 1], ["different-parity-update", 2]] as const)
     expect(polls[0]?.jumpTarget).toBe(normalized.instructions.find(i => i.opcode === Opcode.ADD)!.pc - 1);
   },
 );
+
+it.each([["immediate-parity-reentry", 1], ["different-immediate-update", 2]] as const)(
+  "uses one exact immediate update without moving the poll (%s)",
+  (fixture, updates) => {
+    const bytes = readFileSync(new URL(`./fixtures/immediate-parity-reentry/${fixture}.luauc`, import.meta.url));
+    const p = normalizeControlFlow(decodeBytecode(bytes, {opcodeEncoding: "official"}).module).prototypes[0]!;
+    const adds=p.instructions.filter(i=>i.opcode===Opcode.ADDK);
+    expect(adds).toHaveLength(updates);
+    expect(p.instructions.filter(i=>i.opcode===Opcode.JUMPBACK).map(i=>i.jumpTarget)).toEqual([adds[0]!.pc]);
+  },
+);

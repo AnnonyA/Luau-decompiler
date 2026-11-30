@@ -34,7 +34,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
     const shared = factorClosedRepeatGate(factorPrivateConstructorArms(factorRefGuardArms(laidOutNormalized, module.prototypes)), module.prototypes);
-    const ready = shareRepeatParityEntry(sharePeeledRepeatContinue(recoverCapturedLoopScratch(threadLiteralLatchEntry(shareStepLessPrepExit(foldStepLessLiteralPrep(shared))))));
+    const ready = shareRepeatParityEntry(shareRefGuardReentry(sharePeeledRepeatContinue(recoverCapturedLoopScratch(threadLiteralLatchEntry(shareStepLessPrepExit(foldStepLessLiteralPrep(shared))))), module.prototypes));
     const linked = splitLinearOpenConsumer(shareUpvalueLoopHeader(shareKnownFirstRepeatGuard(shareRepeatTableTail(shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes)))))))));
     const normalized = splitLoopEntryGuards(linked);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
@@ -316,10 +316,75 @@ function linkEquivalentNestedGuard(proto: Prototype): Prototype {
   return proto;
 }
 
+/** Re-enter one closure/guard packet after each repeat's close, but do
+ * not close the first activation's cells on the peeled entry. */
+function shareRefGuardReentry(proto: Prototype, prototypes: readonly Prototype[]): Prototype {
+  if (proto.locals.length || proto.feedback.length ||
+      !proto.instructions.some(i=>i.opcode===Opcode.CLOSEUPVALS)) return proto;
+  const cfg=buildControlFlowGraph(proto);
+  const pinned=new Set<number>();
+  for(const i of proto.instructions){
+    if(i.jumpTarget!==undefined && (isFastCall(i.opcode)||i.opcode===Opcode.FINCONSTRUCT||i.opcode===Opcode.LOADB))
+      for(let pc=i.pc;pc<=i.jumpTarget;pc++) pinned.add(pc);
+  }
+  const route=(id:number|undefined):number|undefined=>{
+    const seen=new Set<number>();
+    while(id!==undefined && !seen.has(id) && seen.size<5){
+      const b=cfg.blocks[id]!;
+      if(b.unreachable)return undefined;
+      if(b.successors.length!==1 || !b.instructions.every(i=>i.opcode===Opcode.JUMP || i.opcode===Opcode.NOP))return id;
+      seen.add(id); id=b.successors[0];
+    }
+    return undefined;
+  };
+  const packet=(b:(typeof cfg.blocks)[number])=>{
+    if(b.unreachable || b.successors.length!==2)return undefined;
+    const ops=b.instructions.slice(-5);
+    const [move,make,capture,lookup,guard]=ops;
+    if(move?.opcode!==Opcode.MOVE || move.a===move.b || make?.opcode!==Opcode.NEWCLOSURE ||
+       make.a===move.a || make.a===move.b || capture?.opcode!==Opcode.CAPTURE ||
+       capture.capture?.type!==CaptureType.REF || capture.capture.source!==move.a ||
+       prototypes[proto.childProtoIds[make.d]??-1]?.numUpvalues!==1 ||
+       (lookup?.opcode!==Opcode.GETIMPORT && lookup?.opcode!==Opcode.GETGLOBAL) ||
+       [move.a,move.b,make.a].includes(lookup.a) ||
+       (guard?.opcode!==Opcode.JUMPIF && guard?.opcode!==Opcode.JUMPIFNOT) || guard.a!==lookup.a ||
+       ops.some(i=>pinned.has(i.pc))) return undefined;
+    const yes=route(b.branch),no=route(b.fallthrough);
+    if(yes===undefined || no===undefined || yes===no)return undefined;
+    return {b,move,key:[...ops.slice(0,-1).flatMap(i=>[i.rawWord,i.aux]),guard.opcode,guard.a,yes,no].join(':')};
+  };
+  let dom:ReturnType<typeof computeDominators>|undefined;
+  const packets=cfg.blocks.flatMap(b=>{const p=packet(b);return p?[p]:[];});
+  for(const target of packets){
+    const close=target.b.instructions[0];
+    if(target.b.instructions.length!==6 || close?.opcode!==Opcode.CLOSEUPVALS ||
+       close.a!==target.move.a || target.b.predecessors.length!==1)continue;
+    // The repeat test reads this exact reference cell before the backedge.
+    const latch=cfg.blocks[target.b.predecessors[0]!]!;
+    const test=latch.instructions.at(-1);
+    if(latch.successors.length!==2 || !test?.uses.includes(close.a))continue;
+    dom??=computeDominators(cfg);
+    const candidates=packets.filter(source=>source!==target && source.key===target.key &&
+      source.b.instructions.length>5 && dom!.dominates(source.b.id,latch.id) &&
+      !dom!.dominates(target.b.id,source.b.id));
+    if(candidates.length!==1)continue;
+    const from=candidates[0]!,offset=target.move.pc-from.move.pc-1;
+    if(offset< -32768 || offset>32767)continue;
+    const code=proto.code.slice();
+    code.fill(0,from.move.pc,from.b.endPc);
+    code[from.move.pc]=encodeAd(Opcode.JUMP,0,offset);
+    const instructions=decodeCodeStream(code,proto.constants.length);
+    const origin=new Map(proto.instructions.map(i=>[i.pc,i.originalPc??i.pc]));
+    for(const i of instructions)i.originalPc=origin.get(i.pc);
+    return {...proto,code,instructions};
+  }
+  return proto;
+}
+
 /** Fold two physically identical counter and divisor setup packets
  * into the real repeat entry while leaving the polling backedge intact. */
 function shareRepeatParityEntry(proto: Prototype): Prototype {
-  if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i => i.opcode === Opcode.MOD))
+  if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i => i.opcode === Opcode.MOD || i.opcode === Opcode.MODK))
     return proto;
   const cfg = buildControlFlowGraph(proto);
   let dom: ReturnType<typeof computeDominators> | undefined;
@@ -333,12 +398,19 @@ function shareRepeatParityEntry(proto: Prototype): Prototype {
     // than being duplicated alongside each counter update.
     const sharedDiv = guard.instructions[0]?.opcode === Opcode.LOADK ? guard.instructions[0] : undefined;
     const mod = guard.instructions[sharedDiv ? 1 : 0], preds=guard.predecessors.filter(id=>!cfg.blocks[id]!.unreachable);
-    if (guard.unreachable || mod?.opcode !== Opcode.MOD || preds.length !== 2) continue;
+    if (guard.unreachable || (mod?.opcode !== Opcode.MOD && mod?.opcode !== Opcode.MODK) || preds.length !== 2) continue;
     const proof = (id: number) => {
       const b=cfg.blocks[id]!;
       if (b.successors.length !== 1 || b.successors[0] !== guard.id) return undefined;
       let n=b.instructions.length;
       while (n > 0 && (b.instructions[n-1]!.opcode === Opcode.JUMP || b.instructions[n-1]!.opcode === Opcode.NOP)) n--;
+      if(mod.opcode===Opcode.MODK){
+        const inc=b.instructions[n-1];
+        if(sharedDiv || inc?.opcode!==Opcode.ADDK || inc.a!==inc.b || inc.a!==mod.b ||
+           proto.constants[mod.c]?.kind!=="number" || proto.constants[inc.c]?.kind!=="number" ||
+           pinned.has(mod.pc) || b.instructions.slice(n-1).some(i=>pinned.has(i.pc)))return undefined;
+        return {id,start:inc.pc,key:String(inc.rawWord)};
+      }
       const count=sharedDiv ? 2 : 3;
       const x=b.instructions[n-count], inc=b.instructions[n-count+1], div=sharedDiv ?? b.instructions[n-1];
       if (x?.opcode!==Opcode.LOADK || inc?.opcode!==Opcode.ADD || div?.opcode!==Opcode.LOADK ||
