@@ -1887,7 +1887,18 @@ class SourceBuilder {
     // loop tail). A reachability-based candidate can also be bypassed on a
     // path to that boundary. Stop at the enclosing boundary in either case;
     // consuming its tail here and after the outer if executes assignments twice.
-    const separateReturn = candidateJoin !== undefined && stop === undefined && activeLoop === undefined &&
+    const outerStop = stop === undefined ? undefined : this.ir.cfg.blocks[stop];
+    const outerReturn = outerStop?.instructions.at(-1);
+    const outerReturns = outerReturn?.opcode === Opcode.RETURN && outerReturn.b !== 0 &&
+      outerStop!.instructions.slice(0,-1).every(i => i.opcode === Opcode.NOP ||
+        (i.opcode === Opcode.LOADB && i.c === 0) || i.opcode === Opcode.LOADK ||
+        i.opcode === Opcode.LOADKX || i.opcode === Opcode.LOADN || i.opcode === Opcode.LOADNIL ||
+        i.opcode === Opcode.MOVE);
+    // A nested guard can terminate at a separate open RETURN even when
+    // its enclosing arm is bounded by a different, terminal fixed return.
+    // Keep the outer stop intact and emit each open pack with its producer.
+    const separateReturn = candidateJoin !== undefined && activeLoop === undefined &&
+      (stop === undefined || (stop !== candidateJoin && outerReturns)) &&
       this.terminalPathPackJoins.has(candidateJoin);
     const join = separateReturn ? undefined : stop !== undefined && candidateJoin !== undefined &&
       !this.ir.dominators.dominates(stop, basic.id) &&
