@@ -30,7 +30,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const laidOutNormalized = laidOut !== compact && normalizedLayout.locals.length === 0 && normalizedLayout.feedback.length === 0 &&
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
-    const normalized = threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(laidOutNormalized)));
+    const normalized = linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(laidOutNormalized))));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
@@ -292,6 +292,94 @@ function threadKnownTruthEntries(proto: Prototype): Prototype {
     }
   }
   if (!changed) return proto;
+  const instructions = decodeCodeStream(code, proto.constants.length);
+  for (const [i, insn] of instructions.entries()) insn.originalPc = insns[i]!.originalPc ?? insns[i]!.pc;
+  return {...proto, code, instructions};
+}
+
+/** FORNPREP and FORNLOOP may initially enter two copies of FASTCALL1.
+ * Prove equivalence of the selector, complete fallback CALL packet, and
+ * common body tail reaching that exact step before changing its target.
+ * The VM's fast-success and fallback modes both resume past the same
+ * ordinary call; neither mode is replaced with a presumed builtin. */
+function linkNumericStepEntries(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length) return proto;
+  const insns = proto.instructions, index = new Map(insns.map((insn, at) => [insn.pc, at]));
+  const targets = new Set(insns.flatMap(insn => insn.jumpTarget === undefined ? [] : [insn.jumpTarget]));
+  const skip = (at: number | undefined): number | undefined => {
+    for (let k = 0; at !== undefined && k < 8; k++) {
+      const insn = insns[at];
+      if (!insn) return undefined;
+      if (insn.opcode === Opcode.JUMP) { at = index.get(insn.jumpTarget!); continue; }
+      if (insn.opcode === Opcode.NOP) { at++; continue; }
+      if (insn.opcode === Opcode.JUMPBACK || insn.opcode === Opcode.JUMPX) return undefined;
+      return at;
+    }
+    return undefined;
+  };
+  const packet = (at: number | undefined): {entry: number; key: string; tail: number} | undefined => {
+    if (at === undefined) return undefined;
+    const fast = insns[at];
+    if (fast?.opcode !== Opcode.FASTCALL1 || fast.jumpTarget === undefined || fast.c > 6) return undefined;
+    const landing = index.get(fast.jumpTarget);
+    if (landing === undefined || landing <= at + 1) return undefined;
+    const call = insns[landing - 1]!;
+    if (call.opcode !== Opcode.CALL || call.b !== 2 || call.c !== 2) return undefined;
+    const fallback = insns.slice(at + 1, landing - 1);
+    if (fallback.some(insn => targets.has(insn.pc) || insn.opcode !== Opcode.MOVE) || targets.has(call.pc)) return undefined;
+    const tail = skip(landing);
+    if (tail === undefined) return undefined;
+    return {entry: fast.pc, key: [fast.rawWord, ...fallback.map(i => i.rawWord), call.rawWord].join(":"), tail};
+  };
+  const comparison = (at: number | undefined): string | undefined => {
+    if (at === undefined) return undefined;
+    const test = insns[at];
+    if (!test || test.jumpTarget === undefined ||
+        (test.opcode !== Opcode.JUMPIFLT && test.opcode !== Opcode.JUMPIFNOTLT &&
+         test.opcode !== Opcode.JUMPIFLE && test.opcode !== Opcode.JUMPIFNOTLE)) return undefined;
+    const fall = skip(at + 1), taken = skip(index.get(test.jumpTarget));
+    if (fall === undefined || taken === undefined || fall === taken) return undefined;
+    return [test.opcode, test.a, test.aux, fall, taken].join(":");
+  };
+  const groups = new Map<number, number[]>();
+  for (const [at, prep] of insns.entries()) {
+    if (prep.opcode !== Opcode.FORNPREP || !insns[at + 1]) continue;
+    const group = groups.get(prep.a);
+    if (group) group.push(at + 1); else groups.set(prep.a, [at + 1]);
+  }
+  if (groups.size === 0) return proto;
+  let code: Uint32Array | undefined;
+  for (const [at, step] of insns.entries()) {
+    if (step.opcode !== Opcode.FORNLOOP || step.jumpTarget === undefined) continue;
+    const candidates = groups.get(step.a);
+    const repeatedAt = index.get(step.jumpTarget);
+    if (!candidates || candidates.length > 24 || repeatedAt === undefined || candidates.includes(repeatedAt)) continue;
+    const test = comparison(repeatedAt);
+    let matching: number[] = [];
+    if (test !== undefined) {
+      // Both source compare paths reach the same actual destinations, in
+      // the same order. This also rules out reused slots in a separate
+      // loop without requiring duplicated exit closures to be equivalent.
+      matching = candidates.filter(first => comparison(first) === test);
+    } else {
+      const repeated = packet(repeatedAt);
+      if (!repeated) continue;
+      // One common straight body operation before this exact step proves
+      // ownership, even when several numeric loops share the base slots.
+      const common = insns[repeated.tail]!;
+      if (common.opcode !== Opcode.SETTABLE || common.jumpTarget !== undefined || skip(repeated.tail + 1) !== at) continue;
+      matching = candidates.filter(first => {
+        const entry = packet(first);
+        return entry?.key === repeated.key && entry.tail === repeated.tail;
+      });
+    }
+    if (matching.length !== 1) continue;
+    const offset = insns[matching[0]!]!.pc - step.pc - 1;
+    if (offset < -32768 || offset > 32767) continue;
+    code ??= proto.code.slice();
+    code[step.pc] = encodeAd(step.opcode, step.a, offset);
+  }
+  if (!code) return proto;
   const instructions = decodeCodeStream(code, proto.constants.length);
   for (const [i, insn] of instructions.entries()) insn.originalPc = insns[i]!.originalPc ?? insns[i]!.pc;
   return {...proto, code, instructions};
