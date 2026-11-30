@@ -167,7 +167,7 @@ for (const [id, program] of Object.entries(programs)) {
 
 // These deliberately peeled CFGs are hand-assembled, so the original must
 // execute from the fixture bytes, not from an approximation in Luau.
-for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "fixed-iterator-join", "shared-fresh", "vararg-call", "peeled-fastcall", "peeled-namecall", "private-template-tail", "table-allocation-join", "close-only-prep", "fixed-call-frame", "template-scalar-preamble", "private-repeat-gate", "table-lookup-join", "peeled-guard", "step-less-body", "rotated-latch", "shared-fixed-return", "terminal-while-exit", "shared-prep-exit", "literal-step-less-prep", "captured-loop-scratch", "peeled-repeat-continue", "iterator-exhaustion-literal", "repeat-parity-entry", "nested-open-return"]) {
+for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "fixed-iterator-join", "shared-fresh", "vararg-call", "peeled-fastcall", "peeled-namecall", "private-template-tail", "table-allocation-join", "close-only-prep", "fixed-call-frame", "template-scalar-preamble", "private-repeat-gate", "table-lookup-join", "peeled-guard", "step-less-body", "rotated-latch", "shared-fixed-return", "terminal-while-exit", "shared-prep-exit", "literal-step-less-prep", "captured-loop-scratch", "peeled-repeat-continue", "iterator-exhaustion-literal", "repeat-parity-entry", "nested-open-return", "open-tail-base"]) {
   test(`sealed control flow: ${id}`, async t => {
     const tempDir = await mkdtemp(join(tmpdir(), "luau-shared-call-"));
     t.after(() => rm(tempDir, { recursive: true, force: true }));
@@ -201,6 +201,7 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
       id === "iterator-exhaustion-literal" ? "iterator-exhaustion-literal" :
       id === "repeat-parity-entry" ? "repeat-parity-entry" :
       id === "nested-open-return" ? "nested-open-return" :
+      id === "open-tail-base" ? "open-tail-base" :
       id === "peeled-guard" ? "peeled-guard" : "shared-fixed-call";
     const fixture = fileURLToPath(new URL(`../tests/fixtures/${family}/${id}.luauc`, import.meta.url));
     const bytes = await readFile(fixture);
@@ -246,6 +247,7 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
       "only-first\n97\t98\t99\tnil\n97\t98\t99\tnil");
     if (id === "shared-prep-exit") assert.equal(original.toString("utf8").trimEnd(), "body\ntail\nafter\n43\tnil\ntail\nafter\n43\tnil\ntail\nafter\n43\tnil");
     if (id === "peeled-guard") assert.equal(original.toString("utf8").trimEnd(), "2\tnil");
+    if (id === "open-tail-base") assert.equal(original.toString("utf8").trimEnd(), "1\n2\nleft\tnil\ttail\tnil\n1\n2\nright\tnil\ttail\tnil");
     if (id === "nested-open-return") assert.equal(original.toString("utf8").trimEnd(), "first\nfalse\tfirst\tnil\tmiddle\tnil\nsecond\nfalse\tsecond\tnil\tmiddle\tnil\ntrue\tok\nfalse\tmissing\nfalse\tmissing");
     if (id === "repeat-parity-entry") assert.equal(original.toString("utf8").trimEnd(), "1\n3\n5\n7\n8\tnil");
     if (id === "iterator-exhaustion-literal") assert.equal(original.toString("utf8").trimEnd(), "-7\t-10\t-11\tnil\n-7\t-7\t-11\tnil");
