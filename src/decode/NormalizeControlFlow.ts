@@ -34,12 +34,74 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
     const shared = factorClosedRepeatGate(factorPrivateConstructorArms(factorRefGuardArms(laidOutNormalized, module.prototypes)), module.prototypes);
     const ready = shareRepeatParityEntry(sharePeeledRepeatContinue(recoverCapturedLoopScratch(threadLiteralLatchEntry(shareStepLessPrepExit(foldStepLessLiteralPrep(shared))))));
-    const normalized = shareRepeatTableTail(shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes))))));
+    const normalized = splitLinearOpenConsumer(shareRepeatTableTail(shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes)))))));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
   return prototypes.some((prototype, index) => prototype !== module.prototypes[index])
     ? { ...module, prototypes } : module;
+}
+
+/** Two linear producers may share an open, zero-result consumer. Keep
+ * the original fallthrough and put the explicit incoming edge through a
+ * private copy of just that call; the rest of the continuation is shared.
+ * The VM top and exact instruction order on either path are unchanged. */
+function splitLinearOpenConsumer(proto: Prototype): Prototype {
+  const last=proto.instructions.at(-1);
+  if (proto.locals.length || proto.feedback.length || !last ||
+      !(last.opcode===Opcode.RETURN || last.opcode===Opcode.JUMP ||
+        last.opcode===Opcode.JUMPBACK || last.opcode===Opcode.JUMPX) ||
+      !proto.instructions.some(i=>i.call?.argumentCount==="multret" && i.call.resultCount===0)) return proto;
+  const cfg=buildControlFlowGraph(proto), end=proto.code.length;
+  const pinned=new Set<number>();
+  let highestRef=-1;
+  for(const i of proto.instructions){
+    if(i.capture?.type===CaptureType.REF)highestRef=Math.max(highestRef,i.capture.source);
+    if(i.jumpTarget===end)return proto;
+    if(i.jumpTarget===undefined || !(isFastCall(i.opcode) || i.opcode===Opcode.LOADB ||
+        i.opcode===Opcode.FINCONSTRUCT)) continue;
+    for(let pc=i.pc;pc<=i.jumpTarget;pc++)pinned.add(pc);
+  }
+  let code:Uint32Array|undefined;
+  const appended:number[]=[], sources:number[]=[], linePcs:number[]=[];
+  for(const join of cfg.blocks){
+    const [sink,next]=join.instructions;
+    if(join.unreachable || join.predecessors.length!==2 || !next || next.opcode===Opcode.RETURN ||
+       sink?.call?.argumentCount!=="multret" || sink.call.resultCount!==0 ||
+       // Rendering as a nested call can read its callee and fixed args
+       // before the producer, so none of them may be a captured REF slot.
+       sink.a<=highestRef || pinned.has(sink.pc) || pinned.has(next.pc)) continue;
+    const preds=join.predecessors.map(id=>cfg.blocks[id]!);
+    if(preds.some(b=>b.unreachable || b.successors.length!==1 || b.successors[0]!==join.id)) continue;
+    const incoming=preds.find(b=>b.instructions.at(-1)?.opcode===Opcode.JUMP && b.branch===join.id);
+    const direct=preds.find(b=>b!==incoming && b.fallthrough===join.id);
+    if(!incoming || !direct)continue;
+    const jump=incoming.instructions.at(-1)!;
+    const producers=[incoming.instructions.at(-2),direct.instructions.at(-1)];
+    if(pinned.has(jump.pc) || producers.some(p=>!p || p.a<=sink.a || pinned.has(p.pc) ||
+       (p.call?.resultCount!=="multret" && (p.opcode!==Opcode.GETVARARGS || p.b!==0))))continue;
+    const copy=end+appended.length, route=copy-jump.pc-1, resume=next.pc-copy-2;
+    if(route< -32768 || route>32767 || resume< -32768 || resume>32767 || appended.length>=32)continue;
+    code??=proto.code.slice();
+    code[jump.pc]=encodeAd(Opcode.JUMP,0,route);
+    appended.push(sink.rawWord,encodeAd(Opcode.JUMP,0,resume));
+    sources.push(sink.originalPc??sink.pc,next.originalPc??next.pc);
+    linePcs.push(sink.pc,next.pc);
+  }
+  if(!code)return proto;
+  const extended=new Uint32Array(end+appended.length);
+  extended.set(code);extended.set(appended,end);
+  const instructions=decodeCodeStream(extended,proto.constants.length);
+  const original=new Map(proto.instructions.map(i=>[i.pc,i.originalPc??i.pc]));
+  for(const i of instructions)i.originalPc=i.pc<end?original.get(i.pc):sources[i.pc-end];
+  const lineInfo: LineInfo|undefined=proto.lineInfo?{
+    lineGapLog2:0,deltas:new Uint8Array(extended.length),
+    absolute:Int32Array.from({length:extended.length},(_,i)=>{
+      const line=(index:number)=>lineAt(proto,index<end?index:linePcs[index-end]!)??proto.lineDefined;
+      return line(i)-(i===0?0:line(i-1));
+    }),
+  }:undefined;
+  return {...proto,code:extended,instructions,lineInfo};
 }
 
 /** After opaque instructions are removed, a shared fixed call can still
