@@ -420,6 +420,26 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
         insns[skip(tail + 1) ?? -1] !== step) return undefined;
     return {key: [creation.rawWord, cap.rawWord].join(":"), tail};
   };
+  // A peeled fresh closure can feed the same second fresh closure
+  // before the iterator step. Both allocations and both by-value captures
+  // still occur once per iteration; neither identity is folded or cached.
+  const chainedValueClosure = (at: number, step: DecodedInstruction):
+    {key: string; tail: number} | undefined => {
+    const creation = insns[at], cap = insns[at + 1];
+    if (creation?.opcode !== Opcode.NEWCLOSURE || cap?.opcode !== Opcode.CAPTURE ||
+        targets.has(cap.pc) || cap.capture?.type !== CaptureType.VAL ||
+        creation.a <= step.a + 2 ||
+        prototypes[proto.childProtoIds[creation.d] ?? -1]?.numUpvalues !== 1) return undefined;
+    const tail = skip(at + 2);
+    if (tail === undefined) return undefined;
+    const second = insns[tail], value = insns[tail + 1];
+    if (second?.opcode !== Opcode.NEWCLOSURE || value?.opcode !== Opcode.CAPTURE ||
+        targets.has(value.pc) || value.capture?.type !== CaptureType.VAL ||
+        value.capture.source !== creation.a || second.a <= step.a + 2 ||
+        prototypes[proto.childProtoIds[second.d] ?? -1]?.numUpvalues !== 1 ||
+        insns[skip(tail + 2) ?? -1] !== step) return undefined;
+    return {key: [creation.rawWord, cap.rawWord].join(":"), tail};
+  };
   // The copied global and field lookups may invoke environment or table
   // metamethods, so compare the whole ordered prefix. Keep both lookups
   // once per iteration and the fixed call in the actual shared tail.
@@ -507,10 +527,12 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
       // loop without requiring duplicated exit closures to be equivalent.
       matching = candidates.filter(first => comparison(first) === test);
     } else if (insns[repeatedAt]?.opcode === Opcode.NEWCLOSURE) {
-      const repeated = valueClosure(repeatedAt, step);
+      const single = valueClosure(repeatedAt, step);
+      const match = single ? valueClosure : chainedValueClosure;
+      const repeated = single ?? match(repeatedAt, step);
       if (!repeated) continue;
       matching = candidates.filter(first => {
-        const entry = valueClosure(first, step);
+        const entry = match(first, step);
         return entry?.key === repeated.key && entry.tail === repeated.tail;
       });
     } else if (insns[repeatedAt]?.opcode === Opcode.GETGLOBAL) {
