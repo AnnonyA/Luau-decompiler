@@ -482,9 +482,16 @@ class SourceBuilder {
       if (insn.capture?.type === CaptureType.REF) highestRef = Math.max(highestRef, insn.capture.source);
     }
     for (const join of blocks) {
-      const ret = join.instructions[0];
-      if (join.unreachable || join.instructions.length !== 1 || ret?.opcode !== Opcode.RETURN ||
-          ret.b !== 0 || ret.a <= highestRef) continue;
+      const first = join.instructions[0], ret = join.instructions.at(-1);
+      if (join.unreachable || ret?.opcode !== Opcode.RETURN) continue;
+      const directReturn = join.instructions.length === 1 && ret.b === 0;
+      // A producer can run arbitrary code before the VM reads the sink's
+      // frame. A source call with a nested producer evaluates its callee
+      // and fixed arguments first, so none of those slots may be REF cells.
+      const terminalCall = join.instructions.length === 2 && ret.b === 1 &&
+        first?.call?.argumentCount === "multret" && first.call.resultCount === 0 && first.a > highestRef;
+      const base = directReturn ? ret.a : terminalCall ? first!.a + 1 : undefined;
+      if (base === undefined || base <= highestRef) continue;
       const predecessors = join.predecessors.map(id => blocks[id]!).filter(block => !block.unreachable);
       if (predecessors.length < 2) continue;
       const producers: DecodedInstruction[] = [];
@@ -496,13 +503,13 @@ class SourceBuilder {
         // operation can run between the fixed frame's pack read and return.
         const producer = tail?.opcode === Opcode.JUMP || tail?.opcode === Opcode.JUMPX
           ? block.instructions.at(-2) : tail;
-        if (!producer || producer.a < ret.a ||
+        if (!producer || producer.a < base ||
             !(producer.call?.resultCount === "multret" ||
               (this.proto.isVararg && producer.opcode === Opcode.GETVARARGS && producer.b === 0))) break;
         producers.push(producer);
       }
       if (producers.length !== predecessors.length) continue;
-      if (producers.every(producer => producer.opcode === Opcode.GETVARARGS && producer.a === ret.a)) {
+      if (directReturn && producers.every(producer => producer.opcode === Opcode.GETVARARGS && producer.a === base)) {
         this.terminalVarargReturns.add(ret.pc);
         for (const producer of producers) this.terminalVarargProducers.add(producer.pc);
       } else {
