@@ -21,14 +21,32 @@ export function normalizationSource(prototype: Prototype): Prototype {
 /** Keep the decoder and public disassembly faithful to the supplied bytes. */
 export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
   const prototypes = module.prototypes.map(prototype => {
-    const compact = normalizePrototype(prototype);
+    const source = hasConflictingLocalRanges(prototype) ? { ...prototype, locals: [] } : prototype;
+    const compact = normalizePrototype(source);
     const laidOut = layoutControlFlow(compact);
     const normalized = laidOut === compact ? compact : normalizePrototype(laidOut);
-    if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(prototype));
+    if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
   return prototypes.some((prototype, index) => prototype !== module.prototypes[index])
     ? { ...module, prototypes } : module;
+}
+
+/** Source debug aliases can be nested (including inlined parameters).
+ * Two scopes in one slot that cross without nesting are contradictory.
+ * Half-open intervals keep touching and zero-length ranges legal. */
+function hasConflictingLocalRanges(prototype: Prototype): boolean {
+  const byRegister = new Map<number, number[]>();
+  const ranges = prototype.locals.filter(local => local.endPc > local.startPc);
+  ranges.sort((a, b) => a.startPc - b.startPc || b.endPc - a.endPc);
+  for (const local of ranges) {
+    let ends = byRegister.get(local.register);
+    if (ends === undefined) { ends = []; byRegister.set(local.register, ends); }
+    while (ends.length && ends.at(-1)! <= local.startPc) ends.pop();
+    if (ends.length && ends.at(-1)! < local.endPc) return true;
+    ends.push(local.endPc);
+  }
+  return false;
 }
 
 function constant(value: LuauConstant | undefined): Known {

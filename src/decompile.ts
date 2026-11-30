@@ -154,8 +154,8 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       diagnostics.push(originalDiagnostic(diagnostic));
     }
     const raw = presentClosures(lowered.ast);
-    const debugNames = new Set(decoded.module.prototypes.flatMap((prototype) => prototype.locals.map((local) => local.name)));
-    const declarationNamesByPrototype = new Map(decoded.module.prototypes.map(prototype =>
+    const debugNames = new Set(reconstructionModule.prototypes.flatMap((prototype) => prototype.locals.map((local) => local.name)));
+    const declarationNamesByPrototype = new Map(reconstructionModule.prototypes.map(prototype =>
       [prototype.id, new Set([...prototype.locals.map(local => local.name),
         ...(reconstructed.declaredLocalsByPrototype.get(prototype.id) ?? [])])]));
     const cleaned = cleanupAst(raw, { ...defaultCleanupOptions(options), debugNames,

@@ -283,6 +283,8 @@ function moduleNameAllocator(module: BytecodeModule): NameAllocator {
   return new NameAllocator(globals, functionNames, new NameAllocator());
 }
 
+type NumericInputs = { prep: DecodedInstruction | undefined; start: Expression; stop: Expression; step: Expression };
+
 interface Binding {
   name?: string;
   expression: Expression;
@@ -827,6 +829,9 @@ class SourceBuilder {
   }
 
   private emitLoop(loop: NaturalLoop, visited: Set<number>): Statement[] {
+    // Read FORNPREP inputs before exit-phi declarations reuse the VM
+    // bound/step registers for values that exist only after the loop.
+    const numericInputs = loop.kind === "numeric-for" ? this.numericInputs(loop) : undefined;
     const follow = this.loopFollow(loop);
     const normalEdge = loop.kind === "numeric-for" || loop.kind === "generic-for"
       ? this.ir.cfg.blocks[loop.latch]?.fallthrough
@@ -864,7 +869,7 @@ class SourceBuilder {
     const entryEnv = new Map(this.env);
     let statements: Statement[];
     try {
-      statements = this.emitStructuredLoop(loop, visited);
+      statements = this.emitStructuredLoop(loop, visited, numericInputs);
       const merged = new Set((follow === undefined ? [] : this.ir.ssa.phis.get(follow) ?? []).map(phi => phi.register));
       // Terminal alternatives do not belong to the natural loop. Their writes
       // must not leak into the normal exit, except through an explicit phi.
@@ -927,8 +932,8 @@ class SourceBuilder {
     return level;
   }
 
-  private emitStructuredLoop(loop: NaturalLoop, visited: Set<number>): Statement[] {
-    const statements = this.emitLoopStatements(loop, visited);
+  private emitStructuredLoop(loop: NaturalLoop, visited: Set<number>, numericInputs: NumericInputs | undefined): Statement[] {
+    const statements = this.emitLoopStatements(loop, visited, numericInputs);
     const hoists = this.loopHoists.get(loop);
     this.loopHoists.delete(loop);
     return hoists?.length ? this.hoistLoopLocals(statements, hoists) : statements;
@@ -988,13 +993,13 @@ class SourceBuilder {
     return this.liveness.liveIn[follow]?.has(register) ?? false;
   }
 
-  private emitLoopStatements(loop: NaturalLoop, visited: Set<number>): Statement[] {
+  private emitLoopStatements(loop: NaturalLoop, visited: Set<number>, numericInputs: NumericInputs | undefined): Statement[] {
     const header = this.ir.cfg.blocks[loop.header]!;
     const declarations = this.hoistLoopPhis(loop);
     this.pushScope();
     try {
       if (loop.kind === "numeric-for") {
-        return [...declarations, this.emitNumericFor(loop, header, visited)];
+        return [...declarations, this.emitNumericFor(loop, header, visited, numericInputs!)];
       }
       if (loop.kind === "generic-for") {
         return [...declarations, this.emitGenericFor(loop, header, visited)];
@@ -1285,12 +1290,16 @@ class SourceBuilder {
     return undefined;
   }
 
-  private emitNumericFor(loop: NaturalLoop, header: BasicBlock, visited: Set<number>): Statement {
-    const prep = this.numericForPrep(loop) ?? header.instructions[0];
+  private numericInputs(loop: NaturalLoop): NumericInputs {
+    const prep = this.numericForPrep(loop) ?? this.ir.cfg.blocks[loop.header]!.instructions[0];
     const base = prep?.a ?? 0;
-    const start = this.readRegister(base + 2, prep);
-    const stop = this.readRegister(base, prep);
-    const stepExpr = this.readRegister(base + 1, prep);
+    return { prep, start: this.readRegister(base + 2, prep), stop: this.readRegister(base, prep),
+      step: this.readRegister(base + 1, prep) };
+  }
+
+  private emitNumericFor(loop: NaturalLoop, header: BasicBlock, visited: Set<number>, inputs: NumericInputs): Statement {
+    const { prep, start, stop, step: stepExpr } = inputs;
+    const base = prep?.a ?? 0;
     const name = this.bindLocal(base + 2, prep?.pc ?? header.startPc, "index");
     const step = isLiteralOne(stepExpr) ? undefined : stepExpr;
     const follow = this.loopFollow(loop);
