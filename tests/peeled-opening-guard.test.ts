@@ -1,3 +1,5 @@
+import {readFileSync} from "node:fs";
+import {decodeBytecode} from "../src/decode/Decoder.ts";
 import {expect,it} from "vitest";
 import {buildControlFlowGraph} from "../src/cfg/ControlFlowGraph.ts";
 import {normalizeControlFlow} from "../src/decode/NormalizeControlFlow.ts";
@@ -56,5 +58,15 @@ it.each(["same", "different value", "different allocation AUX", "same negation",
     const cfg = buildControlFlowGraph(normalizeControlFlow(module).prototypes[module.mainProtoId]!);
     expect(cfg.blocks.filter(b => !b.unreachable).flatMap(b => b.instructions)
       .filter(i => i.opcode === Opcode.NEWTABLE && i.a === 4)).toHaveLength(variant.startsWith("same") ? 1 : 2);
+  },
+);
+
+it.each([["peeled-move-guard", 1], ["peeled-move-guard-reversed", 2]] as const)(
+  "matches a MOVE prelude only when the guarded destinations stay ordered (%s)", (id, count) => {
+    const bytes = readFileSync(new URL(`./fixtures/peeled-move-guard/${id}.luauc`, import.meta.url));
+    const {module} = decodeBytecode(bytes, {opcodeEncoding: "official"});
+    const cfg = buildControlFlowGraph(normalizeControlFlow(module).prototypes[module.mainProtoId]!);
+    const live = cfg.blocks.filter(b => !b.unreachable).flatMap(b => b.instructions);
+    expect(live.filter(i => i.opcode === Opcode.MOVE && i.a === 4 && i.b === 3)).toHaveLength(count);
   },
 );

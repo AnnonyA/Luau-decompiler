@@ -1346,12 +1346,12 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
     const firstOp=join===undefined||join<0?undefined:cfg.blocks[join]?.instructions[0];
     return firstOp!==undefined && leadsToStep(firstOp,step);
   };
-  const sharesPeeledOpening = (first: number, repeated: number, step: DecodedInstruction): boolean => {
+  const sharesPeeledOpening = (first: number, repeated: number, step: DecodedInstruction, requireGuard = false): boolean => {
     let f=first, r=repeated, significant=false;
     for (let n=0;n<=12;n++) {
       const left=skip(f), right=skip(r);
       if (left === undefined || right === undefined) return false;
-      if (left === right) return significant && left !== first && left !== repeated && leadsToStep(insns[left]!,step);
+      if (left === right) return !requireGuard && significant && left !== first && left !== repeated && leadsToStep(insns[left]!,step);
       if (significant && sameOpeningGuard(left,right,step)) return true;
       // Explicit transfers to the start of a packet are fine. Entry
       // through its middle is excluded by the individual packet proofs.
@@ -1773,11 +1773,13 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
       }) : candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step));
     } else if (insns[repeatedAt]?.opcode === Opcode.MOVE) {
       const repeated = methodCall(repeatedAt, step);
-      if (!repeated) continue;
-      matching = candidates.filter(first => {
+      // A copied register can open a whole local argument/guard packet,
+      // not just the special NAMECALL shape. The general matcher still
+      // requires identical operations and the same ordered destinations.
+      matching = repeated ? candidates.filter(first => {
         const entry = methodCall(first, step);
         return entry?.key === repeated.key && entry.tail === repeated.tail;
-      });
+      }) : candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step, true));
     } else if (insns[repeatedAt]?.opcode === Opcode.NAMECALL || insns[repeatedAt]?.opcode === Opcode.MULK ||
         insns[repeatedAt]?.opcode === Opcode.GETIMPORT || insns[repeatedAt]?.opcode === Opcode.LOADN ||
         insns[repeatedAt]?.opcode === Opcode.LOADB) {
