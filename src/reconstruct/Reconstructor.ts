@@ -781,7 +781,8 @@ class SourceBuilder {
         directTransfer = true;
         continue;
       }
-      const exhaustedPrep = this.emitCloseOnlyNumericPrep(block);
+      const exhaustedPrep = this.emitCloseOnlyNumericPrep(block) ??
+        this.emitStepLessNumericBody(block, visited);
       if (exhaustedPrep) {
         statements.push(...exhaustedPrep.statements);
         current = exhaustedPrep.follow;
@@ -1403,6 +1404,60 @@ class SourceBuilder {
       body:block([{kind:"break"}])});
     this.emitted.add(arm.id);
     for (const r of [prep.a,prep.a+1,prep.a+2]) this.env.delete(r);
+    return {statements,follow};
+  }
+
+  /** A prep with only one acyclic trip still tests and converts its input
+   * in the VM. Recover the actual body, including each branch effect. */
+  private emitStepLessNumericBody(header:BasicBlock, visited:Set<number>): {statements:Statement[];follow:number}|undefined {
+    const prep=header.instructions.at(-1), arm=header.fallthrough, follow=header.branch;
+    if (prep?.opcode!==Opcode.FORNPREP || arm===undefined || follow===undefined || arm===follow ||
+        this.proto.locals.length || this.proto.feedback.length || this.openPacks.size ||
+        this.pendingStack.some(t=>!t.flushed)) return undefined;
+    const cfg=this.ir.cfg;
+    if (cfg.blocks[arm]?.predecessors.length!==1 || cfg.blocks[arm]?.predecessors[0]!==header.id) return undefined;
+    const controls=new Set([prep.a,prep.a+1,prep.a+2]), writes=new Set<number>();
+    const active=new Set<number>(), checked=new Set<number>();
+    let budget=100;
+    const walk=(id:number):boolean=>{
+      if (id===follow) return true;
+      if (visited.has(id) || active.has(id) || checked.size+active.size>=8) return false;
+      if (checked.has(id)) return true;
+      const b=cfg.blocks[id];
+      if (!b || b.unreachable || !this.ir.dominators.dominates(arm,id) || !b.successors.length) return false;
+      active.add(id);
+      for (const i of b.instructions) {
+        if (--budget<0 || i.uses.some(r=>controls.has(r)) || i.defs.some(r=>controls.has(r)) ||
+            i.opcode===Opcode.JUMPBACK || i.opcode===Opcode.JUMPX || i.opcode===Opcode.CLOSEUPVALS ||
+            i.opcode===Opcode.FORNLOOP || i.opcode===Opcode.FORNPREP ||
+            i.opcode===Opcode.FORGLOOP || isGenericPrep(i.opcode) || i.opcode===Opcode.RETURN ||
+            i.opcode===Opcode.NATIVECALL || i.opcode===Opcode.CAPTURE ||
+            (i.call?.argumentCount==="multret" && i.a+1<=prep.a+2) ||
+            i.call?.resultCount==="multret" ||
+            (i.opcode===Opcode.SETLIST && i.c===0 && i.b<=prep.a+2) ||
+            (i.opcode===Opcode.GETVARARGS && i.b===0)) return false;
+        for (const r of i.defs) writes.add(r);
+      }
+      if (!b.successors.every(walk)) return false;
+      active.delete(id);
+      checked.add(id);
+      return true;
+    };
+    if(!walk(arm) || !this.noOpenCellsAtPrep(header.id,prep.pc,Math.min(prep.a,...writes))) return undefined;
+    this.liveness??=computeLiveness(cfg);
+    if([...this.liveness.liveIn[follow]??[]].some(r=>controls.has(r)||writes.has(r))) return undefined;
+    const statements=this.emitStraight(header);
+    const start=this.readRegister(prep.a+2,prep), limit=this.readRegister(prep.a,prep), stride=this.readRegister(prep.a+1,prep);
+    const name=this.allocator.reserve("index");
+    const saved=new Map(this.env);
+    this.pushScope();
+    let body:Statement[];
+    try {body=this.emitRange(arm,follow,new Set(visited));} finally {this.popScope();}
+    this.env.clear();
+    for (const [register, value] of saved) this.env.set(register, value);
+    for(const r of controls) this.env.delete(r);
+    body.push({kind:"break"});
+    statements.push({kind:"numeric-for",name,start,stop:limit,step:isLiteralOne(stride)?undefined:stride,body:block(body)});
     return {statements,follow};
   }
 
