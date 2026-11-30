@@ -1,0 +1,145 @@
+{
+  "origin_run": 46456450462,
+  "input_artifact": 15401455243,
+  "engine": "149c23c942c92622e8c8db8110b5b0ddae196a32",
+  "rosetta": "5806735e41e6ecfe236991bc06bffabb35459dd7",
+  "rows": [
+    {
+      "test": "mut1-95",
+      "profile": "O0g1+x5",
+      "verdict": "mismatch",
+      "detail": "line 1: want `3\t3\t4\t5\t7` got `3\t7\t8\t9\t10`",
+      "file": "ae0aef42d2a5cfeb81fa4dd2e5ce58506fcaac2868f503c477d13b53afbe7184.luauc",
+      "sha256": "ae0aef42d2a5cfeb81fa4dd2e5ce58506fcaac2868f503c477d13b53afbe7184"
+    },
+    {
+      "test": "mut1-95",
+      "profile": "O2g2+x5",
+      "verdict": "mismatch",
+      "detail": "line 1: want `3\t3\t4\t5\t7` got `3\t7\t8\t9\t10`",
+      "file": "8d9d3b2cd2ffd40a90c38703932a7fe053586b1b264c621503da740f4f740e4c.luauc",
+      "sha256": "8d9d3b2cd2ffd40a90c38703932a7fe053586b1b264c621503da740f4f740e4c"
+    },
+    {
+      "test": "mut1-125",
+      "profile": "O2g2+x5",
+      "verdict": "mismatch",
+      "detail": "line 10: want `9\tpotion\tfalse\tneed 5 more gold` got `9\tpotion\tfalse\tnil`",
+      "file": "e0cdfabbfbc169a77cfd9883970f0d44b1928b8feea1423f83e652e4ec121676.luauc",
+      "sha256": "e0cdfabbfbc169a77cfd9883970f0d44b1928b8feea1423f83e652e4ec121676"
+    },
+    {
+      "test": "mut1-169",
+      "profile": "O2g2+x5",
+      "verdict": "mismatch",
+      "detail": "line 11: want `9\tpotion\tfalse\tneed 27 more gold` got `9\tpotion\tfalse\tnil`",
+      "file": "55f10a742e6fa5df9e49f1904103e585c9b2f7bead5c293b71c31f7015c3f1e8.luauc",
+      "sha256": "55f10a742e6fa5df9e49f1904103e585c9b2f7bead5c293b71c31f7015c3f1e8"
+    },
+    {
+      "test": "mut1-201",
+      "profile": "O2g2+x5",
+      "verdict": "mismatch",
+      "detail": "printed 2 lines, want 16",
+      "file": "39aad1aa777d255289e79b8705de02694b4a7e360559030cfb95b6571858f733.luauc",
+      "sha256": "39aad1aa777d255289e79b8705de02694b4a7e360559030cfb95b6571858f733"
+    },
+    {
+      "test": "mut1-253",
+      "profile": "O2g2+x5",
+      "verdict": "mismatch",
+      "detail": "line 11: want `9\tpotion\tfalse\tneed 27 more gold` got `9\tpotion\tfalse\tnil`",
+      "file": "9cb38929b5f3d040a7df771b9dbece41bb2d0d53f87fb3da356890b19ea1cf17.luauc",
+      "sha256": "9cb38929b5f3d040a7df771b9dbece41bb2d0d53f87fb3da356890b19ea1cf17"
+    },
+    {
+      "test": "mut1-268",
+      "profile": "O0g1+x5",
+      "verdict": "mismatch",
+      "detail": "line 1: want `3\t3\t4\t5\t7` got `3\t7\t8\t9\t10`",
+      "file": "42ecc804b763669e429448814a871126cdb392eeb1c079fc4ed4985d117607a7.luauc",
+      "sha256": "42ecc804b763669e429448814a871126cdb392eeb1c079fc4ed4985d117607a7"
+    },
+    {
+      "test": "mut1-323",
+      "profile": "O2g2+x5",
+      "verdict": "mismatch",
+      "detail": "line 1: want `3\t3\t4\t5\t7` got `3\t7\t8\t9\t10`",
+      "file": "7f7944ad82e5387fb2f8b744e604383f17468b9852dd4b1ac01a99cca4f0c6d9.luauc",
+      "sha256": "7f7944ad82e5387fb2f8b744e604383f17468b9852dd4b1ac01a99cca4f0c6d9"
+    },
+    {
+      "test": "mut1-458",
+      "profile": "O0g1+x5",
+      "verdict": "mismatch",
+      "detail": "line 1: want `3\t3\t4\t5\t7` got `3\t7\t8\t9\t10`",
+      "file": "1210dde99fc7b051d2c8b3ea49e180b6bbce133ad486a05f7419ebc6b1d12ec6.luauc",
+      "sha256": "1210dde99fc7b051d2c8b3ea49e180b6bbce133ad486a05f7419ebc6b1d12ec6"
+    },
+    {
+      "test": "mut1-505",
+      "profile": "O0g1+x5",
+      "verdict": "mismatch",
+      "detail": "printed 2 lines, want 10",
+      "file": "e138f7ff19e5e85bd8587733c501bfe566b6c7d369ccd65ea52934981cb1df5f.luauc",
+      "sha256": "e138f7ff19e5e85bd8587733c501bfe566b6c7d369ccd65ea52934981cb1df5f"
+    },
+    {
+      "test": "mut1-540",
+      "profile": "O2g2+x5",
+      "verdict": "mismatch",
+      "detail": "line 5: want `4\tpotion\tfalse\tneed 40 more gold` got `4\tpotion\tfalse\tnil`",
+      "file": "9978a5c331a15f398ec8e3e68548aada6f224b44630e4ac21d0d1a68af4f4a97.luauc",
+      "sha256": "9978a5c331a15f398ec8e3e68548aada6f224b44630e4ac21d0d1a68af4f4a97"
+    },
+    {
+      "test": "mut1-592",
+      "profile": "O2g2+x5",
+      "verdict": "mismatch",
+      "detail": "line 6: want `1 3 4 5\t1` got `1\t1`",
+      "file": "7d4744d58f15eb106ce9f23b4bc1161b8b86345817fa7fb81e0d06fa3df29b58.luauc",
+      "sha256": "7d4744d58f15eb106ce9f23b4bc1161b8b86345817fa7fb81e0d06fa3df29b58"
+    },
+    {
+      "test": "mut1-789",
+      "profile": "O2g2+x5",
+      "verdict": "mismatch",
+      "detail": "printed 2 lines, want 16",
+      "file": "19095bb6742f0be827aa2a03b31e821e6452c96a88e652d36ecec11d3483e0c3.luauc",
+      "sha256": "19095bb6742f0be827aa2a03b31e821e6452c96a88e652d36ecec11d3483e0c3"
+    },
+    {
+      "test": "mut1-922",
+      "profile": "O0g1+x5",
+      "verdict": "mismatch",
+      "detail": "line 1: want `3\t3\t4\t5\t7` got `3\t7\t8\t9\t10`",
+      "file": "c9763bc97cd2c75db0c4d74f45537d87bf8a489d519534b0afe833f881b3e440.luauc",
+      "sha256": "c9763bc97cd2c75db0c4d74f45537d87bf8a489d519534b0afe833f881b3e440"
+    },
+    {
+      "test": "mut1-991",
+      "profile": "O1g2+x3",
+      "verdict": "mismatch",
+      "detail": "line 1: want `true\tfalse\ttrue` got `true\tnil\ttrue`",
+      "file": "04cbfc9cba5a78c6eb59ff6456d83a1d339446df085b6875b69f7bf4acc816f5.luauc",
+      "sha256": "04cbfc9cba5a78c6eb59ff6456d83a1d339446df085b6875b69f7bf4acc816f5"
+    },
+    {
+      "test": "mut1-509",
+      "profile": "O1g0+x2",
+      "verdict": "mismatch",
+      "detail": null,
+      "file": "cf3d1b35f29bd7b45007903ff7f04f6d72be9e2e0182a935d03d193f78435261.luauc",
+      "sha256": "cf3d1b35f29bd7b45007903ff7f04f6d72be9e2e0182a935d03d193f78435261"
+    },
+    {
+      "test": "seed1990",
+      "profile": "O2g2+x5",
+      "verdict": "recompile_failed",
+      "detail": null,
+      "file": "e5b9c18566768c46ed2079f7c86eddc3673feb486b773dbaf97e664237b2e638.luauc",
+      "sha256": "e5b9c18566768c46ed2079f7c86eddc3673feb486b773dbaf97e664237b2e638"
+    }
+  ],
+  "archive_sha256": "8b46da6ce92f58a68f25bd6e29e7ae24b26d88922287941f4fc5cc33aef5cddd"
+}
