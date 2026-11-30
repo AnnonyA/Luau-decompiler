@@ -107,13 +107,6 @@ export function followOfLoop(
     // owns both result definitions; the latch fallthrough is only one exit.
     return followPureJumps(cfg, latch.fallthrough);
   }
-  // Without a common post-dominator, prefer the failed entry test. An earlier
-  // numbered exit may instead be a return from inside the body; treating
-  // that return as the follow loses both its scope and the fallback path.
-  if (loop.kind === "while") {
-    const exit = cfg.blocks[loop.header]?.successors.find(id => !loop.blocks.includes(id));
-    if (exit !== undefined) return followPureJumps(cfg, exit);
-  }
   const outside: number[] = [];
   for (const id of loop.blocks) {
     for (const succ of cfg.blocks[id]?.successors ?? []) {
@@ -139,6 +132,22 @@ export function followOfLoop(
     return false;
   };
   const continuing = exits.filter(id => !returns(id));
+  if (loop.kind === "while") {
+    const exit = cfg.blocks[loop.header]?.successors.find(id => !loop.blocks.includes(id));
+    if (exit !== undefined) {
+      const headerFollow = followPureJumps(cfg, exit);
+      const next = continuing[0];
+      // A rotated inner repeat can put its early return on the natural
+      // while header. When its only continuing edge resumes the enclosing
+      // repeat's actual test, that test is the follow, not the early return.
+      if (next !== undefined && continuing.length === 1 && returns(headerFollow) &&
+          enclosingCandidates.some(outer => outer !== loop && outer.kind === "repeat" &&
+            (outer.testBlock ?? outer.latch) === next &&
+            loop.blocks.every(id => outer.blocks.includes(id)))) return next;
+      return headerFollow;
+    }
+  }
+
   if (loop.kind === "repeat") {
     const testExits = cfg.blocks[loop.testBlock ?? loop.latch]?.successors.filter(id => !loop.blocks.includes(id)) ?? [];
     if (testExits.length === 1) {
