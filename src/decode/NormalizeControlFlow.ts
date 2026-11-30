@@ -30,7 +30,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const laidOutNormalized = laidOut !== compact && normalizedLayout.locals.length === 0 && normalizedLayout.feedback.length === 0 &&
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
-    const normalized = linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(laidOutNormalized))), module.prototypes);
+    const normalized = factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(laidOutNormalized))), module.prototypes));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
@@ -504,6 +504,54 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
   const instructions = decodeCodeStream(code, proto.constants.length);
   for (const [i, insn] of instructions.entries()) insn.originalPc = insns[i]!.originalPc ?? insns[i]!.pc;
   return {...proto, code, instructions};
+}
+
+/** An open pack is not a scalar phi. If each arm ends in the exact same
+ * callee move and open CALL, share that suffix before the same open-argument
+ * consumer; the MOVE and both original calls still run in their original
+ * order with the same registers and dynamic top. */
+function factorOpenArgumentEntries(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i =>
+      i.opcode === Opcode.CALL && i.b === 0)) return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const pinned = new Set<number>(), branchTargets = new Set<number>();
+  let highestRef = -1;
+  for (const i of proto.instructions) {
+    if (i.capture?.type === CaptureType.REF) highestRef = Math.max(highestRef, i.capture.source);
+    if (i.jumpTarget === undefined) continue;
+    branchTargets.add(i.jumpTarget);
+    if (isFastCall(i.opcode) || i.opcode === Opcode.FINCONSTRUCT || i.opcode === Opcode.LOADB)
+      for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  }
+  for (const join of cfg.blocks) {
+    const consumer = join.instructions[0];
+    if (join.unreachable || consumer?.opcode !== Opcode.CALL || consumer.b !== 0 || pinned.has(consumer.pc)) continue;
+    const preds = join.predecessors.map(n => cfg.blocks[n]!).filter(b => !b.unreachable);
+    if (preds.length !== 2 || preds.some(b => b.successors.length !== 1)) continue;
+    const readSuffix = (b: typeof preds[number]) => {
+      const last = b.instructions.at(-1);
+      if (!last || last.opcode === Opcode.JUMPX || last.opcode === Opcode.JUMPBACK) return undefined;
+      const jumps = last.opcode === Opcode.JUMP;
+      const call = jumps ? b.instructions.at(-2) : last;
+      const move = b.instructions.at(jumps ? -3 : -2);
+      if (call?.opcode !== Opcode.CALL || call.c !== 0 || call.b === 0 || move?.opcode !== Opcode.MOVE ||
+          call.a !== move.a || call.a <= consumer.a || call.a <= highestRef || move.b >= move.a ||
+          branchTargets.has(call.pc) || pinned.has(move.pc) || pinned.has(call.pc) || (jumps && pinned.has(last.pc))) return undefined;
+      return {call, move, jumps};
+    };
+    const a = readSuffix(preds[0]!), b = readSuffix(preds[1]!);
+    if (!a || !b || a.jumps === b.jumps || a.call.rawWord !== b.call.rawWord || a.move.rawWord !== b.move.rawWord) continue;
+    const [clone, shared] = a.jumps ? [a, b] : [b, a];
+    if (shared.call.pc + shared.call.width !== consumer.pc) continue;
+    const offset = shared.move.pc - clone.move.pc - 1;
+    if (offset < -32768 || offset > 32767) continue;
+    const code = proto.code.slice();
+    code[clone.move.pc] = encodeAd(Opcode.JUMP, 0, offset);
+    const instructions = decodeCodeStream(code, proto.constants.length);
+    for (const [j,i] of instructions.entries()) i.originalPc = proto.instructions[j]!.originalPc ?? proto.instructions[j]!.pc;
+    return {...proto, code,instructions};
+  }
+  return proto;
 }
 
 /** Source debug aliases can be nested (including inlined parameters).

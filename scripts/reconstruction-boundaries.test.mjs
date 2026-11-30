@@ -164,11 +164,11 @@ for (const [id, program] of Object.entries(programs)) {
 
 // These deliberately peeled CFGs are hand-assembled, so the original must
 // execute from the fixture bytes, not from an approximation in Luau.
-for (const id of ["same", "different", "monitor", "single", "fresh"]) {
+for (const id of ["same", "different", "monitor", "single", "fresh", "pack"]) {
   test(`sealed control flow: ${id}`, async t => {
     const tempDir = await mkdtemp(join(tmpdir(), "luau-shared-call-"));
     t.after(() => rm(tempDir, { recursive: true, force: true }));
-    const family = id === "fresh" ? "iteration-val-closure" : "shared-fixed-call";
+    const family = id === "fresh" ? "iteration-val-closure" : id === "pack" ? "open-argument-entry" : "shared-fixed-call";
     const fixture = fileURLToPath(new URL(`../tests/fixtures/${family}/${id}.luauc`, import.meta.url));
     const bytes = await readFile(fixture);
     const run = (program, args) => {
@@ -179,6 +179,8 @@ for (const id of ["same", "different", "monitor", "single", "fresh"]) {
     const original = run(process.env.LUAU_BYTECODE_RUNNER, [fixture]);
     assert.match(original.toString("utf8"), /\tnil/);
     if (id === "fresh") assert.equal(original.toString("utf8").trimEnd(), "false\tfalse\t42\t21\tnil");
+    if (id === "pack") assert.equal(original.toString("utf8").trimEnd(),
+      "producer\nconsumer\t10\tnil\tvalue\tnil\nproducer\nconsumer\t20\tnil\tvalue\tnil");
     const output = decompile(bytes, {opcodeEncoding: "official"});
     assert.equal(output.ok, true, output.error);
     const sourcePath = join(tempDir, "recovered.luau"), binaryPath = join(tempDir, "recovered.luauc");
