@@ -27,15 +27,16 @@ browser. The current limits are **16 MiB** per input and **15 seconds** per run.
 Official [Rosetta 5](https://github.com/Scrensayol/rosetta/tree/5806735e41e6ecfe236991bc06bffabb35459dd7)
 runs use Luau 0.747 and the unmodified suites, profiles, and scoring. These
 measurements are pinned to the **engine commit shown**, not to every revision
-of `main` or to the browser deployment.
+of `main` or to the browser deployment. An Actions job can complete without
+all usable cases passing; the table uses the counts in each report.
 
 | Tier | Behavioral pass | Similarity to source | Engine | Complete report |
 | --- | ---: | ---: | --- | --- |
-| Quick | **1,062/1,062 (100%)** | 81.11% | `149c23c` | [Report](https://github.com/AnnonyA/Luau-decompiler/actions/runs/46455055809/artifacts/15403491982) |
-| Full | **12,462/12,462 (100%)** | 77.44% | `149c23c` | [Report](https://github.com/AnnonyA/Luau-decompiler/actions/runs/46455055809/artifacts/15403491982) |
-| Hard Quick | **1,057/1,062 (99.53%)** | 77.77% | `149c23c` | [Report](https://github.com/AnnonyA/Luau-decompiler/actions/runs/46455055809/artifacts/15403491982) |
-| Hard Full | **12,355/12,462 (99.14%)** | 74.97% | `e7f7e79` | [Report](https://github.com/AnnonyA/Luau-decompiler/actions/runs/46508232833/artifacts/15424274686) |
-| Obfuscated | Not yet verified | Not yet verified | `1b5658f` candidate | [Verification](https://github.com/AnnonyA/Luau-decompiler/actions/runs/46520086037) |
+| Quick | **1,062/1,062 (100%)** | 81.14% | [`1b5658f`](https://github.com/AnnonyA/Luau-decompiler/commit/1b5658f9541ed5d81047d0de1486a6d42f947241) | [JSON](https://github.com/AnnonyA/Luau-decompiler/blob/34c7597f96411ee40720ee576a41c8f64e4a02c8/benchmarks/results/rosetta5-release/1b5658f/quick/luvex-quick.json) |
+| Full | **12,462/12,462 (100%)** | 77.44% | [`1b5658f`](https://github.com/AnnonyA/Luau-decompiler/commit/1b5658f9541ed5d81047d0de1486a6d42f947241) | [JSON](https://github.com/AnnonyA/Luau-decompiler/blob/34c7597f96411ee40720ee576a41c8f64e4a02c8/benchmarks/results/rosetta5-release/1b5658f/full/luvex-full.json) |
+| Hard Quick | **1,060/1,062 (99.81%)** | 77.80% | [`1b5658f`](https://github.com/AnnonyA/Luau-decompiler/commit/1b5658f9541ed5d81047d0de1486a6d42f947241) | [JSON](https://github.com/AnnonyA/Luau-decompiler/blob/34c7597f96411ee40720ee576a41c8f64e4a02c8/benchmarks/results/rosetta5-release/1b5658f/hard-quick/luvex-hard-quick.json) |
+| Hard Full | **12,370/12,462 (99.26%)** | 74.97% | [`1b5658f`](https://github.com/AnnonyA/Luau-decompiler/commit/1b5658f9541ed5d81047d0de1486a6d42f947241) | [JSON](https://github.com/AnnonyA/Luau-decompiler/blob/e90f63893bd9431c5844d7eb7f14d02b515abb40/benchmarks/results/rosetta5-hard-full/1b5658f/official/luvex-hard-full.json) |
+| Obfuscated | **220/616 (35.71%)** | 58.08% | [`1b5658f`](https://github.com/AnnonyA/Luau-decompiler/commit/1b5658f9541ed5d81047d0de1486a6d42f947241) | [JSON](https://github.com/AnnonyA/Luau-decompiler/blob/7c5a4dd784e2874a77f60930e9b0f7bc648dd35e/benchmarks/results/rosetta5-release/1b5658f/obfuscated/luvex-obfuscated.json) |
 
 - **Behavior** compares the original with the recompiled decompiler output in
   the benchmark's execution environment. It is a finite-corpus result.
