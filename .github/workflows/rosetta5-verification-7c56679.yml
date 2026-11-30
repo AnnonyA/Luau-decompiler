@@ -1,4 +1,4 @@
-name: Rosetta 5 Hard Quick and earlier tiers (65c0b99)
+name: Rosetta 5 Hard Quick and earlier tiers (fd67d2d)
 on:
   push:
     branches: [verification/rosetta5-7c56679]
@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 330
     env:
-      ENGINE: 65c0b99ff1f4772c4ad0007994c56121715ccfa2
+      ENGINE: fd67d2dc1488a3da81606d378436dac151920b21
       ROSETTA: 5806735e41e6ecfe236991bc06bffabb35459dd7
       RAYON_NUM_THREADS: "2"
     steps:
@@ -68,14 +68,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rosetta5-65c0b99-complete-tier-reports
+          name: rosetta5-fd67d2d-complete-tier-reports
           path: results/
           if-no-files-found: error
           retention-days: 30
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rosetta5-65c0b99-hard-quick-exact-inputs
+          name: rosetta5-fd67d2d-hard-quick-exact-inputs
           path: inputs/
           if-no-files-found: error
           retention-days: 14
