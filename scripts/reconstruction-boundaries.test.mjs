@@ -80,7 +80,14 @@ const nestedTableFieldOrder = await readFile(new URL(
 const nestedTableFieldEffects = await readFile(new URL(
   "../tests/fixtures/nested-table-field-order/effects.luau", import.meta.url,
 ), "utf8");
+const numericForOpenCapture = await readFile(new URL(
+  "../tests/fixtures/numeric-for-open-capture/source.luau", import.meta.url,
+), "utf8");
+const numericForCaptureControls = await readFile(new URL(
+  "../tests/fixtures/numeric-for-open-capture/controls.luau", import.meta.url,
+), "utf8");
 const programs = {
+  numericForOpenCapture, numericForCaptureControls,
   choices, captures, arithmetic, closures: nestedClosures(32), repeatObservations,
   nestedTableFieldOrder, nestedTableFieldEffects,
 };

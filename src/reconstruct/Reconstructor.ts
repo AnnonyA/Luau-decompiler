@@ -1002,6 +1002,39 @@ class SourceBuilder {
     genericInputs: GenericInputs | undefined): Statement[] {
     const header = this.ir.cfg.blocks[loop.header]!;
     const declarations = this.hoistLoopPhis(loop);
+    // The exit phi owns the value even when a write before the first REF
+    // capture is not itself a phi operand. Keep every write to this open
+    // cell in the same binding through the completing numeric loop.
+    const follow = this.loopFollow(loop);
+    const prep = numericInputs?.prep;
+    if (loop.kind === "numeric-for" && prep?.opcode === Opcode.FORNPREP && follow !== undefined) {
+      const captured = new Set(loop.blocks.flatMap(id => this.ir.cfg.blocks[id]!.instructions.flatMap(insn =>
+        insn.capture?.type === CaptureType.REF && insn.capture.source < prep.a ? [insn.capture.source] : [])));
+      if (captured.size) {
+        // Check side exits too: a CLOSE after a branch leaves the natural
+        // loop region can still end the cell before the lexical follow.
+        const visited = new Set<number>(), scan = [loop.header];
+        let closesFrom = Infinity;
+        while (scan.length) {
+          const id = scan.pop()!;
+          if (id === follow || visited.has(id)) continue;
+          visited.add(id);
+          const basic = this.ir.cfg.blocks[id]!;
+          if (basic.unreachable) continue;
+          for (const insn of basic.instructions) if (insn.opcode === Opcode.CLOSEUPVALS)
+            closesFrom = Math.min(closesFrom, insn.a);
+          scan.push(...basic.successors);
+        }
+        for (const phi of this.ir.ssa.phis.get(follow) ?? []) {
+          if (!captured.has(phi.register) || phi.register >= closesFrom) continue;
+          const binding = this.env.get(phi.register);
+          const name = this.phiNames.get(`phi:${follow}:${phi.register}`);
+          if (!name || binding?.name !== name || !binding.pinned || binding.alias ||
+              !this.isDeclaredInScope(name)) continue;
+          this.env.set(phi.register, { ...binding, forwardRef: true });
+        }
+      }
+    }
     this.pushScope();
     try {
       if (loop.kind === "numeric-for") {
