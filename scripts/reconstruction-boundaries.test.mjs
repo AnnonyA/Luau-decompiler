@@ -74,7 +74,16 @@ function nestedClosures(depth) {
 const repeatObservations = await readFile(new URL(
   "../tests/fixtures/conditional-repeat-restarts/observations.luau", import.meta.url,
 ), "utf8");
-const programs = { choices, captures, arithmetic, closures: nestedClosures(32), repeatObservations };
+const nestedTableFieldOrder = await readFile(new URL(
+  "../tests/fixtures/nested-table-field-order/source.luau", import.meta.url,
+), "utf8");
+const nestedTableFieldEffects = await readFile(new URL(
+  "../tests/fixtures/nested-table-field-order/effects.luau", import.meta.url,
+), "utf8");
+const programs = {
+  choices, captures, arithmetic, closures: nestedClosures(32), repeatObservations,
+  nestedTableFieldOrder, nestedTableFieldEffects,
+};
 for (const [id, program] of Object.entries(programs)) {
   test(id, async t => {
     const tempDir = await mkdtemp(join(tmpdir(), "luau-boundaries-"));

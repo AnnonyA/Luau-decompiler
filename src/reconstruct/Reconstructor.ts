@@ -304,7 +304,9 @@ interface Binding {
 interface PendingTable {
   register: number;
   fields: TableField[];
-  nested: Array<{ field: { name?: string; key?: Expression }; child: PendingTable }>;
+  // Keep delayed children at their original store positions relative to
+  // already-collected scalar/list fields.
+  nested: Array<{ before: number; field: { name?: string; key?: Expression }; child: PendingTable }>;
   startPc: number;
   role: string;
   flushed: boolean;
@@ -2632,19 +2634,7 @@ class SourceBuilder {
   private flushPending(pending: PendingTable): Statement[] {
     pending.flushed = true;
     const prefix: Statement[] = [];
-    const fields: TableField[] = [...pending.fields];
-    for (const nested of pending.nested) {
-      const child = nested.child;
-      if (!child.flushed && !this.hasMultipleTableReads(child)) {
-        fields.push({ ...nested.field, value: this.nestedLiteral(child, prefix) });
-      } else if (!child.flushed) {
-        // A child with multiple readers must keep its table identity.
-        prefix.push(...this.flushPending(child));
-        fields.push({ ...nested.field, value: ident(child.name ?? `r${child.register}`) });
-      } else {
-        fields.push({ ...nested.field, value: ident(child.name ?? `r${child.register}`) });
-      }
-    }
+    const fields = this.finishPendingFields(pending, prefix);
     // Constructors are SSA definitions too. A table created in one branch
     // must assign the join binding, rather than disappear in a branch local.
     const definition = this.proto.instructions.find(insn => insn.pc === pending.startPc);
@@ -2693,21 +2683,28 @@ class SourceBuilder {
 
   private nestedLiteral(pending: PendingTable, prefix: Statement[]): Expression {
     pending.flushed = true;
-    const fields: TableField[] = [...pending.fields];
-    for (const nested of pending.nested) {
-      const child = nested.child;
-      if (!child.flushed && !this.hasMultipleTableReads(child)) {
-        fields.push({ ...nested.field, value: this.nestedLiteral(child, prefix) });
-      } else if (!child.flushed) {
-        prefix.push(...this.flushPending(child));
-        fields.push({ ...nested.field, value: ident(child.name ?? `r${child.register}`) });
-      } else {
-        fields.push({ ...nested.field, value: ident(child.name ?? `r${child.register}`) });
-      }
-    }
+    const fields = this.finishPendingFields(pending, prefix);
     const definition = this.proto.instructions.find(insn => insn.pc === pending.startPc);
     const template = definition?.opcode === Opcode.DUPTABLE ? this.proto.constants[definition.d] : undefined;
     return { kind: "table", fields: normalizeArrayFields(restoreTemplateFieldOrder(fields, template, this.proto.constants)) };
+  }
+
+  private finishPendingFields(pending: PendingTable, prefix: Statement[]): TableField[] {
+    if (!pending.nested.length) return [...pending.fields];
+    const fields: TableField[] = [];
+    let next = 0;
+    for (const {before, child, field} of pending.nested) {
+      for (; next < before; next++) fields.push(pending.fields[next]!);
+      if (!child.flushed && !this.hasMultipleTableReads(child)) {
+        fields.push({ ...field, value: this.nestedLiteral(child, prefix) });
+      } else {
+        // A child with multiple readers must keep its table identity.
+        if (!child.flushed) prefix.push(...this.flushPending(child));
+        fields.push({ ...field, value: ident(child.name ?? `r${child.register}`) });
+      }
+    }
+    for (; next < pending.fields.length; next++) fields.push(pending.fields[next]!);
+    return fields;
   }
 
   private hasMultipleTableReads(pending: PendingTable): boolean {
@@ -2986,7 +2983,7 @@ class SourceBuilder {
           const nested = this.nestedChildOf(insn.a, pendingTable);
           if (nested) {
             this.removePureField(pendingTable, { key: this.readRegister(insn.c, insn), value: lit(null) });
-            pendingTable.nested.push({ field: { key: this.readRegister(insn.c, insn) }, child: nested });
+            pendingTable.nested.push({ before: pendingTable.fields.length, field: { key: this.readRegister(insn.c, insn) }, child: nested });
           } else if (this.mutableFieldValue(insn.a, insn)) {
             if (this.hasFutureSetList(pendingTable, insn.pc, true)) {
               this.addSnapshottedField(pendingTable,
@@ -3030,7 +3027,7 @@ class SourceBuilder {
           const nested = this.nestedChildOf(insn.a, pendingTable);
           if (nested) {
             this.removePureField(pendingTable, { ...fieldKey, value: lit(null) });
-            pendingTable.nested.push({ field: fieldKey, child: nested });
+            pendingTable.nested.push({ before: pendingTable.fields.length, field: fieldKey, child: nested });
           } else if (this.mutableFieldValue(insn.a, insn)) {
             if (this.hasFutureSetList(pendingTable, insn.pc, true)) {
               this.addSnapshottedField(pendingTable,
@@ -3075,7 +3072,7 @@ class SourceBuilder {
           const nested = this.nestedChildOf(insn.a, pendingTable);
           if (nested) {
             this.removePureField(pendingTable, { key: lit(insn.c + 1), value: lit(null) });
-            pendingTable.nested.push({ field: { key: lit(insn.c + 1) }, child: nested });
+            pendingTable.nested.push({ before: pendingTable.fields.length, field: { key: lit(insn.c + 1) }, child: nested });
           } else {
             this.addField(pendingTable, { key: lit(insn.c + 1), value: this.readRegister(insn.a, insn) });
           }
@@ -4246,6 +4243,10 @@ class SourceBuilder {
       pending.fields.length === 1 && pending.nested.length === 0 && old?.value.kind === "literal" && old.value.value === 0;
     if (old && !old.list && isPureValue(old.value) && (!mixedSpelling || reservation)) {
       pending.fields.splice(previous, 1);
+      // Replace entries rather than mutate them: speculative rollback
+      // snapshots share these records with the active builder.
+      if (pending.nested.length) pending.nested = pending.nested.map(nested =>
+        nested.before > previous ? { ...nested, before: nested.before - 1 } : nested);
     }
   }
 
