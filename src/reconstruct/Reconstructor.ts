@@ -3421,6 +3421,10 @@ class SourceBuilder {
         }
         // A call consumes the previous top and establishes its own results.
         this.openPacks.clear();
+        // Merged results belong to the outer scope before a generic-for or
+        // other consumer reads them. Keep the call and its arity in this arm.
+        if (typeof resultCount === "number" && resultCount > 1 &&
+            this.emitFixedResultPhis(insn, resultCount, expression, statements)) break;
         if (resultCount === 0) {
           // CALL consumes the callee slot. Keeping a NAMECALL placeholder
           // here lets a later phi initializer execute that method again.
@@ -3481,7 +3485,7 @@ class SourceBuilder {
           );
         } else {
           const count = insn.b - 1;
-          if (!this.emitFixedVarargPhis(insn, count, statements)) {
+          if (!this.emitFixedResultPhis(insn, count, { kind: "vararg" }, statements)) {
             const names: string[] = [];
             for (let i = 0; i < count; i++) {
               names.push(this.bindLocal(insn.a + i, insn.pc, i === 0 ? "first" : "value"));
@@ -4854,7 +4858,7 @@ class SourceBuilder {
   /** Fixed tuple producers can feed an outer join on only some result slots.
    * A branch-local shadow loses that value at the join. Keep the VM's single
    * parallel adjustment, including nil-filling and the original result order. */
-  private emitFixedVarargPhis(insn: DecodedInstruction, count: number, statements: Statement[]): boolean {
+  private emitFixedResultPhis(insn: DecodedInstruction, count: number, value: Expression, statements: Statement[]): boolean {
     const home = this.ir.cfg.blockOfPc.get(insn.pc);
     if (home === undefined || count < 1 || this.proto.locals.length > 0) return false;
     const slots = Array.from({length: count}, (_, i) => insn.a + i);
@@ -4883,7 +4887,7 @@ class SourceBuilder {
       return ident(owner);
     });
     if (fresh.length > 0) statements.push({kind: "local", names: fresh, values: []});
-    statements.push({kind: "assign", targets, values: [{kind: "vararg"}]});
+    statements.push({kind: "assign", targets, values: [value]});
     return true;
   }
 
