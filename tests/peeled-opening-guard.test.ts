@@ -80,3 +80,14 @@ it.each([["peeled-close-packet", 1], ["different-close-threshold", 2]] as const)
     expect(live.filter(i => i.opcode === Opcode.NEWCLOSURE)).toHaveLength(count);
   },
 );
+
+it.each([["peeled-inner-test", 1], ["observed-inner-test-bound", 2]] as const)(
+  "only restores a peeled inner test without an observable scratch write (%s)", (id, count) => {
+    const bytes = readFileSync(new URL(`./fixtures/peeled-inner-test/${id}.luauc`, import.meta.url));
+    const {module} = decodeBytecode(bytes, {opcodeEncoding: "official"});
+    const cfg = buildControlFlowGraph(normalizeControlFlow(module).prototypes[module.mainProtoId]!);
+    const live = cfg.blocks.filter(b => !b.unreachable).flatMap(b => b.instructions);
+    expect(live.filter(i => i.opcode === Opcode.LOADK && i.a === 4)).toHaveLength(count);
+    expect(live.filter(i => i.opcode === Opcode.JUMPBACK)).toHaveLength(1);
+  },
+);

@@ -1646,15 +1646,19 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
   // always selects that same body, and its scratch bound is killed there.
   const sameLiteralGuardOpening = (left:number,right:number,step:DecodedInstruction):boolean=>{
     const a=insns[left], b=insns[right];
-    if(a?.opcode!==Opcode.LOADN || b?.opcode!==Opcode.LOADN || a.rawWord!==b.rawWord ||
-       a.a<=step.a+2) return false;
+    if(!a || !b || (a.opcode!==Opcode.LOADN && a.opcode!==Opcode.LOADK) ||
+       a.rawWord!==b.rawWord || a.a<=step.a+2) return false;
+    const initial=resultOf(a,new Map(),proto);
+    if(typeof initial!=="number")return false;
     const guardAt=skip(left+1), body=skip(right+1);
     if(guardAt===undefined || body===undefined || guardAt===body) return false;
     const bound=insns[guardAt]!, test=insns[guardAt+1];
-    if(bound.opcode!==Opcode.LOADN || bound.a<=step.a+2 || bound.a===a.a ||
-       test?.opcode!==Opcode.JUMPIFNOTLT || test.a!==a.a || test.aux!==bound.a || a.d>=bound.d ||
-       skip(index.get(test.jumpTarget!))!==index.get(step.pc) || skip(guardAt+2)!==body ||
+    if((bound.opcode!==Opcode.LOADN && bound.opcode!==Opcode.LOADK) || bound.a<=step.a+2 || bound.a===a.a ||
+       test?.opcode!==Opcode.JUMPIFNOTLT || test.a!==a.a || test.aux!==bound.a || skip(guardAt+2)!==body ||
        insns.some(i=>i.capture?.type===CaptureType.REF && i.capture.source===bound.a)) return false;
+    const limit=resultOf(bound,new Map(),proto), other=skip(index.get(test.jumpTarget!));
+    if(typeof limit!=="number" || !(initial<limit) || other===undefined || other===body ||
+       (other!==index.get(step.pc) && !leadsToStep(insns[other]!,step)))return false;
     for(const i of insns.slice(body,body+5)){
       if(i.jumpTarget!==undefined || i.uses.includes(bound.a) || i.call ||
          i.capture || i.opcode===Opcode.RETURN || i.opcode===Opcode.NATIVECALL) return false;
@@ -1735,7 +1739,8 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
       matching = repeated ? candidates.filter(first => {
         const entry = match(first, step);
         return entry?.key === repeated.key && entry.tail === repeated.tail;
-      }) : candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step));
+      }) : candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step) ||
+        sameLiteralGuardOpening(first,repeatedAt,step));
     } else if (insns[repeatedAt]?.opcode === Opcode.DUPCLOSURE) {
       // The VM chooses the closure from this very same constant entry and
       // compares its environment to the current closure. Do not replace

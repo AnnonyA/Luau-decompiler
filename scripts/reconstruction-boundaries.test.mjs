@@ -403,6 +403,8 @@ test("peeled loop packets preserve values, ordered exits, and object identity", 
     ["peeled-move-guard", "peeled-move-guard-reversed", "26\tnil\n", false],
     ["peeled-close-packet", "peeled-close-packet", "11\t21\t31\tnil\n", true],
     ["peeled-close-packet", "different-close-threshold", "11\t31\t32\tnil\n", false],
+    ["peeled-inner-test", "peeled-inner-test", "315\tnil\n", true],
+    ["peeled-inner-test", "observed-inner-test-bound", "477\tnil\n", false],
   ]) {
     const originalPath = fileURLToPath(new URL(`../tests/fixtures/${family}/${id}.luauc`, import.meta.url));
     const original = run(bytecodeRunner, [originalPath]);
