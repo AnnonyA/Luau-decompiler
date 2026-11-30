@@ -1,4 +1,4 @@
-name: Rosetta 5 verification (7c56679)
+name: Rosetta 5 verification (e38373e)
 on:
   push:
     branches: [verification/rosetta5-7c56679]
@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 330
     env:
-      ENGINE: 7c56679b86bca1de326f5771fbc3f523557469a5
+      ENGINE: e38373ebe4de6672999b7a08badb414299666ffd
       ROSETTA: 5806735e41e6ecfe236991bc06bffabb35459dd7
       RAYON_NUM_THREADS: "4"
     steps:
@@ -53,7 +53,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rosetta5-7c56679
+          name: rosetta5-e38373e
           path: results/
           if-no-files-found: error
           retention-days: 30
