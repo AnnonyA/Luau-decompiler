@@ -115,3 +115,14 @@ it.each([["peeled-fixed-fastcall", 1], ["different-fastcall-guard-operand", 2]] 
     expect(new Set(live.filter(i => i.opcode === Opcode.JUMPIFNOTEQ).map(i => i.aux)).size).toBe(count);
   },
 );
+
+it.each([["peeled-subtraction", 1], ["peeled-subtraction-immediate", 1],
+  ["different-subtraction-operand", 2]] as const)(
+  "keeps exact subtraction before closing a per-iteration REF cell (%s)", (id, count) => {
+    const bytes = readFileSync(new URL(`./fixtures/peeled-subtraction/${id}.luauc`, import.meta.url));
+    const {module} = decodeBytecode(bytes, {opcodeEncoding: "official"});
+    const cfg = buildControlFlowGraph(normalizeControlFlow(module).prototypes[module.mainProtoId]!);
+    const live = cfg.blocks.filter(b => !b.unreachable).flatMap(b => b.instructions);
+    expect(live.filter(i => i.opcode === Opcode.SUB || i.opcode === Opcode.SUBK)).toHaveLength(count);
+  },
+);

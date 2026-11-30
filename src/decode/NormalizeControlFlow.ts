@@ -1329,6 +1329,7 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
     } else if (i.opcode !== Opcode.MOVE && i.opcode !== Opcode.LOADN && i.opcode !== Opcode.LOADK &&
         i.opcode !== Opcode.LOADKX && i.opcode !== Opcode.LOADNIL && i.opcode !== Opcode.ADD &&
         i.opcode !== Opcode.MULK && i.opcode !== Opcode.MUL && i.opcode !== Opcode.MINUS &&
+        i.opcode !== Opcode.SUB && i.opcode !== Opcode.SUBK &&
         i.opcode !== Opcode.SETTABLE && i.opcode !== Opcode.SETTABLEKS && i.opcode !== Opcode.CLOSEUPVALS &&
         (i.opcode !== Opcode.LOADB || i.c !== 0)) return undefined;
     return {end, identity: insns.slice(at,end).flatMap(x=>[x.rawWord,x.aux]).join(":"), significant};
@@ -1354,7 +1355,13 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
     for (let n=0;n<=12;n++) {
       const left=skip(f), right=skip(r);
       if (left === undefined || right === undefined) return false;
-      if (left === right) return !requireGuard && significant && left !== first && left !== repeated && leadsToStep(insns[left]!,step);
+      if (left === right) {
+        const common = insns[left]!;
+        // A shared per-iteration close must not also end cells from an
+        // enclosing scope. Leave those entry lanes in their original form.
+        if (common.opcode === Opcode.CLOSEUPVALS && common.a <= step.a + 2) return false;
+        return !requireGuard && significant && left !== first && left !== repeated && leadsToStep(common,step);
+      }
       if (significant && sameOpeningGuard(left,right,step)) return true;
       // Explicit transfers to the start of a packet are fine. Entry
       // through its middle is excluded by the individual packet proofs.
