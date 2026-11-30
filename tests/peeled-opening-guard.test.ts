@@ -70,3 +70,13 @@ it.each([["peeled-move-guard", 1], ["peeled-move-guard-reversed", 2]] as const)(
     expect(live.filter(i => i.opcode === Opcode.MOVE && i.a === 4 && i.b === 3)).toHaveLength(count);
   },
 );
+
+it.each([["peeled-close-packet", 1], ["different-close-threshold", 2]] as const)(
+  "only combines matching per-trip REF close thresholds (%s)", (id, count) => {
+    const bytes = readFileSync(new URL(`./fixtures/peeled-close-packet/${id}.luauc`, import.meta.url));
+    const {module} = decodeBytecode(bytes, {opcodeEncoding: "official"});
+    const cfg = buildControlFlowGraph(normalizeControlFlow(module).prototypes[module.mainProtoId]!);
+    const live = cfg.blocks.filter(b => !b.unreachable).flatMap(b => b.instructions);
+    expect(live.filter(i => i.opcode === Opcode.NEWCLOSURE)).toHaveLength(count);
+  },
+);

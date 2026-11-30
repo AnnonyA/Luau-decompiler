@@ -401,19 +401,22 @@ test("peeled loop packets preserve values, ordered exits, and object identity", 
     ["peeled-newtable", "different-newtable-negation", "-1\t-1\tfalse\tnil\n", false],
     ["peeled-move-guard", "peeled-move-guard", "6\tnil\n", true],
     ["peeled-move-guard", "peeled-move-guard-reversed", "26\tnil\n", false],
+    ["peeled-close-packet", "peeled-close-packet", "11\t21\t31\tnil\n", true],
+    ["peeled-close-packet", "different-close-threshold", "11\t31\t32\tnil\n", false],
   ]) {
     const originalPath = fileURLToPath(new URL(`../tests/fixtures/${family}/${id}.luauc`, import.meta.url));
     const original = run(bytecodeRunner, [originalPath]);
     assert.equal(original.toString(), trace);
     const bytes = await readFile(originalPath);
     const {module} = decodeBytecode(bytes, {opcodeEncoding: "official"});
-    const normalized = normalizeControlFlow(module).prototypes[module.mainProtoId];
+    const normalized = normalizeControlFlow(module);
+    const pack = index => {
+      const p = normalized.prototypes[index];
+      return {numParams: p.numParams, numUpvalues: p.numUpvalues, maxStackSize: p.maxStackSize,
+        constants: p.constants, instructions: Array.from(p.code), children: p.childProtoIds.map(pack)};
+    };
     const vm = join(temp, id + "-normalized.luauc");
-    await writeFile(vm, writeBytecode({
-      numParams: normalized.numParams, numUpvalues: normalized.numUpvalues,
-      maxStackSize: normalized.maxStackSize, constants: normalized.constants,
-      instructions: Array.from(normalized.code),
-    }, {version: 6, typesVersion: 1}));
+    await writeFile(vm, writeBytecode(pack(normalized.mainProtoId), {version: 6, typesVersion: 1}));
     assert.deepEqual(run(bytecodeRunner, [vm]), original);
     // The intentionally non-equivalent prefix still has two genuine entry
     // lanes. It is not eligible for this source reconstruction.
