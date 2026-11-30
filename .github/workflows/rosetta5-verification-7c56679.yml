@@ -1,4 +1,4 @@
-name: Rosetta 5 verification (990edba, serial)
+name: Rosetta 5 verification (8209bed, independent confirmations)
 on:
   push:
     branches: [verification/rosetta5-7c56679]
@@ -6,13 +6,13 @@ permissions:
   contents: read
 jobs:
   verify:
-    name: Official Quick and Full, first round (one worker)
+    name: Official Quick and Full, first round (two workers)
     runs-on: ubuntu-latest
     timeout-minutes: 330
     env:
-      ENGINE: 990edba96bf8f2e336f1738c6b22fd4346b77f06
+      ENGINE: 8209bedd42ad4d60f0b1e9da50b84e915c303737
       ROSETTA: 5806735e41e6ecfe236991bc06bffabb35459dd7
-      RAYON_NUM_THREADS: "1"
+      RAYON_NUM_THREADS: "2"
     outputs:
       quick: ${{ steps.first.outputs.quick }}
       full: ${{ steps.first.outputs.full }}
@@ -58,7 +58,7 @@ jobs:
           done
           exit "$rc"
           BASH
-      - name: Official Quick then Full (first complete serial run)
+      - name: Official Quick then Full (first complete run)
         id: first
         shell: bash
         run: |
@@ -73,20 +73,20 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rosetta5-990edba-serial-first
+          name: rosetta5-8209bed-verified-first
           path: results/round-1/
           if-no-files-found: error
           retention-days: 30
   confirm:
     needs: verify
     if: needs.verify.outputs.quick == 'true' || needs.verify.outputs.full == 'true'
-    name: Official Quick and Full, independent confirmation (one worker)
+    name: Official Quick and Full, independent confirmation (two workers)
     runs-on: ubuntu-latest
     timeout-minutes: 330
     env:
-      ENGINE: 990edba96bf8f2e336f1738c6b22fd4346b77f06
+      ENGINE: 8209bedd42ad4d60f0b1e9da50b84e915c303737
       ROSETTA: 5806735e41e6ecfe236991bc06bffabb35459dd7
-      RAYON_NUM_THREADS: "1"
+      RAYON_NUM_THREADS: "2"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -140,7 +140,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rosetta5-990edba-serial-confirmation
+          name: rosetta5-8209bed-verified-confirmation
           path: results/round-2/
           if-no-files-found: error
           retention-days: 30
