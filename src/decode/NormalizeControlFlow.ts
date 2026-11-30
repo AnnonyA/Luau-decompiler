@@ -34,7 +34,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
     const shared = factorClosedRepeatGate(factorPrivateConstructorArms(factorRefGuardArms(laidOutNormalized, module.prototypes)), module.prototypes);
     const ready = shareRepeatParityEntry(sharePeeledRepeatContinue(recoverCapturedLoopScratch(threadLiteralLatchEntry(shareStepLessPrepExit(foldStepLessLiteralPrep(shared))))));
-    const normalized = splitLinearOpenConsumer(shareRepeatTableTail(shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes)))))));
+    const normalized = splitLinearOpenConsumer(shareKnownFirstRepeatGuard(shareRepeatTableTail(shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes))))))));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
@@ -524,6 +524,85 @@ function shareRepeatTableTail(proto: Prototype): Prototype {
   const instructions=decodeCodeStream(code,proto.constants.length);
   const original=new Map(proto.instructions.map(i=>[i.pc,i.originalPc??i.pc]));
   for(const i of instructions)i.originalPc=original.get(i.pc);
+  return {...proto,code,instructions};
+}
+
+/** The first repeat iteration may bypass a guard that is false for its
+ * literal initial counter. Restore the common update/guard without adding
+ * effects on that lane: the extra numeric compare takes the same path and
+ * its scratch value is overwritten immediately. */
+function shareKnownFirstRepeatGuard(proto: Prototype): Prototype {
+  if(proto.locals.length || proto.feedback.length || !proto.instructions.some(i=>i.opcode===Opcode.JUMPIFEQ))return proto;
+  const cfg=buildControlFlowGraph(proto);
+  const pinned=new Set<number>(), refs=new Set<number>();
+  for(const i of proto.instructions){
+    if(i.capture?.type===CaptureType.REF)refs.add(i.capture.source);
+    if(i.jumpTarget!==undefined && (isFastCall(i.opcode)||i.opcode===Opcode.FINCONSTRUCT||i.opcode===Opcode.LOADB))
+      for(let pc=i.pc;pc<=i.jumpTarget;pc++)pinned.add(pc);
+  }
+  const hop=(id:number|undefined):number|undefined=>{
+    const seen=new Set<number>();
+    while(id!==undefined && !seen.has(id) && seen.size<8){
+      const b=cfg.blocks[id]!;
+      if(b.instructions.every(i=>i.opcode===Opcode.JUMP || i.opcode===Opcode.NOP) && b.successors.length===1){
+        seen.add(id); id=b.successors[0]; continue;
+      }
+      return id;
+    }
+    return undefined;
+  };
+  const reach=(from:number,to:number):boolean=>{
+    const todo=[from],seen=new Set<number>();
+    while(todo.length && seen.size<64){
+      const id=todo.pop()!;
+      if(id===to)return true;
+      if(seen.has(id))continue;
+      seen.add(id); todo.push(...cfg.blocks[id]!.successors);
+    }
+    return false;
+  };
+  let code:Uint32Array|undefined;
+  for(const guard of cfg.blocks){
+    const [one,inc,value,test]=guard.instructions;
+    if(guard.unreachable || guard.instructions.length!==4 || guard.successors.length!==2 ||
+       one?.opcode!==Opcode.LOADK || inc?.opcode!==Opcode.ADD || inc.a!==inc.b || inc.c!==one.a || inc.a===one.a ||
+       value?.opcode!==Opcode.LOADK || value.a!==one.a || test?.opcode!==Opcode.JUMPIFEQ ||
+       test.a!==inc.a || test.aux!==value.a || refs.has(inc.a) || refs.has(one.a) ||
+       guard.instructions.some(i=>pinned.has(i.pc)))continue;
+    const step=constant(proto.constants[one.d]), comparison=constant(proto.constants[value.d]);
+    const active=hop(guard.fallthrough), skipped=hop(guard.branch);
+    if(typeof step!=="number" || typeof comparison!=="number" || active===undefined ||
+       skipped===undefined || active===skipped || !reach(active,guard.id))continue;
+    const first=cfg.blocks[active]!.instructions[0];
+    if(!first || (first.opcode!==Opcode.GETGLOBAL && first.opcode!==Opcode.GETIMPORT) ||
+       first.a!==one.a)continue;
+    for(const entry of cfg.blocks){
+      if(entry.unreachable || entry.id===guard.id || entry.successors.length!==1 ||
+         hop(entry.successors[0])!==active || reach(guard.id,entry.id))continue;
+      let at=entry.instructions.length;
+      while(at>0 && (entry.instructions[at-1]!.opcode===Opcode.JUMP || entry.instructions[at-1]!.opcode===Opcode.NOP))at--;
+      const load=entry.instructions[at-2], add=entry.instructions[at-1];
+      if(load?.rawWord!==one.rawWord || add?.rawWord!==inc.rawWord ||
+         entry.instructions.slice(at-2).some(i=>pinned.has(i.pc)))continue;
+      const prior=entry.instructions.slice(0,at-2);
+      let initial=prior.length-1;
+      while(initial>=0 && !prior[initial]!.defs.includes(inc.a))initial--;
+      const init=prior[initial];
+      if(!init || (init.opcode!==Opcode.LOADK && init.opcode!==Opcode.LOADN) ||
+         prior.slice(initial+1).some(i=>i.call || i.opcode===Opcode.GETVARARGS))continue;
+      const start=resultOf(init,new Map(),proto);
+      if(typeof start!=="number" || start+step===comparison)continue;
+      const offset=guard.startPc-load.pc-1;
+      if(offset< -32768 || offset>32767)continue;
+      code??=proto.code.slice();
+      code.fill(0,load.pc,entry.endPc);
+      code[load.pc]=encodeAd(Opcode.JUMP,0,offset);
+    }
+  }
+  if(!code)return proto;
+  const instructions=decodeCodeStream(code,proto.constants.length);
+  const old=new Map(proto.instructions.map(i=>[i.pc,i.originalPc??i.pc]));
+  for(const i of instructions)i.originalPc=old.get(i.pc);
   return {...proto,code,instructions};
 }
 
