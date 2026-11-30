@@ -445,6 +445,13 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
   // in order; the guard's successors (including exits) are never rewritten.
   let guardCfg: ReturnType<typeof buildControlFlowGraph> | undefined;
   let guardDom: ReturnType<typeof computeDominators> | undefined;
+  const leadsToStep = (start: DecodedInstruction, step: DecodedInstruction): boolean => {
+    const cfg = guardCfg ??= buildControlFlowGraph(proto);
+    const dom = guardDom ??= computeDominators(cfg);
+    const head = cfg.blockOfPc.get(start.pc), latch = cfg.blockOfPc.get(step.pc);
+    return head !== undefined && latch !== undefined && !cfg.blocks[head]!.unreachable &&
+      !cfg.blocks[latch]!.unreachable && dom.dominates(head, latch);
+  };
   const refClosureGuard = (at: number, step: DecodedInstruction):
     {key: string; tail: number} | undefined => {
     const [create, cap, update, value] = insns.slice(at, at + 4);
@@ -460,11 +467,7 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
     const condition = insns[tail];
     if (condition?.opcode !== Opcode.JUMPIFLT || condition.a !== value.a ||
         condition.aux !== cap.capture.source || condition.jumpTarget === undefined) return undefined;
-    const cfg = guardCfg ??= buildControlFlowGraph(proto);
-    const dom = guardDom ??= computeDominators(cfg);
-    const head = cfg.blockOfPc.get(condition.pc), latch = cfg.blockOfPc.get(step.pc);
-    if (head === undefined || latch === undefined || cfg.blocks[head]!.unreachable ||
-        cfg.blocks[latch]!.unreachable || !dom.dominates(head, latch)) return undefined;
+    if (!leadsToStep(condition, step)) return undefined;
     return {key:[create.rawWord,cap.rawWord,update.rawWord,value.rawWord].join(":"), tail};
   };
   // Some peeled bodies create a fresh iteration cell and also borrow an
@@ -545,6 +548,21 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
     const tail=skip(landing);
     if (tail === undefined || insns[tail] !== step) return undefined;
     return {key:[lookup.rawWord,fast.rawWord,fast.aux,...fallback.flatMap(i=>[i.rawWord,i.aux]),call.rawWord].join(":"),tail};
+  };
+  // A FASTCALL1 may fall back to an open vararg call. Compare the
+  // entire packet, including dynamic top setup, rather than assuming the
+  // builtin always runs or treating the fallback as a fixed-arity CALL.
+  const openFastCall = (at: number, step: DecodedInstruction):
+    {key: string; tail: number} | undefined => {
+    const [constant, fast, callee, args, call] = insns.slice(at, at + 5);
+    if (!proto.isVararg || constant?.opcode !== Opcode.LOADK || fast?.opcode !== Opcode.FASTCALL1 ||
+        fast.b !== constant.a || fast.jumpTarget === undefined || callee?.opcode !== Opcode.GETIMPORT ||
+        args?.opcode !== Opcode.GETVARARGS || args.b !== 0 || call?.opcode !== Opcode.CALL ||
+        call.a !== callee.a || call.b !== 0 || call.c !== 2 || constant.a !== call.a + 1 || args.a !== call.a + 2 ||
+        index.get(fast.jumpTarget) !== at + 5 || insns.slice(at + 1, at + 5).some(i => targets.has(i.pc))) return undefined;
+    const tail = skip(at + 5);
+    if (tail === undefined || !leadsToStep(insns[tail]!, step)) return undefined;
+    return {key: [constant.rawWord, fast.rawWord, callee.rawWord, callee.aux, args.rawWord, call.rawWord].join(":"), tail};
   };
   const comparison = (at: number | undefined): string | undefined => {
     if (at === undefined) return undefined;
@@ -637,10 +655,12 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
         return entry?.key === repeated.key && entry.tail === repeated.tail;
       });
     } else if (insns[repeatedAt]?.opcode === Opcode.LOADK) {
-      const repeated = refClosureStore(repeatedAt, step);
+      const closure = refClosureStore(repeatedAt, step);
+      const match = closure ? refClosureStore : openFastCall;
+      const repeated = closure ?? match(repeatedAt, step);
       if (!repeated) continue;
       matching = candidates.filter(first => {
-        const entry = refClosureStore(first, step);
+        const entry = match(first, step);
         return entry?.key === repeated.key && entry.tail === repeated.tail;
       });
     } else if (insns[repeatedAt]?.opcode === Opcode.DUPCLOSURE) {
