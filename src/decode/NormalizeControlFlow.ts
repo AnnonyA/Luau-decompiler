@@ -2,6 +2,7 @@ import { isReservedKeyword } from "../reconstruct/Naming.js";
 import { findNaturalLoops, type NaturalLoop } from "../cfg/NaturalLoops.js";
 import { computeDominators } from "../cfg/Dominators.js";
 import { buildControlFlowGraph } from "../cfg/ControlFlowGraph.js";
+import { splitLoopEntryGuards } from "./LoopEntryGuards.js";
 import { layoutControlFlow } from "./ControlFlowLayout.js";
 import { decodeCodeStream, type DecodedInstruction } from "./DecodedInstruction.js";
 import { CaptureType, encodeAbc, encodeAd, encodeE, isFastCall, Opcode } from "./Opcode.js";
@@ -33,7 +34,8 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
     const shared = factorRefGuardArms(laidOutNormalized, module.prototypes);
-    const normalized = shareNumericLatchTests(linkInvariantNumericGuard(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(shared))), module.prototypes))));
+    const linked = shareNumericLatchTests(linkInvariantNumericGuard(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(shared))), module.prototypes))));
+    const normalized = splitLoopEntryGuards(linked);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });

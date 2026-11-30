@@ -1,0 +1,4 @@
+# The VM prints a final tab for an empty argument list.
+*.trace -text whitespace=-blank-at-eol
+*.luauc binary
+*.json text eol=lf

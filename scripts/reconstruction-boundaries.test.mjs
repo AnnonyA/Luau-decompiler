@@ -164,7 +164,7 @@ for (const [id, program] of Object.entries(programs)) {
 
 // These deliberately peeled CFGs are hand-assembled, so the original must
 // execute from the fixture bytes, not from an approximation in Luau.
-for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond"]) {
+for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "dual-entry"]) {
   test(`sealed control flow: ${id}`, async t => {
     const tempDir = await mkdtemp(join(tmpdir(), "luau-shared-call-"));
     t.after(() => rm(tempDir, { recursive: true, force: true }));
@@ -174,7 +174,7 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
       id === "paired-fresh" ? "paired-fresh-entry" : id === "ref-step" ? "ref-capture-step-entry" :
       id === "dup-step" ? "dup-template-step" : id === "ref-guard" ? "ref-before-shared-guard" :
       id === "open-fast-entry" ? "open-fastcall1-entry" : id === "fast-ref" ? "fastcall-ref-initializer" :
-      id === "ref-diamond" ? "ref-before-diamond-guard" : "shared-fixed-call";
+      id === "ref-diamond" ? "ref-before-diamond-guard" : id === "dual-entry" ? "dual-entry-loop" : "shared-fixed-call";
     const fixture = fileURLToPath(new URL(`../tests/fixtures/${family}/${id}.luauc`, import.meta.url));
     const bytes = await readFile(fixture);
     const run = (program, args) => {
@@ -200,6 +200,7 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
       ["12\tnil", ...Array(3).fill("fallback\t#\t10\tnil\ttail\tnil"), "21\tnil"].join("\n"));
     if (id === "fast-ref") assert.equal(original.toString("utf8").trimEnd(), "push\t11\tnil\npush\t12\tnil\npush\t13\tnil");
     if (id === "ref-diamond") assert.equal(original.toString("utf8").trimEnd(), "only-first\n8\t8\tnil\n8\t8\tnil");
+    if (id === "dual-entry") assert.equal(original.toString("utf8").trimEnd(), "2\tnil\n2\tnil\n3\tnil\n2\tnil");
     const output = decompile(bytes, {opcodeEncoding: "official"});
     assert.equal(output.ok, true, output.error);
     const sourcePath = join(tempDir, "recovered.luau"), binaryPath = join(tempDir, "recovered.luauc");

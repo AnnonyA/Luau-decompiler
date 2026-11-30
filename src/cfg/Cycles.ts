@@ -2,7 +2,7 @@ import type {ControlFlowGraph} from './ControlFlowGraph.js';
 
 /** Blocks in cyclic strongly connected components, including irreducible CFGs.
  * Iterative Kosaraju traversal keeps time linear and avoids host stack limits. */
-export function findCyclicBlocks(cfg: ControlFlowGraph): Set<number> {
+export function findCyclicComponents(cfg: ControlFlowGraph): number[][] {
   const visited = new Set<number>(), order: number[] = [];
   for (const root of cfg.blocks) {
     if (root.unreachable || visited.has(root.id)) continue;
@@ -23,7 +23,7 @@ export function findCyclicBlocks(cfg: ControlFlowGraph): Set<number> {
       }
     }
   }
-  const assigned = new Set<number>(), cyclic = new Set<number>();
+  const assigned = new Set<number>(), cyclic: number[][] = [];
   for (const root of order.reverse()) {
     if (assigned.has(root)) continue;
     const component: number[] = [], pending = [root];
@@ -39,7 +39,11 @@ export function findCyclicBlocks(cfg: ControlFlowGraph): Set<number> {
       }
     }
     if (component.length > 1 || cfg.blocks[root]!.successors.includes(root))
-      for (const id of component) cyclic.add(id);
+      cyclic.push(component);
   }
   return cyclic;
+}
+
+export function findCyclicBlocks(cfg: ControlFlowGraph): Set<number> {
+  return new Set(findCyclicComponents(cfg).flat());
 }
