@@ -1,6 +1,6 @@
 import { isReservedKeyword } from "../reconstruct/Naming.js";
 import { findNaturalLoops, type NaturalLoop } from "../cfg/NaturalLoops.js";
-import { computeDominators } from "../cfg/Dominators.js";
+import { computeDominators, computePostDominators } from "../cfg/Dominators.js";
 import { buildControlFlowGraph } from "../cfg/ControlFlowGraph.js";
 import { layoutControlFlow } from "./ControlFlowLayout.js";
 import { decodeCodeStream, type DecodedInstruction } from "./DecodedInstruction.js";
@@ -482,12 +482,27 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
       // bounded packet. Fixed frames keep every callee and effect in order.
       if (i.b === 0 || i.c === 0) return undefined;
       significant = true;
-    } else if (i.opcode === Opcode.GETGLOBAL || i.opcode === Opcode.GETIMPORT || i.opcode === Opcode.GETTABLEKS) {
+    } else if (i.opcode === Opcode.GETGLOBAL || i.opcode === Opcode.GETIMPORT ||
+        i.opcode === Opcode.GETTABLEKS || i.opcode === Opcode.GETTABLE) {
       significant = true; // may consult the environment or a metamethod
     } else if (i.opcode !== Opcode.MOVE && i.opcode !== Opcode.LOADN && i.opcode !== Opcode.LOADK &&
         i.opcode !== Opcode.LOADKX && i.opcode !== Opcode.LOADNIL && i.opcode !== Opcode.ADD &&
         i.opcode !== Opcode.MULK && i.opcode !== Opcode.SETTABLE && (i.opcode !== Opcode.LOADB || i.c !== 0)) return undefined;
     return {end, identity: insns.slice(at,end).flatMap(x=>[x.rawWord,x.aux]).join(":"), significant};
+  };
+  let openingPost: ReturnType<typeof computePostDominators> | undefined;
+  const sameOpeningGuard = (left: number, right: number, step: DecodedInstruction): boolean => {
+    const x=insns[left]!,y=insns[right]!;
+    if ((x.opcode!==Opcode.JUMPIF && x.opcode!==Opcode.JUMPIFNOT) || x.opcode!==y.opcode || x.a!==y.a) return false;
+    const xYes=skip(index.get(x.jumpTarget!)),yYes=skip(index.get(y.jumpTarget!));
+    const xNo=skip(left+1),yNo=skip(right+1);
+    if(xYes===undefined||xNo===undefined||xYes===xNo||xYes!==yYes||xNo!==yNo) return false;
+    const cfg=guardCfg??=buildControlFlowGraph(proto), post=openingPost??=computePostDominators(cfg);
+    const home=cfg.blockOfPc.get(y.pc);
+    if(home===undefined) return false;
+    const join=post.ipdom[home];
+    const firstOp=join===undefined||join<0?undefined:cfg.blocks[join]?.instructions[0];
+    return firstOp!==undefined && leadsToStep(firstOp,step);
   };
   const sharesPeeledOpening = (first: number, repeated: number, step: DecodedInstruction): boolean => {
     let f=first, r=repeated, significant=false;
@@ -495,6 +510,7 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
       const left=skip(f), right=skip(r);
       if (left === undefined || right === undefined) return false;
       if (left === right) return significant && left !== first && left !== repeated && leadsToStep(insns[left]!,step);
+      if (significant && sameOpeningGuard(left,right,step)) return true;
       // Explicit transfers to the start of a packet are fine. Entry
       // through its middle is excluded by the individual packet proofs.
       const a=openingPacket(left,step), b=openingPacket(right,step);
@@ -863,7 +879,8 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
         return entry?.key === repeated.key && entry.tail === repeated.tail;
       });
     } else if (insns[repeatedAt]?.opcode === Opcode.NAMECALL || insns[repeatedAt]?.opcode === Opcode.MULK ||
-        insns[repeatedAt]?.opcode === Opcode.GETIMPORT) {
+        insns[repeatedAt]?.opcode === Opcode.GETIMPORT || insns[repeatedAt]?.opcode === Opcode.LOADN ||
+        insns[repeatedAt]?.opcode === Opcode.LOADB) {
       matching = candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step));
     } else if (insns[repeatedAt]?.opcode === Opcode.FASTCALL2 || insns[repeatedAt]?.opcode === Opcode.FASTCALL2K) {
       const repeated = fastRefInitializer(repeatedAt, step);
@@ -873,11 +890,10 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
       }) : candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step));
     } else if (insns[repeatedAt]?.opcode === Opcode.GETTABLE) {
       const repeated = indexedFastCall(repeatedAt, step);
-      if (!repeated) continue;
-      matching = candidates.filter(first => {
+      matching = repeated ? candidates.filter(first => {
         const entry = indexedFastCall(first, step);
         return entry?.key === repeated.key && entry.tail === repeated.tail;
-      });
+      }) : candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step));
     } else {
       const repeated = packet(repeatedAt);
       if (!repeated) continue;

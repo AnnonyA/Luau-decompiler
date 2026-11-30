@@ -1,0 +1,35 @@
+import {expect,it} from "vitest";
+import {buildControlFlowGraph} from "../src/cfg/ControlFlowGraph.ts";
+import {normalizeControlFlow} from "../src/decode/NormalizeControlFlow.ts";
+import {BuiltinFunction} from "../src/decode/Opcode.ts";
+import {abc,ad,decode,importConst,Opcode,proto,strings} from "./helpers.ts";
+
+it.each(["same","different taken","different predicate","different fallback","poll"] as const)(
+  "retains both ordered exits of a copied opening guard (%s)",variant=>{
+    const packet=(second:boolean)=>[
+      abc(Opcode.LOADB,6,1),abc(Opcode.FASTCALL2K,BuiltinFunction.RAWEQUAL,3,5),0,
+      abc(Opcode.MOVE,5,second&&variant==="different fallback"?2:3),ad(Opcode.LOADK,6,0),
+      ad(Opcode.GETIMPORT,4,2),0x40100000,abc(Opcode.CALL,4,3,2),
+    ];
+    const {module}=decode(proto({maxStackSize:7,constants:[{kind:"number",value:1},...strings("rawequal"),importConst(["rawequal"])],instructions:[
+      ad(Opcode.LOADN,0,0),ad(Opcode.LOADN,1,3),ad(Opcode.LOADN,2,1),ad(Opcode.LOADN,3,1),ad(Opcode.FORNPREP,1,23),
+      ...packet(false),ad(Opcode.JUMPIFNOT,4,1),ad(Opcode.JUMP,0,1),abc(Opcode.ADDK,0,0,0),ad(Opcode.FORNLOOP,1,1),ad(Opcode.JUMP,0,10),
+      ...packet(true),ad(variant==="different predicate"?Opcode.JUMPIF:Opcode.JUMPIFNOT,4,variant==="different taken"?-11:-12),
+      ad(variant==="poll"?Opcode.JUMPBACK:Opcode.JUMP,0,-12),abc(Opcode.RETURN,0,2),
+    ]}));
+    const cfg=buildControlFlowGraph(normalizeControlFlow(module).prototypes[module.mainProtoId]!);
+    const live=cfg.blocks.filter(b=>!b.unreachable).flatMap(b=>b.instructions);
+    expect(live.filter(i=>i.opcode===Opcode.FASTCALL2K)).toHaveLength(variant==="same"?1:2);
+    expect(live.some(i=>i.opcode===Opcode.JUMPBACK)).toBe(variant==="poll");
+  },
+);
+it.each(["same","different table"] as const)("keeps copied indexed reads exact (%s)",variant=>{
+  const {module}=decode(proto({maxStackSize:7,numParams:1,instructions:[
+    ad(Opcode.LOADN,6,0),ad(Opcode.LOADN,1,3),ad(Opcode.LOADN,2,1),ad(Opcode.LOADN,3,1),ad(Opcode.FORNPREP,1,6),
+    abc(Opcode.GETTABLE,4,0,3),abc(Opcode.ADD,6,6,4),ad(Opcode.FORNLOOP,1,1),ad(Opcode.JUMP,0,2),
+    abc(Opcode.GETTABLE,4,variant==="different table"?5:0,3),ad(Opcode.JUMP,0,-5),abc(Opcode.RETURN,6,2),
+  ]}));
+  const cfg=buildControlFlowGraph(normalizeControlFlow(module).prototypes[module.mainProtoId]!);
+  expect(cfg.blocks.filter(b=>!b.unreachable).flatMap(b=>b.instructions).filter(i=>i.opcode===Opcode.GETTABLE))
+    .toHaveLength(variant==="same"?1:2);
+});
