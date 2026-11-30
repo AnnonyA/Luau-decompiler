@@ -2842,6 +2842,40 @@ class SourceBuilder {
     return statements;
   }
 
+  /** An already materialized empty table in a simple diamond can be
+   * replaced by the arm's completed list only when no operation has
+   * observed the original identity, on either path. */
+  private privateOpenListOwner(sink: DecodedInstruction): string | undefined {
+    if (sink.c !== 0 || sink.aux !== 1 || sink.b <= sink.a) return undefined;
+    const owner = this.env.get(sink.a);
+    if (!owner?.name || !owner.pinned || owner.alias || owner.forwardRef || !this.isDeclaredInScope(owner.name)) return undefined;
+    const cfg=this.ir.cfg, home=cfg.blockOfPc.get(sink.pc);
+    const id=home===undefined?undefined:this.ir.ssa.useAt.get(`${home}:${sink.pc}:${sink.a}`);
+    const value=id===undefined?undefined:this.ir.ssa.values[id];
+    const alloc=value?.instruction;
+    if (!value || alloc?.opcode!==Opcode.NEWTABLE || alloc.a!==sink.a ||
+        this.referenceCaptureCanReach(sink.a,sink.pc)) return undefined;
+    const guard=cfg.blocks[value.block]!;
+    if (guard.successors.length!==2 || !guard.successors.includes(home!)) return undefined;
+    const observes=(i:DecodedInstruction)=>i.uses.includes(sink.a)||i.defs.includes(sink.a)||
+      (i.call?.argumentCount==="multret" && i.a<sink.a) ||
+      (i.call?.resultCount==="multret" && i.a<=sink.a) ||
+      (i.opcode===Opcode.GETVARARGS && i.b===0 && i.a<=sink.a) ||
+      (i.opcode===Opcode.SETLIST && i.c===0 && i.b<=sink.a);
+    if(guard.instructions.some(i=>i.pc>alloc.pc && observes(i)))return undefined;
+    const arms=guard.successors.map(id=>cfg.blocks[id]!);
+    if(arms.some(b=>b.unreachable || b.predecessors.length!==1 || b.predecessors[0]!==guard.id ||
+        b.successors.length!==1 || b.successors[0]!==arms[0]!.successors[0]))return undefined;
+    for(const b of arms){
+      const found=b.instructions.findIndex(observes), consumer=b.instructions[found];
+      if(consumer?.opcode!==Opcode.SETLIST || consumer.a!==sink.a || consumer.c!==0 ||
+         consumer.aux!==1 || consumer.b<=sink.a ||
+         b.instructions.slice(found+1).some(i=>i.opcode!==Opcode.JUMP && i.opcode!==Opcode.NOP))return undefined;
+      if(b.id===home && consumer!==sink)return undefined;
+    }
+    return owner.name;
+  }
+
   private hasFutureSetList(pending: PendingTable, fromPc: number, openOnly = false): boolean {
     let id = this.ir.cfg.blockOfPc.get(fromPc);
     const seen = new Set<number>();
@@ -3448,7 +3482,10 @@ class SourceBuilder {
           });
           break;
         }
-        statements.push(...this.define(insn.a, { kind: "table", fields: normalizeArrayFields(fields) }, insn, true));
+        const replacement: Expression={kind:"table",fields:normalizeArrayFields(fields)};
+        const owner=this.privateOpenListOwner(insn);
+        if(owner) statements.push({kind:"assign",targets:[ident(owner)],values:[replacement]});
+        else statements.push(...this.define(insn.a,replacement,insn,true));
         break;
       }
       case Opcode.AND:
