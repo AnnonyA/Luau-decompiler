@@ -1,4 +1,4 @@
-name: Rosetta 5 Hard Quick and earlier tiers (149c23c)
+name: Rosetta 5 Hard Full baseline (149c23c)
 on:
   push:
     branches: [verification/rosetta5-7c56679]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   baseline:
-    name: Official Hard Quick followed by the existing Quick and Full tiers
+    name: Official complete Hard Full with exact inputs
     runs-on: ubuntu-latest
     timeout-minutes: 330
     env:
@@ -28,7 +28,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Build pinned Hard Quick candidate
+      - name: Build pinned Hard Full baseline
         working-directory: engine
         run: npm ci && npm run build
       - name: Build unchanged official Rosetta
@@ -41,9 +41,9 @@ jobs:
           test "$(git -C engine rev-parse HEAD)" = "$ENGINE"
           test "$(git -C rosetta5 rev-parse HEAD)" = "$ROSETTA"
           unset ROSETTA_TRANSFORM_OFF ROSETTA_TRANSFORM_ONLY LUAU_DECOMPILE_OPTS
-          mkdir -p "$GITHUB_WORKSPACE/results/hard-quick" "$GITHUB_WORKSPACE/inputs"
+          mkdir -p "$GITHUB_WORKSPACE/results/hard-full" "$GITHUB_WORKSPACE/inputs"
           export INPUTS="$GITHUB_WORKSPACE/inputs" ENGINE_CLI="$GITHUB_WORKSPACE/engine/dist/cli.js"
-          out="$GITHUB_WORKSPACE/results/hard-quick"
+          out="$GITHUB_WORKSPACE/results/hard-full"
           printf 'engine=%s\nrosetta=%s\nnode=%s\nworkers=%s\n' "$ENGINE" "$ROSETTA" "$(node -v)" "$RAYON_NUM_THREADS" > "$out/provenance.txt"
           cat > "$RUNNER_TEMP/save-and-decompile" <<'BASH'
           #!/usr/bin/env bash
@@ -56,40 +56,21 @@ jobs:
           exec node "$ENGINE_CLI" decompile "$input"
           BASH
           chmod +x "$RUNNER_TEMP/save-and-decompile"
-          rosetta5/target/release/rosetta bench --tier hard-quick --decompiler "luvex=$RUNNER_TEMP/save-and-decompile {}" --version "luvex=$ENGINE" --gallery --out "$out" |& tee "$out/run.log"
-          jq -er '"\(.suite.tier): \(.score.passed)/\(.score.total) [\(.suite.hash)]"' "$out/luvex-hard-quick.json" >> "$GITHUB_STEP_SUMMARY"
+          rosetta5/target/release/rosetta bench --tier hard-full --decompiler "luvex=$RUNNER_TEMP/save-and-decompile {}" --version "luvex=$ENGINE" --gallery --out "$out" |& tee "$out/run.log"
+          jq -er '"\(.suite.tier): \(.score.passed)/\(.score.total) [\(.suite.hash)]"' "$out/luvex-hard-full.json" >> "$GITHUB_STEP_SUMMARY"
+          find "$INPUTS" -maxdepth 1 -type f -name '*.luauc' -printf '%f\t%s\n' | LC_ALL=C sort > "$out/captured-inputs.tsv"
+          wc -l "$out/captured-inputs.tsv" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rosetta5-149c23c-hard-quick-report
-          path: results/hard-quick/
+          name: rosetta5-149c23c-hard-full-report
+          path: results/hard-full/
           if-no-files-found: error
           retention-days: 30
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rosetta5-149c23c-hard-quick-exact-inputs
+          name: rosetta5-149c23c-hard-full-exact-inputs
           path: inputs/
           if-no-files-found: error
           retention-days: 14
-      - name: Run official Quick and Full sequentially
-        shell: bash
-        run: |
-          set -euo pipefail
-          unset ROSETTA_TRANSFORM_OFF ROSETTA_TRANSFORM_ONLY LUAU_DECOMPILE_OPTS
-          export ENGINE_CLI="$GITHUB_WORKSPACE/engine/dist/cli.js"
-          out="$GITHUB_WORKSPACE/results/hard-quick"
-          for tier in quick full; do
-            check="$GITHUB_WORKSPACE/results/$tier"
-            mkdir -p "$check"
-            cp "$out/provenance.txt" "$check/provenance.txt"
-            rosetta5/target/release/rosetta bench --tier "$tier" --decompiler "luvex=node $ENGINE_CLI decompile {}" --version "luvex=$ENGINE" --gallery --out "$check" |& tee "$check/run.log"
-            jq -er '"\(.suite.tier): \(.score.passed)/\(.score.total) [\(.suite.hash)]"' "$check/luvex-$tier.json" >> "$GITHUB_STEP_SUMMARY"
-          done
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: rosetta5-149c23c-complete-tier-reports
-          path: results/
-          if-no-files-found: error
-          retention-days: 30
