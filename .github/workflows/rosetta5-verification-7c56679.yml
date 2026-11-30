@@ -1,4 +1,4 @@
-name: Rosetta 5 Hard Full candidate (1b5658f)
+name: Rosetta 5 release verification (1b5658f)
 on:
   push:
     branches: [verification/rosetta5-7c56679]
@@ -6,9 +6,13 @@ permissions:
   contents: read
 jobs:
   baseline:
-    name: Official complete Hard Full with exact inputs
+    name: Official complete ${{ matrix.tier }}
     runs-on: ubuntu-latest
     timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        tier: [quick, full, hard-quick, obfuscated]
     env:
       ENGINE: 1b5658f9541ed5d81047d0de1486a6d42f947241
       ROSETTA: 5806735e41e6ecfe236991bc06bffabb35459dd7
@@ -28,59 +32,30 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Build pinned Hard Full candidate
+      - name: Build pinned release candidate
         working-directory: engine
         run: npm ci && npm run build
       - name: Build unchanged official Rosetta
         working-directory: rosetta5
         run: cargo build --release --locked
-      - name: Run official complete tier and preserve exact input bytes
+
+      - name: Run unchanged official tier
+        env:
+          TIER: ${{ matrix.tier }}
         shell: bash
         run: |
           set -euo pipefail
           test "$(git -C engine rev-parse HEAD)" = "$ENGINE"
           test "$(git -C rosetta5 rev-parse HEAD)" = "$ROSETTA"
           unset ROSETTA_TRANSFORM_OFF ROSETTA_TRANSFORM_ONLY LUAU_DECOMPILE_OPTS
-          mkdir -p "$GITHUB_WORKSPACE/results/hard-full" "$GITHUB_WORKSPACE/inputs" "$RUNNER_TEMP/output-fingerprints"
-          export OUTPUT_FINGERPRINTS="$RUNNER_TEMP/output-fingerprints"
-          export INPUTS="$GITHUB_WORKSPACE/inputs" ENGINE_CLI="$GITHUB_WORKSPACE/engine/dist/cli.js"
-          out="$GITHUB_WORKSPACE/results/hard-full"
+          mkdir -p "results/$TIER"
+          out="results/$TIER"
           printf 'engine=%s\nrosetta=%s\nnode=%s\nworkers=%s\n' "$ENGINE" "$ROSETTA" "$(node -v)" "$RAYON_NUM_THREADS" > "$out/provenance.txt"
-          cat > "$RUNNER_TEMP/save-and-decompile" <<'BASH'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          input="$1"
-          read -r digest _ < <(sha256sum "$input")
-          tmp="$INPUTS/.$digest.$$"
-          cp "$input" "$tmp"
-          mv -f "$tmp" "$INPUTS/$digest.luauc"
-          render="$(mktemp "$OUTPUT_FINGERPRINTS/.output.XXXXXX")"
-          trap 'rm -f "$render"' EXIT
-          status=0
-          node "$ENGINE_CLI" decompile "$input" | tee "$render" || status=${PIPESTATUS[0]}
-          python3 -c 'import hashlib,sys; b=open(sys.argv[1],"rb").read(12288); print(hashlib.sha256(b.rstrip(b"\n") if len(b)<12288 else b).hexdigest())' "$render" > "$OUTPUT_FINGERPRINTS/$digest.$.sha256"
-          exit "$status"
-          BASH
-          chmod +x "$RUNNER_TEMP/save-and-decompile"
-          rosetta5/target/release/rosetta bench --tier hard-full --decompiler "luvex=$RUNNER_TEMP/save-and-decompile {}" --version "luvex=$ENGINE" --gallery --out "$out" |& tee "$out/run.log"
-          jq -er '"\(.suite.tier): \(.score.passed)/\(.score.total) [\(.suite.hash)]"' "$out/luvex-hard-full.json" >> "$GITHUB_STEP_SUMMARY"
-          find "$INPUTS" -maxdepth 1 -type f -name '*.luauc' -printf '%f\t%s\n' | LC_ALL=C sort > "$out/captured-inputs.tsv"
-          wc -l "$out/captured-inputs.tsv" >> "$GITHUB_STEP_SUMMARY"
-          for f in "$OUTPUT_FINGERPRINTS/"*.sha256; do
-            name="${f##*/}"
-            printf '%s\t%s\n' "${name%%.*}" "$(cat "$f")"
-          done | LC_ALL=C sort -u > "$out/output-to-input-sha256.tsv"
+          rosetta5/target/release/rosetta bench --tier "$TIER" --decompiler "luvex=node $GITHUB_WORKSPACE/engine/dist/cli.js decompile {}" --version "luvex=$ENGINE" --gallery --out "$out" |& tee "$out/run.log"
+          jq -er '"\(.suite.tier): \(.score.passed)/\(.score.total) [\(.suite.hash)]"' "$out/luvex-$TIER.json" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: rosetta5-1b5658f-hard-full-report
-          path: results/hard-full/
+          name: rosetta5-1b5658f-${{ matrix.tier }}-release
+          path: results/${{ matrix.tier }}/
           if-no-files-found: error
           retention-days: 30
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: rosetta5-1b5658f-hard-full-exact-inputs
-          path: inputs/
-          if-no-files-found: error
-          retention-days: 14
