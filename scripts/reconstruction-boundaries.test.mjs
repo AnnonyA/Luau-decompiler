@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { decodeBytecode } from "../dist/decode/Decoder.js";
-import { linkNumericStepEntries } from "../dist/decode/NormalizeControlFlow.js";
+import { linkNumericStepEntries, normalizeControlFlow } from "../dist/decode/NormalizeControlFlow.js";
 import { writeBytecode } from "../dist/decode/BytecodeWriter.js";
 import { decompile } from "../dist/decompile.js";
 import { compareTraces, runSemanticProfile } from "./bench-semantic.mjs";
@@ -376,4 +376,43 @@ test("sealed numeric step entry retains VM results and poll", async t => {
   const before = await run("before", original);
   assert.equal(before.toString("utf8").trimEnd(), "3\tnil");
   assert.deepEqual(await run("after", repacked), before);
+});
+
+// The repeated entry either recreates the same table packet or supplies a
+// different element. Always run the exact original and normalized bytes.
+test("peeled table allocations preserve their values and object identity", async t => {
+  const temp = await mkdtemp(join(tmpdir(), "luau-peeled-newtable-"));
+  t.after(() => rm(temp, {recursive: true, force: true}));
+  const run = (file, args) => {
+    const result = spawnSync(file, args, {timeout: 15000});
+    assert.equal(result.status, 0, result.error?.message ?? result.stderr?.toString());
+    return result.stdout;
+  };
+  const bytecodeRunner = process.env.LUAU_BYTECODE_RUNNER;
+  for (const [id, value] of [["peeled-newtable", 2], ["different-newtable-input", 99]]) {
+    const originalPath = fileURLToPath(new URL(`../tests/fixtures/peeled-newtable/${id}.luauc`, import.meta.url));
+    const original = run(bytecodeRunner, [originalPath]);
+    assert.equal(original.toString(), `1\t${value}\tfalse\tnil\n`);
+    const bytes = await readFile(originalPath);
+    const {module} = decodeBytecode(bytes, {opcodeEncoding: "official"});
+    const normalized = normalizeControlFlow(module).prototypes[module.mainProtoId];
+    const vm = join(temp, id + "-normalized.luauc");
+    await writeFile(vm, writeBytecode({
+      numParams: normalized.numParams, numUpvalues: normalized.numUpvalues,
+      maxStackSize: normalized.maxStackSize, constants: normalized.constants,
+      instructions: Array.from(normalized.code),
+    }, {version: 6, typesVersion: 1}));
+    assert.deepEqual(run(bytecodeRunner, [vm]), original);
+    // The intentionally non-equivalent prefix still has two genuine entry
+    // lanes. It is not eligible for this source reconstruction.
+    if (value === 99) continue;
+    const output = decompile(bytes, {opcodeEncoding: "official"});
+    assert.equal(output.ok, true, JSON.stringify(output.error));
+    const source = join(temp, id + ".luau"), recompiled = join(temp, id + ".luauc");
+    await writeFile(source, output.source);
+    for (const opt of [0, 1, 2]) {
+      await writeFile(recompiled, run(process.env.LUAU_COMPILE, ["--binary", `-O${opt}`, "-g1", source]));
+      assert.deepEqual(run(bytecodeRunner, [recompiled]), original, `O${opt}`);
+    }
+  }
 });

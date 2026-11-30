@@ -1265,6 +1265,10 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
           call.c === 0 || targets.has(call.pc)) return undefined;
       end++;
       significant = true;
+    } else if (i.opcode === Opcode.NEWTABLE) {
+      // A fresh allocation remains a fresh allocation on every entry.
+      // Compare the target register and complete size hint (including AUX).
+      significant = true;
     } else if (i.opcode === Opcode.CALL) {
       // Without a proved producer the open end of a call does not fit this
       // bounded packet. Fixed frames keep every callee and effect in order.

@@ -33,3 +33,23 @@ it.each(["same","different table"] as const)("keeps copied indexed reads exact (
   expect(cfg.blocks.filter(b=>!b.unreachable).flatMap(b=>b.instructions).filter(i=>i.opcode===Opcode.GETTABLE))
     .toHaveLength(variant==="same"?1:2);
 });
+
+it.each(["same", "different value", "different allocation AUX"] as const)(
+  "only shares a byte-identical new table entry packet (%s)", variant => {
+    const packet = (second: boolean) => [
+      abc(Opcode.NEWTABLE, 4), second && variant === "different allocation AUX" ? 2 : 1,
+      second && variant === "different value" ? ad(Opcode.LOADN, 5, 99) : abc(Opcode.MOVE, 5, 3),
+    ];
+    const {module} = decode(proto({maxStackSize: 6, instructions: [
+      abc(Opcode.NEWTABLE, 0), 2,
+      ad(Opcode.LOADN, 1, 2), ad(Opcode.LOADN, 2, 1), ad(Opcode.LOADN, 3, 1),
+      ad(Opcode.FORNPREP, 1, 12), ...packet(false),
+      abc(Opcode.SETLIST, 4, 5, 2), 1, abc(Opcode.SETTABLE, 4, 0, 3),
+      ad(Opcode.FORNLOOP, 1, 1), ad(Opcode.JUMP, 0, 4), ...packet(true),
+      ad(Opcode.JUMP, 0, -9), abc(Opcode.RETURN, 0, 2),
+    ]}));
+    const cfg = buildControlFlowGraph(normalizeControlFlow(module).prototypes[module.mainProtoId]!);
+    expect(cfg.blocks.filter(b => !b.unreachable).flatMap(b => b.instructions)
+      .filter(i => i.opcode === Opcode.NEWTABLE && i.a === 4)).toHaveLength(variant === "same" ? 1 : 2);
+  },
+);
