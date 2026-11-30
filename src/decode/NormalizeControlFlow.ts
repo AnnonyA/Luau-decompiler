@@ -510,10 +510,58 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
         if (!group) candidates.set(key, [idx]);
         else if (group.length <= 24) group.push(idx);
       }
+      // A peeled first iteration may duplicate the accumulator update and
+      // iterator CALL but use the same result copies and exit/latch afterward.
+      // Pair the entire prefix, including the observable call; only ordinary
+      // JUMPs or NOPs may connect it to the common suffix.
+      const plainPrefixPc = (start: number | undefined): number | undefined => {
+        let pc = start;
+        for (let steps = 0; pc !== undefined && steps < 20; steps++) {
+          const at = indexOf.get(pc);
+          if (at === undefined || shortWindowPcs.has(pc) || pinned.has(pc)) return undefined;
+          const insn = original[at]!;
+          if (insn.opcode === Opcode.JUMP && rewritten[at]!.opcode === Opcode.JUMP) { pc = insn.jumpTarget; continue; }
+          if (insn.opcode === Opcode.NOP && rewritten[at]!.opcode === Opcode.NOP) { pc = original[at + 1]?.pc; continue; }
+          if (insn.opcode === Opcode.JUMPX || insn.opcode === Opcode.JUMPBACK) return undefined;
+          return pc;
+        }
+        return undefined;
+      };
+      const matchesIteratorPrefix = (start: number, other: number): boolean => {
+        let left: number | undefined = start, right: number | undefined = other;
+        for (let step = 0; step < 14; step++) {
+          if (left === undefined || right === undefined || left === right) return false;
+          const li = indexOf.get(left)!, ri = indexOf.get(right)!;
+          const l = original[li]!, r = original[ri]!;
+          if (l.rawWord !== r.rawWord || l.aux !== r.aux ||
+              l.opcode !== rewritten[li]!.opcode || r.opcode !== rewritten[ri]!.opcode) return false;
+          left = plainPrefixPc(original[li + 1]?.pc);
+          right = plainPrefixPc(original[ri + 1]?.pc);
+          if (step === 0) continue; // verified accumulator operation by caller
+          if (l.opcode === Opcode.CALL) {
+            // Also allow the result call itself to be shared after the moves.
+            return l.b > 1 && l.c > 2 && left !== undefined && left === right;
+          }
+          if (l.opcode !== Opcode.MOVE) return false;
+          if (left !== undefined && left === right) {
+            const call = original[indexOf.get(left)!]!;
+            return call.opcode === Opcode.CALL && call.b > 1 && call.c > 2;
+          }
+        }
+        return false;
+      };
       for (const head of heads) {
         const idx = indexOf.get(head);
         if (idx === undefined || shortWindowPcs.has(head)) continue;
         const h = rewritten[idx]!;
+        if ((h.opcode === Opcode.MUL || h.opcode === Opcode.ADD || h.opcode === Opcode.SUB) && h.a === h.b &&
+            original[idx]!.rawWord === h.rawWord) {
+          const entries = candidates.get(opcodeKey(h));
+          if (entries && entries.length <= 24) for (const at of entries) {
+            const candidate = rewritten[at]!;
+            if (matchesIteratorPrefix(head, candidate.pc)) redirectEntry(candidate.pc, head);
+          }
+        }
         // Limit this second proof to a guarded pre-test. A repeat body's
         // first real effects must not be moved into a pre-test region.
         const prefix = new Set([Opcode.LOADNIL, Opcode.LOADB, Opcode.LOADN, Opcode.LOADK, Opcode.LOADKX,
