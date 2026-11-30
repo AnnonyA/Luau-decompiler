@@ -33,7 +33,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
     const shared = factorClosedRepeatGate(factorPrivateConstructorArms(factorRefGuardArms(laidOutNormalized, module.prototypes)), module.prototypes);
-    const ready = threadLiteralLatchEntry(shareStepLessPrepExit(shared));
+    const ready = threadLiteralLatchEntry(shareStepLessPrepExit(foldStepLessLiteralPrep(shared)));
     const normalized = shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes)))));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
@@ -250,6 +250,38 @@ function linkEquivalentNestedGuard(proto: Prototype): Prototype {
     return {...proto, code, instructions};
   }
   return proto;
+}
+
+/** An optimized FORNPREP can retain the one possible trip after the
+ * matching FORNLOOP is gone. Literal numeric operands never coerce and do
+ * not change the register slots, so its comparison may become a plain edge. */
+function foldStepLessLiteralPrep(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length) return proto;
+  const stepped = new Set(proto.instructions.filter(i => i.opcode === Opcode.FORNLOOP).map(i => i.a));
+  if (!proto.instructions.some(i => i.opcode === Opcode.FORNPREP && !stepped.has(i.a))) return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const pinned = new Set<number>();
+  for (const i of proto.instructions) if (i.jumpTarget !== undefined &&
+      (isFastCall(i.opcode) || i.opcode === Opcode.FINCONSTRUCT))
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  let code: Uint32Array | undefined;
+  for (const b of cfg.blocks) {
+    const prep = b.instructions.at(-1);
+    if (b.unreachable || prep?.opcode !== Opcode.FORNPREP || stepped.has(prep.a) ||
+        prep.jumpTarget === undefined || pinned.has(prep.pc) || b.instructions.length < 4) continue;
+    const inputs = b.instructions.slice(-4, -1);
+    if (inputs.some(i => pinned.has(i.pc) || (i.opcode !== Opcode.LOADN && i.opcode !== Opcode.LOADK))) continue;
+    const values = new Map(inputs.map(i => [i.a,resultOf(i,new Map(),proto)]));
+    const [limit, step, index] = [values.get(prep.a), values.get(prep.a+1), values.get(prep.a+2)];
+    if (typeof limit !== "number" || typeof step !== "number" || typeof index !== "number") continue;
+    const enters = step > 0 ? index <= limit : limit <= index;
+    code ??= proto.code.slice();
+    code[prep.pc] = enters ? encodeAbc(Opcode.NOP,0,0,0) : encodeAd(Opcode.JUMP,0,prep.jumpTarget-prep.pc-1);
+  }
+  if (!code) return proto;
+  const instructions = decodeCodeStream(code,proto.constants.length);
+  for (const [i, insn] of instructions.entries()) insn.originalPc = proto.instructions[i]!.originalPc ?? insn.pc;
+  return {...proto, code, instructions};
 }
 
 /** The skip and one-trip paths of a numeric prep may each contain a

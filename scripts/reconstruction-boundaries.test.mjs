@@ -167,7 +167,7 @@ for (const [id, program] of Object.entries(programs)) {
 
 // These deliberately peeled CFGs are hand-assembled, so the original must
 // execute from the fixture bytes, not from an approximation in Luau.
-for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "fixed-iterator-join", "shared-fresh", "vararg-call", "peeled-fastcall", "peeled-namecall", "private-template-tail", "table-allocation-join", "close-only-prep", "fixed-call-frame", "template-scalar-preamble", "private-repeat-gate", "table-lookup-join", "peeled-guard", "step-less-body", "rotated-latch", "shared-fixed-return", "terminal-while-exit", "shared-prep-exit"]) {
+for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "fixed-iterator-join", "shared-fresh", "vararg-call", "peeled-fastcall", "peeled-namecall", "private-template-tail", "table-allocation-join", "close-only-prep", "fixed-call-frame", "template-scalar-preamble", "private-repeat-gate", "table-lookup-join", "peeled-guard", "step-less-body", "rotated-latch", "shared-fixed-return", "terminal-while-exit", "shared-prep-exit", "literal-step-less-prep"]) {
   test(`sealed control flow: ${id}`, async t => {
     const tempDir = await mkdtemp(join(tmpdir(), "luau-shared-call-"));
     t.after(() => rm(tempDir, { recursive: true, force: true }));
@@ -195,6 +195,7 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
       id === "shared-fixed-return" ? "shared-fixed-return" :
       id === "terminal-while-exit" ? "terminal-while-exit" :
       id === "shared-prep-exit" ? "shared-prep-exit" :
+      id === "literal-step-less-prep" ? "literal-step-less-prep" :
       id === "peeled-guard" ? "peeled-guard" : "shared-fixed-call";
     const fixture = fileURLToPath(new URL(`../tests/fixtures/${family}/${id}.luauc`, import.meta.url));
     const bytes = await readFile(fixture);
@@ -240,6 +241,7 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
       "only-first\n97\t98\t99\tnil\n97\t98\t99\tnil");
     if (id === "shared-prep-exit") assert.equal(original.toString("utf8").trimEnd(), "body\ntail\nafter\n43\tnil\ntail\nafter\n43\tnil\ntail\nafter\n43\tnil");
     if (id === "peeled-guard") assert.equal(original.toString("utf8").trimEnd(), "2\tnil");
+    if (id === "literal-step-less-prep") assert.equal(original.toString("utf8").trimEnd(), "body\n43\tnil\n43\tnil\nbody\n43\tnil\n43\tnil\nbody\n43\tnil\n43\tnil\n43\tnil\nbody\n43\tnil");
     if (id === "terminal-while-exit") assert.equal(original.toString("utf8").trimEnd(), "1\ntrue\tnil\n1\n2\n3\ntail\n1\n2\n3\ntail\nfalse\tnil");
     if (id === "shared-fixed-return") assert.equal(original.toString("utf8").trimEnd(), "false\tnil\nIsA\nGetKeys\ntrue\tnil\nIsA\nfalse\tnil\nIsA\nnil\tnil\nIsA\nGetKeys\ntrue\tnil");
     if (id === "step-less-body") assert.equal(original.toString("utf8").trimEnd(), "left\n43\tnil\nright\n43\tnil\n43\tnil\nfalse");
