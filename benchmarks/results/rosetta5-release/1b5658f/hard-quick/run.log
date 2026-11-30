@@ -1,0 +1,3 @@
+suite rosetta-5 hard-quick (fda861e9c6645986): 177 programs at 6 profiles, ready in 10.2s
+  gallery: 2 failures -> results/hard-quick/luvex-hard-quick.gallery.json
+luvex: 1060/1062 (99.8%) | cases 330/330, limits 36/36, libraries 96/96, generated 299/300, mutants 299/300 | same calls on 1043/1057 passes, same output again on 414/1060 | 931.1s -> results/hard-quick/luvex-hard-quick.json
