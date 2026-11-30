@@ -98,7 +98,32 @@ const pendingNumberedStoreControl = await readFile(new URL(
 const pendingCellEffectsControl = await readFile(new URL(
   "../tests/fixtures/pending-cell-effects/control.luau", import.meta.url,
 ), "utf8");
+// Cross the settled list prefix into keyed and observable entries. The
+// first callback changes the captured cell before the next field observes it;
+// preserving the list tail also keeps the nil hole and final result.
+const longConstructorMixed = `
+local function build()
+  local cell = 0
+  local calls = ""
+  local function read()
+    return cell
+  end
+  local function bump(n)
+    cell += n
+    calls ..= tostring(n)
+    return nil, read(), nil, 7
+  end
+  local t = { ${Array.from({length: 560}, (_, i) => i % 41).join(", ")},
+    tag = (bump(2)),
+    value = read(),
+    bump(3),
+  }
+  return #calls, calls, read(), t[1], t[560], t.tag, t.value, t[561], t[562], t[563], t[564]
+end
+print(build())
+`;
 const programs = {
+  longConstructorMixed,
   pendingCellEffectsControl,
   pendingNumberedStoreControl,
   pendingCellEffects,

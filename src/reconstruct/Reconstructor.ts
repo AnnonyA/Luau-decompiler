@@ -361,6 +361,9 @@ class SourceBuilder {
   private readonly scopeStack: Array<Set<string>> = [new Set()];
   private readonly openPacks = new Set<number>();
   private pendingStack: PendingTable[] = [];
+  // Identity follows the actual fields array, including speculative copies.
+  // Only a non-list field is ever spliced; the certified prefix is list-only.
+  private readonly literalListPrefixes = new WeakMap<TableField[], number>();
   /** Closure locals that are assigned to a table field: used for method lifting. */
   private readonly closureFields = new Map<
     string,
@@ -622,18 +625,7 @@ class SourceBuilder {
    * and FASTCALL fallback.
    */
   private firstInstructionAfter(pc: number): number {
-    const instructions = this.proto.instructions;
-    let low = 0;
-    let high = instructions.length;
-    while (low < high) {
-      const middle = low + Math.floor((high - low) / 2);
-      if (instructions[middle]!.pc <= pc) {
-        low = middle + 1;
-      } else {
-        high = middle;
-      }
-    }
-    return low;
+    return firstInstructionAtOrAfter(this.proto.instructions, pc + 1);
   }
 
   build(): Statement[] {
@@ -2537,7 +2529,8 @@ class SourceBuilder {
         if (pending.flushed) continue;
         // A completed open tail cannot be snapshotted into one local. Commit
         // its entire constructor before another effect can observe its call.
-        if (pending.fields.some(field => field.list && isPackish(field.value)) &&
+        const literalList = this.isLiteralList(pending.fields);
+        if (!literalList && pending.fields.some(field => field.list && isPackish(field.value)) &&
             !this.hasFutureSetList(pending, insn.pc)) {
           statements.push(...this.flushPending(pending));
           continue;
@@ -2549,6 +2542,7 @@ class SourceBuilder {
           statements.push(...this.flushPending(pending));
           continue;
         }
+        if (literalList) continue;
         const snapshot = (value: Expression): Expression => {
           if (value.kind === "literal" || value.kind === "identifier" || value.kind === "function-expr") return value;
           const name = this.allocator.reserve("field");
@@ -2589,8 +2583,8 @@ class SourceBuilder {
     while (id !== undefined && !seen.has(id)) {
       seen.add(id);
       const basic = this.ir.cfg.blocks[id]!;
-      for (const insn of basic.instructions) {
-        if (first && insn.pc < fromPc) continue;
+      for (let i = first ? firstInstructionAtOrAfter(basic.instructions, fromPc) : 0; i < basic.instructions.length; i++) {
+        const insn = basic.instructions[i]!;
         if (insn.opcode === Opcode.SETLIST && insn.a === pending.register && (!openOnly || insn.c === 0)) return true;
         if (insn.defs.includes(pending.register)) return false;
       }
@@ -3892,10 +3886,9 @@ class SourceBuilder {
   }
 
   private willBeRefCaptured(register: number, fromPc: number): boolean {
-    for (const insn of this.proto.instructions) {
-      if (insn.pc <= fromPc) {
-        continue;
-      }
+    const instructions = this.proto.instructions;
+    for (let i = this.firstInstructionAfter(fromPc); i < instructions.length; i++) {
+      const insn = instructions[i]!;
       if (insn.opcode === Opcode.CAPTURE && insn.capture?.type === CaptureType.REF && insn.capture.source === register) {
         return true;
       }
@@ -4275,7 +4268,20 @@ class SourceBuilder {
     this.addField(pending, {...field, ...(field.key ? {key: snapshot(field.key)} : {}), value: snapshot(field.value)});
   }
 
+  private isLiteralList(fields: TableField[]): boolean {
+    let index = this.literalListPrefixes.get(fields) ?? 0;
+    for (; index < fields.length; index++) {
+      const field = fields[index]!;
+      if (!field.list || field.key?.kind !== "literal" || field.value.kind !== "literal") break;
+    }
+    if (index > 0) this.literalListPrefixes.set(fields, index);
+    return index === fields.length;
+  }
+
   private removePureField(pending: PendingTable, field: TableField): void {
+    // Matching existing entries in an all-list constructor never permits
+    // removal. Eliminate a full scan per appended scalar in large literals.
+    if (this.isLiteralList(pending.fields)) return;
     const previous = pending.fields.findIndex((candidate) => sameFieldKey(candidate, field));
     const old = pending.fields[previous];
     // Cross-spelling recovery consumes only the exact original zero slot.
@@ -4425,8 +4431,10 @@ class SourceBuilder {
   private readAsDeclaredLocal(register: number, definition: DecodedInstruction): boolean {
     const home = this.ir.cfg.blockOfPc.get(definition.pc);
     if (home === undefined) return false;
-    for (const next of this.ir.cfg.blocks[home]!.instructions) {
-      if (next.pc <= definition.pc || isFastCall(next.opcode)) continue;
+    const instructions = this.ir.cfg.blocks[home]!.instructions;
+    for (let i = firstInstructionAtOrAfter(instructions, definition.pc + 1); i < instructions.length; i++) {
+      const next = instructions[i]!;
+      if (isFastCall(next.opcode)) continue;
       if (next.uses.includes(register) && !isFakeUse(next.opcode)) {
         return isOperandInstruction(next.opcode) && next.defs.length > 0 && next.defs.every(target => register < target);
       }
@@ -4456,8 +4464,10 @@ class SourceBuilder {
     if (home === undefined) {
       return false;
     }
-    for (const next of this.ir.cfg.blocks[home]!.instructions) {
-      if (next.pc <= definition.pc || isFastCall(next.opcode)) {
+    const instructions = this.ir.cfg.blocks[home]!.instructions;
+    for (let i = firstInstructionAtOrAfter(instructions, definition.pc + 1); i < instructions.length; i++) {
+      const next = instructions[i]!;
+      if (isFastCall(next.opcode)) {
         continue;
       }
       if (next.uses.includes(register) ||
@@ -4585,8 +4595,8 @@ class SourceBuilder {
         const basic = this.ir.cfg.blocks[id];
         if (!basic || basic.unreachable) continue;
         let overwritten = false;
-        for (const insn of basic.instructions) {
-          if (insn.pc <= after) continue;
+        for (let i = firstInstructionAtOrAfter(basic.instructions, after + 1); i < basic.instructions.length; i++) {
+          const insn = basic.instructions[i]!;
           // A known open CALL already records its prefix and tail. Unknown
           // dynamic tops retain the existing conservative register fallback.
           const reads = (insn.uses.includes(register) && !isFakeUse(insn.opcode)) ||
@@ -5171,6 +5181,18 @@ function compareOp(opcode: Opcode): BinaryOperator {
     default:
       return "==";
   }
+}
+
+// Decoding and CFG construction keep each block in increasing PC order.
+// AUX words introduce gaps; use a lower bound rather than a PC offset.
+function firstInstructionAtOrAfter(instructions: readonly DecodedInstruction[], pc: number): number {
+  let lo = 0, hi = instructions.length;
+  while (lo < hi) {
+    const mid = lo + Math.floor((hi - lo) / 2);
+    if (instructions[mid]!.pc < pc) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 function literalFieldName(field: TableField): string | undefined {
