@@ -441,6 +441,36 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
         insns[skip(tail + 2) ?? -1] !== step) return undefined;
     return {key: [creation.rawWord, cap.rawWord].join(":"), tail};
   };
+  // Share exact fresh allocation packets, not cached DUPCLOSUREs.
+  // The complete capture modes and sources stay intact. After either
+  // copy, allow only identical scalar setup up to an actual common
+  // continuation that dominates this particular iterator step.
+  const sharesFreshPrefix = (first: number, repeated: number, step: DecodedInstruction): boolean => {
+    const a = insns[first], b = insns[repeated];
+    if (a?.opcode !== Opcode.NEWCLOSURE || b?.opcode !== Opcode.NEWCLOSURE ||
+        a.rawWord !== b.rawWord || a.a <= step.a + 2) return false;
+    const count = prototypes[proto.childProtoIds[a.d] ?? -1]?.numUpvalues;
+    if (count === undefined || count > 16) return false;
+    for (let n = 1; n <= count; n++) {
+      const x = insns[first + n], y = insns[repeated + n];
+      if (x?.opcode !== Opcode.CAPTURE || y?.opcode !== Opcode.CAPTURE ||
+          !x.capture || !y.capture || x.rawWord !== y.rawWord ||
+          targets.has(x.pc) || targets.has(y.pc)) return false;
+    }
+    let f = first + 1 + count, r = repeated + 1 + count;
+    for (let n = 0; n <= 8; n++) {
+      const left = skip(f), right = skip(r);
+      if (left === undefined || right === undefined) return false;
+      const x = insns[left]!, y = insns[right]!;
+      if (left === right) return left !== first && left !== repeated && leadsToStep(x, step);
+      if (x.rawWord !== y.rawWord || x.aux !== y.aux || targets.has(x.pc) || targets.has(y.pc) ||
+          (x.opcode !== Opcode.MOVE && x.opcode !== Opcode.LOADN && x.opcode !== Opcode.LOADK &&
+           x.opcode !== Opcode.LOADKX && x.opcode !== Opcode.LOADNIL && (x.opcode !== Opcode.LOADB || x.c !== 0))) return false;
+      f = left + 1;
+      r = right + 1;
+    }
+    return false;
+  };
   // A repeated fresh REF closure can update its enclosing scalar before
   // reaching the same physical guard. Keep the allocation and the update
   // in order; the guard's successors (including exits) are never rewritten.
@@ -676,11 +706,10 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
       const pair = single ? undefined : chainedValueClosure(repeatedAt, step);
       const match = single ? valueClosure : pair ? chainedValueClosure : refClosureGuard;
       const repeated = single ?? pair ?? match(repeatedAt, step);
-      if (!repeated) continue;
-      matching = candidates.filter(first => {
+      matching = repeated ? candidates.filter(first => {
         const entry = match(first, step);
         return entry?.key === repeated.key && entry.tail === repeated.tail;
-      });
+      }) : candidates.filter(first => sharesFreshPrefix(first, repeatedAt, step));
     } else if (insns[repeatedAt]?.opcode === Opcode.LOADK) {
       const closure = refClosureStore(repeatedAt, step);
       const match = closure ? refClosureStore : openFastCall;
