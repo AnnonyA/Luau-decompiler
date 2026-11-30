@@ -140,3 +140,16 @@ it.each([["peeled-table-prefix", 1], ["different-table-prefix-test", 2]] as cons
     expect(new Set(live.filter(i => i.opcode === Opcode.JUMPXEQKN).map(i => i.aux)).size).toBe(count);
   },
 );
+
+it.each([
+  ["peeled-inner-reset", "peeled-inner-reset", Opcode.LOADK, 4, 1],
+  ["peeled-inner-reset", "different-inner-reset", Opcode.LOADK, 4, 2],
+  ["peeled-concat", "peeled-concat", Opcode.CONCAT, 5, 1],
+  ["peeled-concat", "different-concat-prefix", Opcode.CONCAT, 5, 2],
+] as const)("preserves localized literal and concat input differences (%s/%s)", (family, id, op, reg, count) => {
+  const bytes = readFileSync(new URL(`./fixtures/${family}/${id}.luauc`, import.meta.url));
+  const {module} = decodeBytecode(bytes, {opcodeEncoding: "official"});
+  const cfg = buildControlFlowGraph(normalizeControlFlow(module).prototypes[module.mainProtoId]!);
+  const live = cfg.blocks.filter(b => !b.unreachable).flatMap(b => b.instructions);
+  expect(live.filter(i => i.opcode === op && i.a === reg)).toHaveLength(count);
+});

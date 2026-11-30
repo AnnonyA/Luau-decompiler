@@ -414,6 +414,10 @@ test("peeled loop packets preserve values, ordered exits, and object identity", 
     ["peeled-subtraction", "different-subtraction-operand", "10\t20\t30\tnil\n", false],
     ["peeled-table-prefix", "peeled-table-prefix", "12\tnil\n" + "fallback\t#\t10\tnil\ttail\tnil\n".repeat(3) + "0\tnil\n", true],
     ["peeled-table-prefix", "different-table-prefix-test", "4\tnil\n" + "fallback\t#\t10\tnil\ttail\tnil\n".repeat(3) + "0\tnil\n", false],
+    ["peeled-inner-reset", "peeled-inner-reset", "315\tnil\n", true],
+    ["peeled-inner-reset", "different-inner-reset", "211\tnil\n", false],
+    ["peeled-concat", "peeled-concat", "x1\tnil\nx2\tnil\nx3\tnil\n", true],
+    ["peeled-concat", "different-concat-prefix", "x1\tnil\ny2\tnil\ny3\tnil\n", false],
   ]) {
     const originalPath = fileURLToPath(new URL(`../tests/fixtures/${family}/${id}.luauc`, import.meta.url));
     const original = run(bytecodeRunner, [originalPath]);

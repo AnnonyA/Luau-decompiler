@@ -1330,6 +1330,7 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
         i.opcode !== Opcode.LOADKX && i.opcode !== Opcode.LOADNIL && i.opcode !== Opcode.ADD &&
         i.opcode !== Opcode.MULK && i.opcode !== Opcode.MUL && i.opcode !== Opcode.MINUS &&
         i.opcode !== Opcode.SUB && i.opcode !== Opcode.SUBK &&
+        i.opcode !== Opcode.CONCAT &&
         i.opcode !== Opcode.SETTABLE && i.opcode !== Opcode.SETTABLEKS && i.opcode !== Opcode.CLOSEUPVALS &&
         (i.opcode !== Opcode.LOADB || i.c !== 0)) return undefined;
     return {end, identity: insns.slice(at,end).flatMap(x=>[x.rawWord,x.aux]).join(":"), significant};
@@ -1661,8 +1662,18 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
     const initial=resultOf(a,new Map(),proto);
     if(typeof initial!=="number")return false;
     const guardAt=skip(left+1), body=skip(right+1);
-    if(guardAt===undefined || body===undefined || guardAt===body) return false;
+    if(guardAt===undefined || body===undefined) return false;
     const bound=insns[guardAt]!, test=insns[guardAt+1];
+    if(guardAt===body){
+      // Both loop entries reset the same inner counter and then evaluate
+      // the same physical inner test. Require that its exhausted edge
+      // belongs to this outer numeric step rather than a reused window.
+      if((bound.opcode!==Opcode.LOADN && bound.opcode!==Opcode.LOADK) || bound.a===a.a ||
+         bound.a<=step.a+2 || test?.opcode!==Opcode.JUMPIFNOTLT || test.a!==a.a ||
+         test.aux!==bound.a) return false;
+      const exit=skip(index.get(test.jumpTarget!));
+      return exit!==undefined && (insns[exit]===step || leadsToStep(insns[exit]!,step));
+    }
     if((bound.opcode!==Opcode.LOADN && bound.opcode!==Opcode.LOADK) || bound.a<=step.a+2 || bound.a===a.a ||
        test?.opcode!==Opcode.JUMPIFNOTLT || test.a!==a.a || test.aux!==bound.a || skip(guardAt+2)!==body ||
        insns.some(i=>i.capture?.type===CaptureType.REF && i.capture.source===bound.a)) return false;
