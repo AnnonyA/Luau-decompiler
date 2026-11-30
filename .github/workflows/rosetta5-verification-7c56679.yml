@@ -1,86 +1,12 @@
-name: Rosetta 5 verification (8209bed, independent confirmations)
+name: Rosetta 5 Hard Quick baseline (8209bed)
 on:
   push:
     branches: [verification/rosetta5-7c56679]
 permissions:
   contents: read
 jobs:
-  verify:
-    name: Official Quick and Full, first round (two workers)
-    runs-on: ubuntu-latest
-    timeout-minutes: 330
-    env:
-      ENGINE: 8209bedd42ad4d60f0b1e9da50b84e915c303737
-      ROSETTA: 5806735e41e6ecfe236991bc06bffabb35459dd7
-      RAYON_NUM_THREADS: "2"
-    outputs:
-      quick: ${{ steps.first.outputs.quick }}
-      full: ${{ steps.first.outputs.full }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.ENGINE }}
-          path: engine
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: Scrensayol/rosetta
-          ref: ${{ env.ROSETTA }}
-          path: rosetta5
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Build pinned engine
-        working-directory: engine
-        run: npm ci && npm run build
-      - name: Build unchanged official Rosetta
-        working-directory: rosetta5
-        run: cargo build --release --locked
-      - name: Prepare exact-tier verification command
-        shell: bash
-        run: |
-          cat > "$RUNNER_TEMP/verify-tiers" <<'BASH'
-          #!/usr/bin/env bash
-          set -uo pipefail
-          test "$(git -C engine rev-parse HEAD)" = "$ENGINE" || exit 1
-          test "$(git -C rosetta5 rev-parse HEAD)" = "$ROSETTA" || exit 1
-          unset ROSETTA_TRANSFORM_OFF ROSETTA_TRANSFORM_ONLY LUAU_DECOMPILE_OPTS
-          round="$1"
-          rc=0
-          for tier in quick full; do
-            out="$GITHUB_WORKSPACE/results/round-$round/$tier"
-            mkdir -p "$out"
-            printf 'engine=%s\nrosetta=%s\nnode=%s\nworkers=%s\n' "$ENGINE" "$ROSETTA" "$(node -v)" "$RAYON_NUM_THREADS" > "$out/provenance.txt"
-            rosetta5/target/release/rosetta bench --tier "$tier" --decompiler "luvex=node $GITHUB_WORKSPACE/engine/dist/cli.js decompile {}" --version "luvex=$ENGINE" --gallery --out "$out" |& tee "$out/run.log" || rc=1
-            printf 'Round %s, ' "$round" >> "$GITHUB_STEP_SUMMARY"
-            jq -er '"\(.suite.tier): \(.score.passed)/\(.score.total) [\(.suite.hash)]"' "$out/luvex-$tier.json" >> "$GITHUB_STEP_SUMMARY" || rc=1
-          done
-          exit "$rc"
-          BASH
-      - name: Official Quick then Full (first complete run)
-        id: first
-        shell: bash
-        run: |
-          status=0
-          bash "$RUNNER_TEMP/verify-tiers" 1 || status=$?
-          quick=false; full=false
-          jq -e '.score.total == 1062 and .score.passed == .score.total' results/round-1/quick/luvex-quick.json >/dev/null && quick=true
-          jq -e '.score.total == 12462 and .score.passed == .score.total' results/round-1/full/luvex-full.json >/dev/null && full=true
-          echo "quick=$quick" >> "$GITHUB_OUTPUT"
-          echo "full=$full" >> "$GITHUB_OUTPUT"
-          exit "$status"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: rosetta5-8209bed-verified-first
-          path: results/round-1/
-          if-no-files-found: error
-          retention-days: 30
-  confirm:
-    needs: verify
-    if: needs.verify.outputs.quick == 'true' || needs.verify.outputs.full == 'true'
-    name: Official Quick and Full, independent confirmation (two workers)
+  baseline:
+    name: Official full Hard Quick tier on verified main
     runs-on: ubuntu-latest
     timeout-minutes: 330
     env:
@@ -102,45 +28,47 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Build pinned engine
+      - name: Build verified main engine
         working-directory: engine
         run: npm ci && npm run build
       - name: Build unchanged official Rosetta
         working-directory: rosetta5
         run: cargo build --release --locked
-      - name: Prepare exact-tier verification command
+      - name: Run official complete tier and preserve exact input bytes
         shell: bash
         run: |
-          cat > "$RUNNER_TEMP/verify-tiers" <<'BASH'
-          #!/usr/bin/env bash
-          set -uo pipefail
-          test "$(git -C engine rev-parse HEAD)" = "$ENGINE" || exit 1
-          test "$(git -C rosetta5 rev-parse HEAD)" = "$ROSETTA" || exit 1
+          set -euo pipefail
+          test "$(git -C engine rev-parse HEAD)" = "$ENGINE"
+          test "$(git -C rosetta5 rev-parse HEAD)" = "$ROSETTA"
           unset ROSETTA_TRANSFORM_OFF ROSETTA_TRANSFORM_ONLY LUAU_DECOMPILE_OPTS
-          round="$1"
-          rc=0
-          for tier in quick full; do
-            if [[ "$tier" == quick && "$CONFIRM_QUICK" != true || "$tier" == full && "$CONFIRM_FULL" != true ]]; then
-              continue
-            fi
-            out="$GITHUB_WORKSPACE/results/round-$round/$tier"
-            mkdir -p "$out"
-            printf 'engine=%s\nrosetta=%s\nnode=%s\nworkers=%s\n' "$ENGINE" "$ROSETTA" "$(node -v)" "$RAYON_NUM_THREADS" > "$out/provenance.txt"
-            rosetta5/target/release/rosetta bench --tier "$tier" --decompiler "luvex=node $GITHUB_WORKSPACE/engine/dist/cli.js decompile {}" --version "luvex=$ENGINE" --gallery --out "$out" |& tee "$out/run.log" || rc=1
-            printf 'Round %s, ' "$round" >> "$GITHUB_STEP_SUMMARY"
-            jq -er '"\(.suite.tier): \(.score.passed)/\(.score.total) [\(.suite.hash)]"' "$out/luvex-$tier.json" >> "$GITHUB_STEP_SUMMARY" || rc=1
-          done
-          exit "$rc"
+          mkdir -p "$GITHUB_WORKSPACE/results/hard-quick" "$GITHUB_WORKSPACE/inputs"
+          export INPUTS="$GITHUB_WORKSPACE/inputs" ENGINE_CLI="$GITHUB_WORKSPACE/engine/dist/cli.js"
+          out="$GITHUB_WORKSPACE/results/hard-quick"
+          printf 'engine=%s\nrosetta=%s\nnode=%s\nworkers=%s\n' "$ENGINE" "$ROSETTA" "$(node -v)" "$RAYON_NUM_THREADS" > "$out/provenance.txt"
+          cat > "$RUNNER_TEMP/save-and-decompile" <<'BASH'
+          #!/usr/bin/env bash
+          set -eu
+          input="$1"
+          read -r digest _ < <(sha256sum "$input")
+          tmp="$INPUTS/.$digest.$$"
+          cp "$input" "$tmp"
+          mv -f "$tmp" "$INPUTS/$digest.luauc"
+          exec node "$ENGINE_CLI" decompile "$input"
           BASH
-      - name: Repeat each passing tier complete on an independent runner
-        env:
-          CONFIRM_QUICK: ${{ needs.verify.outputs.quick }}
-          CONFIRM_FULL: ${{ needs.verify.outputs.full }}
-        run: bash "$RUNNER_TEMP/verify-tiers" 2
+          chmod +x "$RUNNER_TEMP/save-and-decompile"
+          rosetta5/target/release/rosetta bench --tier hard-quick --decompiler "luvex=$RUNNER_TEMP/save-and-decompile {}" --version "luvex=$ENGINE" --gallery --out "$out" |& tee "$out/run.log"
+          jq -er '"\(.suite.tier): \(.score.passed)/\(.score.total) [\(.suite.hash)]"' "$out/luvex-hard-quick.json" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rosetta5-8209bed-verified-confirmation
-          path: results/round-2/
+          name: rosetta5-8209bed-hard-quick-baseline
+          path: results/
           if-no-files-found: error
           retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rosetta5-8209bed-hard-quick-exact-inputs
+          path: inputs/
+          if-no-files-found: error
+          retention-days: 14
