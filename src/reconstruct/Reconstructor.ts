@@ -783,7 +783,12 @@ class SourceBuilder {
       if (!block || block.unreachable) {
         break;
       }
-      const loop = this.loopsByHeader.get(current)?.find(candidate => !visited.has(this.loopVisitKeys.get(candidate)!));
+      // A synthetic, stepless numeric region is entered through its prep.
+      // Its body may also be the shared return of an unrelated path. An
+      // edge to that body must not replay the prep or use stale loop slots.
+      const loop = this.loopsByHeader.get(current)?.find(candidate =>
+        (candidate.kind !== "numeric-for" || candidate.backEdges.length !== 0) &&
+        !visited.has(this.loopVisitKeys.get(candidate)!));
       if (loop) {
         visited.add(this.loopVisitKeys.get(loop)!);
         statements.push(...this.emitLoop(loop, visited));
