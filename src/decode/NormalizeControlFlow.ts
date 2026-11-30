@@ -674,10 +674,59 @@ export function restoreLiteralFirstWhileTest(proto:Prototype):Prototype {
     }
     return undefined;
   };
-  const guards=cfg.blocks.filter(b=>!b.unreachable && cyclic.has(b.id) &&
-    b.instructions.length===1 && b.instructions[0]!.opcode===Opcode.JUMPXEQKN &&
-    !protectedPcs.has(b.startPc) && !refs.has(b.instructions[0]!.a) &&
-    b.predecessors.some(id=>cfg.blocks[id]!.instructions.at(-1)?.opcode===Opcode.JUMPBACK));
+  // A register comparison may have materialized its numeric literal in a
+  // scratch slot instead of encoding the constant in the branch. Adding
+  // that write is safe only if the previous value cannot be read before
+  // a real overwrite on any path from the selected successor.
+  const deadOnEntry=(id:number,reg:number):boolean=>{
+    const pending=[id], seen=new Set<number>();
+    let budget=480;
+    while(pending.length){
+      const b=cfg.blocks[pending.pop()!]!;
+      if(seen.has(b.id))continue;
+      seen.add(b.id);
+      let killed=false;
+      let previous:DecodedInstruction|undefined;
+      for(const i of b.instructions){
+        if(--budget<0 || i.uses.includes(reg) ||
+           (i.capture && i.capture.type!==CaptureType.UPVAL && i.capture.source===reg) ||
+           i.opcode===Opcode.NATIVECALL || i.opcode===Opcode.BREAK || isFastCall(i.opcode))return false;
+        const open=i.call?.argumentCount==="multret" ? i.a+1 :
+          i.opcode===Opcode.RETURN && i.b===0 ? i.a :
+          i.opcode===Opcode.SETLIST && i.c===0 ? i.b : undefined;
+        // A fresh adjacent pack either writes the slot itself or ends before
+        // it. Only its fixed prefix could observe the older scratch value.
+        if(open!==undefined && open<=reg && (!previous || previous.a<open || previous.a>reg ||
+           (previous.call?.resultCount!=="multret" && (previous.opcode!==Opcode.GETVARARGS || previous.b!==0))))return false;
+        if(i.defs.includes(reg) && i.call?.resultCount!=="multret" &&
+           !(i.opcode===Opcode.GETVARARGS && i.b===0)){
+          if(i.opcode!==Opcode.LOADK && i.opcode!==Opcode.LOADKX &&
+             i.opcode!==Opcode.LOADN && i.opcode!==Opcode.LOADNIL &&
+             (i.opcode!==Opcode.LOADB || i.c!==0))return false;
+          killed=true; break;
+        }
+        previous=i;
+      }
+      if(!killed)pending.push(...b.successors);
+    }
+    return true;
+  };
+  const guards=cfg.blocks.flatMap<{
+    b:(typeof cfg.blocks)[number]; test:DecodedInstruction; scratch?:{slot:number;value:number};
+  }>(b=>{
+    const test=b.instructions.at(-1)!;
+    if(b.unreachable || !cyclic.has(b.id) || refs.has(test.a) ||
+       b.instructions.some(i=>protectedPcs.has(i.pc)) ||
+       !b.predecessors.some(id=>cfg.blocks[id]!.instructions.at(-1)?.opcode===Opcode.JUMPBACK))return [];
+    if(b.instructions.length===1 && test.opcode===Opcode.JUMPXEQKN)return [{b,test}];
+    const load=b.instructions[0]!;
+    if(b.instructions.length!==2 || (test.opcode!==Opcode.JUMPIFEQ && test.opcode!==Opcode.JUMPIFNOTEQ) ||
+       (load.opcode!==Opcode.LOADK && load.opcode!==Opcode.LOADN) || test.a===load.a ||
+       test.aux!==load.a || refs.has(load.a))return [];
+    const value=resultOf(load,new Map(),proto);
+    if(typeof value!=="number")return [];
+    return [{b,test,scratch:{slot:load.a,value}}];
+  });
   if(!guards.length)return proto;
   let code:Uint32Array|undefined;
   for(const entry of cfg.blocks){
@@ -692,14 +741,14 @@ export function restoreLiteralFirstWhileTest(proto:Prototype):Prototype {
     if(dest===undefined || !cyclic.has(dest))continue;
     const facts:Facts=new Map([[a.a,first],[b.a,second]]);
     const matching=guards.filter(g=>{
-      const test=g.instructions[0]!;
-      if(!facts.has(test.a))return false;
-      const result=branchOf(test,facts,proto);
-      return result!==undefined && dest===skip(result?g.branch:g.fallthrough) &&
-        dest!==skip(result?g.fallthrough:g.branch);
+      if(!facts.has(g.test.a))return false;
+      const inputs=g.scratch ? new Map(facts).set(g.scratch.slot,g.scratch.value) : facts;
+      const result=branchOf(g.test,inputs,proto);
+      return result!==undefined && dest===skip(result?g.b.branch:g.b.fallthrough) &&
+        dest!==skip(result?g.b.fallthrough:g.b.branch) && (!g.scratch || deadOnEntry(dest,g.scratch.slot));
     });
     if(matching.length!==1)continue;
-    const off=matching[0]!.startPc-jump.pc-1;
+    const off=matching[0]!.b.startPc-jump.pc-1;
     if(off< -32768||off>32767)continue;
     code??=proto.code.slice();code[jump.pc]=encodeAd(Opcode.JUMP,0,off);
   }
