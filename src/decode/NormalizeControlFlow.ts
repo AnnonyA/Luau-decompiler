@@ -33,7 +33,8 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
     const shared = factorClosedRepeatGate(factorPrivateConstructorArms(factorRefGuardArms(laidOutNormalized, module.prototypes)), module.prototypes);
-    const normalized = shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(shared))), module.prototypes)))));
+    const ready = threadLiteralLatchEntry(shared);
+    const normalized = shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes)))));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
@@ -249,6 +250,80 @@ function linkEquivalentNestedGuard(proto: Prototype): Prototype {
     return {...proto, code, instructions};
   }
   return proto;
+}
+
+/** A rotated repeat can have one initial edge to its latch and another
+ * directly to its body. Redirect only a known first comparison when the
+ * bound is private and its slot is definitely replaced at the same body. */
+function threadLiteralLatchEntry(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length || proto.instructions.length < 10) return proto;
+  const insns = proto.instructions;
+  const index = new Map(insns.map((i, at) => [i.pc, at]));
+  const captured = new Set(insns.flatMap(i => i.capture?.type === CaptureType.REF ? [i.capture.source] : []));
+  const pinned = new Set<number>();
+  for (const i of insns) {
+    if (i.jumpTarget === undefined || !(isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT)) continue;
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  }
+  const ordinary = (pc: number | undefined): number | undefined => {
+    for (let n = 0; n < 5 && pc !== undefined && !pinned.has(pc); n++) {
+      const at = index.get(pc);
+      if (at === undefined) break;
+      const i = insns[at]!;
+      if (i.opcode === Opcode.JUMP) pc = i.jumpTarget;
+      else if (i.opcode === Opcode.NOP) pc = insns[at + 1]?.pc;
+      else if (i.opcode === Opcode.JUMPBACK || i.opcode === Opcode.JUMPX) return undefined;
+      else return pc;
+    }
+    return undefined;
+  };
+  const lastPollTo = new Map<number, number>();
+  for (const i of insns) if (i.opcode === Opcode.JUMPBACK && i.jumpTarget !== undefined && i.pc < i.jumpTarget) {
+    lastPollTo.set(i.jumpTarget, i.pc);
+  }
+  const matches = [];
+  for (const from of insns) {
+    if ((from.opcode !== Opcode.JUMP && from.opcode !== Opcode.JUMPIF && from.opcode !== Opcode.JUMPIFNOT) ||
+        from.jumpTarget === undefined || pinned.has(from.pc)) continue;
+    const at = index.get(from.jumpTarget);
+    if (at === undefined) continue;
+    const bound = insns[at]!, test = insns[at + 1];
+    if ((bound.opcode !== Opcode.LOADN && bound.opcode !== Opcode.LOADK) ||
+        typeof resultOf(bound, new Map(), proto) !== "number" || !test ||
+        (test.opcode !== Opcode.JUMPIFNOTLT && test.opcode !== Opcode.JUMPIFLT) ||
+        test.aux !== bound.a || test.a === bound.a || captured.has(bound.a) || captured.has(test.a) ||
+        pinned.has(bound.pc) || pinned.has(test.pc)) continue;
+    const fall = ordinary(insns[at + 2]?.pc), taken = ordinary(test.jumpTarget);
+    if (fall === undefined || taken === undefined || fall === taken) continue;
+    const head = fall < bound.pc ? fall : taken < bound.pc ? taken : undefined;
+    if (head === undefined || (fall < bound.pc && taken < bound.pc)) continue;
+    const headAt = index.get(head)!, update = insns[headAt]!, overwrite = insns[headAt + 1];
+    if ((update.opcode !== Opcode.ADDK && update.opcode !== Opcode.SUBK) ||
+        update.a !== test.a || update.b !== test.a || proto.constants[update.c]?.kind !== "number" ||
+        !overwrite || overwrite.a !== bound.a || overwrite.uses.includes(bound.a) ||
+        ![Opcode.GETGLOBAL, Opcode.LOADK, Opcode.LOADN, Opcode.LOADNIL].includes(overwrite.opcode)) continue;
+    if ((lastPollTo.get(bound.pc) ?? -1) <= head) continue;
+    matches.push({from, bound, test, head, fall, taken});
+  }
+  if (!matches.length) return proto;
+  const facts = constantsAt(proto);
+  let code: Uint32Array | undefined;
+  for (const {from, bound, test, head, fall, taken} of matches) {
+    const entry = facts.get(from.pc);
+    if (typeof entry?.get(test.a) !== "number" || facts.get(test.pc)?.has(test.a)) continue;
+    const state = new Map(entry);
+    transfer(bound, state, proto, captured);
+    const condition = branchOf(test, state, proto);
+    if (condition === undefined || (condition ? taken : fall) !== head) continue;
+    const offset = head - from.pc - 1;
+    if (offset < -32768 || offset > 32767) continue;
+    code ??= proto.code.slice();
+    code[from.pc] = encodeAd(from.opcode, from.a, offset);
+  }
+  if (!code) return proto;
+  const instructions = decodeCodeStream(code, proto.constants.length);
+  for (const [i, decoded] of instructions.entries()) decoded.originalPc = insns[i]!.originalPc ?? insns[i]!.pc;
+  return {...proto, code, instructions};
 }
 
 /** A shuffled loop can bypass its body on an early path by jumping into
