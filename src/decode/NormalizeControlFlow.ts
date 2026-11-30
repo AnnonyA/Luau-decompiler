@@ -32,7 +32,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const laidOutNormalized = laidOut !== compact && normalizedLayout.locals.length === 0 && normalizedLayout.feedback.length === 0 &&
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
-    const shared = factorRefGuardArms(laidOutNormalized, module.prototypes);
+    const shared = factorPrivateConstructorArms(factorRefGuardArms(laidOutNormalized, module.prototypes));
     const normalized = shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(shared))), module.prototypes)))));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
@@ -948,6 +948,98 @@ function factorRefGuardArms(proto: Prototype, prototypes: readonly Prototype[]):
   const instructions = decodeCodeStream(code, proto.constants.length);
   for (const [i, insn] of instructions.entries()) insn.originalPc = proto.instructions[i]!.originalPc ?? proto.instructions[i]!.pc;
   return {...proto, code, instructions};
+}
+
+/** Each arm may finish by allocating the very same shaped empty table.
+ * Keep the original per-arm effects, and share only that allocation and
+ * its identical scalar setup before the common constructor writes. */
+function factorPrivateConstructorArms(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i =>
+    i.opcode === Opcode.SETLIST && i.c === 0)) return proto;
+  const cfg=buildControlFlowGraph(proto), targets=new Set<number>(), pinned=new Set<number>();
+  const ref=new Set<number>();
+  for (const i of proto.instructions) {
+    if (i.capture?.type===CaptureType.REF) ref.add(i.capture.source);
+    if (i.jumpTarget===undefined) continue;
+    targets.add(i.jumpTarget);
+    if (isFastCall(i.opcode) || i.opcode===Opcode.FINCONSTRUCT || i.opcode===Opcode.LOADB)
+      for (let pc=i.pc;pc<=i.jumpTarget;pc++) pinned.add(pc);
+  }
+  const noOpenCell=(entry: DecodedInstruction):boolean=>{
+    if (!ref.has(entry.a)) return true;
+    const home=cfg.blockOfPc.get(entry.pc);
+    if (home===undefined) return false;
+    const pending=[{id:home,limit:entry.pc}], seen=new Set<string>();
+    while (pending.length) {
+      const {id,limit}=pending.pop()!;
+      const guard=id+":"+limit;
+      if (seen.has(guard)) continue;
+      if (seen.size>=96) return false;
+      seen.add(guard);
+      const b=cfg.blocks[id]!;
+      if (b.unreachable) continue;
+      let closed=false;
+      for (let n=b.instructions.length-1;n>=0;n--) {
+        const i=b.instructions[n]!;
+        if (i.pc>=limit) continue;
+        if (i.opcode===Opcode.CLOSEUPVALS && i.a<=entry.a) {closed=true;break;}
+        if (i.capture?.type===CaptureType.REF && i.capture.source===entry.a) return false;
+      }
+      if (!closed) for (const id of b.predecessors) pending.push({id,limit:Infinity});
+    }
+    return true;
+  };
+  for (const join of cfg.blocks) {
+    if (join.unreachable || join.predecessors.length!==2) continue;
+    const blocks=join.predecessors.map(id=>cfg.blocks[id]!);
+    if (blocks.some(b=>b.unreachable || b.successors.length!==1)) continue;
+    const read=(b:typeof blocks[number])=>{
+      const last=b.instructions.at(-1);
+      if (last?.opcode===Opcode.JUMPX || last?.opcode===Opcode.JUMPBACK) return undefined;
+      const jump=last?.opcode===Opcode.JUMP;
+      const key=b.instructions.at(jump?-2:-1), table=b.instructions.at(jump?-3:-2);
+      if (table?.opcode!==Opcode.NEWTABLE || key?.opcode!==Opcode.LOADK ||
+          key.a===table.a || targets.has(key.pc) || (jump && (!last || pinned.has(last.pc) || pinned.has(table.pc)))) return undefined;
+      return {table,key,jump};
+    };
+    const a=read(blocks[0]!), b=read(blocks[1]!);
+    if (!a || !b || a.jump===b.jump || a.table.rawWord!==b.table.rawWord || a.table.aux!==b.table.aux ||
+        a.key.rawWord!==b.key.rawWord) continue;
+    const [clone,shared]=a.jump?[a,b]:[b,a];
+    if (shared.key.pc+shared.key.width!==join.startPc) continue;
+    const reg=shared.table.a;
+    const first=join.instructions.find(i=>i.uses.includes(reg)||i.defs.includes(reg));
+    if (!first || first.opcode!==Opcode.SETTABLE || first.b!==reg || first.c!==shared.key.a) continue;
+    // The detached suffix is only useful when the single common
+    // continuation completes the same list, without observing the allocation.
+    let hasOpenList=false;
+    for (const i of join.instructions) {
+      if (i.pc<first.pc) {
+        if ((i.call?.argumentCount==="multret" && i.a+1<=reg) ||
+            (i.call?.resultCount==="multret" && i.a<=reg) ||
+            (i.opcode===Opcode.GETVARARGS && i.b===0 && i.a<=reg)) break;
+        continue;
+      }
+      if (i.opcode===Opcode.SETLIST && i.a===reg && i.c===0 && i.b>reg) {hasOpenList=true;break;}
+      if ((i.call?.argumentCount==="multret" && i.a+1<=reg) ||
+          (i.call?.resultCount==="multret" && i.a<=reg) ||
+          (i.opcode===Opcode.GETVARARGS && i.b===0 && i.a<=reg) ||
+          (i.opcode===Opcode.SETLIST && i.c===0 && i.b<=reg) ||
+          i.defs.includes(reg) || (i.uses.includes(reg) &&
+          (i.opcode!==Opcode.SETLIST || i.a!==reg) && (i.opcode!==Opcode.SETTABLE || i.b!==reg || i.a===reg || i.c===reg))) break;
+    }
+    if (!hasOpenList || !noOpenCell(clone.table) || !noOpenCell(shared.table)) continue;
+    const offset=shared.table.pc-clone.table.pc-1;
+    if (offset < -32768 || offset > 32767) continue;
+    const code=proto.code.slice();
+    code[clone.table.pc]=encodeAd(Opcode.JUMP,0,offset);
+    code[clone.table.pc+1]=encodeAbc(Opcode.NOP,0,0,0);
+    const origins=new Map(proto.instructions.map(i=>[i.pc,i.originalPc??i.pc]));
+    const instructions=decodeCodeStream(code,proto.constants.length);
+    for (const i of instructions) i.originalPc=origins.get(i.pc)??clone.table.originalPc??clone.table.pc;
+    return {...proto,code,instructions};
+  }
+  return proto;
 }
 
 /** An open pack is not a scalar phi. If each arm ends in the exact same
