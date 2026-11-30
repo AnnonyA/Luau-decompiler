@@ -983,9 +983,18 @@ class SourceBuilder {
     }
     const tail = this.loopTails.get(loop);
     if (tail) {
+      const previousExhaustion = this.iteratorExhaustionLiteral;
+      const latch = this.ir.cfg.blocks[loop.latch]?.instructions.at(-1);
+      this.iteratorExhaustionLiteral = loop.kind === "generic-for" && latch?.opcode === Opcode.FORGLOOP
+        ? {entry: tail.entry, base: latch.a} : undefined;
       this.pushScope();
-      const body = this.emitRange(tail.entry, tail.follow, new Set(visited));
-      this.popScope();
+      let body: Statement[];
+      try {
+        body = this.emitRange(tail.entry, tail.follow, new Set(visited));
+      } finally {
+        this.popScope();
+        this.iteratorExhaustionLiteral = previousExhaustion;
+      }
       statements.push({kind: "if", test: ident(tail.flag), consequent: block(body), branches: []});
       for (const phi of this.ir.ssa.phis.get(tail.follow) ?? []) {
         const name = this.phiNames.get(`phi:${tail.follow}:${phi.register}`);
@@ -1076,6 +1085,7 @@ class SourceBuilder {
     return declared.length ? [{ kind: "local", names: declared, values: [] }, ...rewritten] : rewritten;
   }
 
+  private iteratorExhaustionLiteral?: { entry: number; base: number };
   private readonly loopHoists = new Map<NaturalLoop, Array<{ register: number; binding: Binding }>>();
   private liveness?: Liveness;
 
@@ -5049,6 +5059,23 @@ class SourceBuilder {
         this.allocator.declaredLocals.add(binding.name);
       }
       return cloneExpr(binding.expression);
+    }
+    // A normal-exit tail can outlive the lexical name used by the
+    // iterator emitter. A reaching VM number is still available even when
+    // that source binding was consumed. Do not guess values at a join or
+    // when a reference cell can change between the load and this read.
+    const exhaustion = this.iteratorExhaustionLiteral;
+    if (insn && exhaustion && register < exhaustion.base) {
+      const home = this.ir.cfg.blockOfPc.get(insn.pc);
+      const id = home !== exhaustion.entry ? undefined : this.ir.ssa.useAt.get(`${home}:${insn.pc}:${register}`);
+      const value = id === undefined ? undefined : this.ir.ssa.values[id];
+      const op = value?.op;
+      const constant = op?.kind === "constant" ? this.proto.constants[op.constantIndex] : undefined;
+      const number = op?.kind === "immediate" && typeof op.value === "number" ? op.value
+        : constant?.kind === "number" ? constant.value : undefined;
+      if (typeof number === "number" && value && home !== undefined &&
+          this.ir.dominators.dominates(value.block, home) && !this.referenceCaptureCanReach(register, insn.pc))
+        return lit(number);
     }
     const debug = insn ? debugNameAt(this.proto, register, insn.pc) : undefined;
     return ident(debug ?? `r${register}`);
