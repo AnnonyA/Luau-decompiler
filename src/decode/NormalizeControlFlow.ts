@@ -451,7 +451,7 @@ function recoverCapturedLoopScratch(proto: Prototype): Prototype {
 function foldStepLessLiteralPrep(proto: Prototype): Prototype {
   if (proto.locals.length || proto.feedback.length) return proto;
   const stepped = new Set(proto.instructions.filter(i => i.opcode === Opcode.FORNLOOP).map(i => i.a));
-  if (!proto.instructions.some(i => i.opcode === Opcode.FORNPREP && !stepped.has(i.a))) return proto;
+  if (!proto.instructions.some(i => i.opcode === Opcode.FORNPREP)) return proto;
   const cfg = buildControlFlowGraph(proto);
   const pinned = new Set<number>();
   for (const i of proto.instructions) if (i.jumpTarget !== undefined &&
@@ -460,8 +460,16 @@ function foldStepLessLiteralPrep(proto: Prototype): Prototype {
   let code: Uint32Array | undefined;
   for (const b of cfg.blocks) {
     const prep = b.instructions.at(-1);
-    if (b.unreachable || prep?.opcode !== Opcode.FORNPREP || stepped.has(prep.a) ||
+    if (b.unreachable || prep?.opcode !== Opcode.FORNPREP ||
         prep.jumpTarget === undefined || pinned.has(prep.pc) || b.instructions.length < 4) continue;
+    if (stepped.has(prep.a)) {
+      // Another loop can reuse the control window. When this prep's whole
+      // taken arm is an immediate terminal block its step cannot execute.
+      // Leave other loops, conditional bodies and dynamic coercions alone.
+      const body = b.fallthrough === undefined ? undefined : cfg.blocks[b.fallthrough];
+      if (!body || body.unreachable || body.successors.length !== 0 ||
+          body.instructions.at(-1)?.opcode !== Opcode.RETURN) continue;
+    }
     const inputs = b.instructions.slice(-4, -1);
     if (inputs.some(i => pinned.has(i.pc) || (i.opcode !== Opcode.LOADN && i.opcode !== Opcode.LOADK))) continue;
     const values = new Map(inputs.map(i => [i.a,resultOf(i,new Map(),proto)]));
