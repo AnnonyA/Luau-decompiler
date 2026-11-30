@@ -33,7 +33,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
     const shared = factorClosedRepeatGate(factorPrivateConstructorArms(factorRefGuardArms(laidOutNormalized, module.prototypes)), module.prototypes);
-    const ready = threadLiteralLatchEntry(shared);
+    const ready = threadLiteralLatchEntry(shareStepLessPrepExit(shared));
     const normalized = shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes)))));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
@@ -250,6 +250,58 @@ function linkEquivalentNestedGuard(proto: Prototype): Prototype {
     return {...proto, code, instructions};
   }
   return proto;
+}
+
+/** The skip and one-trip paths of a numeric prep may each contain a
+ * copy of the exit prefix. Share that prefix only with identical bytecode
+ * and the same outgoing physical edge; never move effects before the prep. */
+function shareStepLessPrepExit(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i => i.opcode === Opcode.FORNPREP)) return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const dom = computeDominators(cfg), post = computePostDominators(cfg);
+  const pinned = new Set<number>();
+  for (const i of proto.instructions) {
+    if (i.jumpTarget === undefined || !(isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT)) continue;
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  }
+  const packet = (block: (typeof cfg.blocks)[number]) => {
+    if (block.unreachable || block.successors.length !== 1) return undefined;
+    const instructions = block.instructions.filter(i => i.opcode !== Opcode.NOP && i.opcode !== Opcode.JUMP);
+    if (instructions.length < 3 || instructions.length > 12 ||
+        block.instructions.some(i => pinned.has(i.pc)) ||
+        !instructions.some(i => i.opcode === Opcode.CALL) ||
+        !instructions.every(i => i.opcode === Opcode.GETGLOBAL || i.opcode === Opcode.GETIMPORT ||
+          i.opcode === Opcode.LOADN || i.opcode === Opcode.LOADK || i.opcode === Opcode.MOVE ||
+          (i.opcode === Opcode.CALL && i.b > 0 && i.c > 0))) return undefined;
+    return instructions.map(i => `${i.rawWord}:${i.aux ?? ""}`).join("/");
+  };
+  let code: Uint32Array | undefined;
+  for (const prep of cfg.blocks) {
+    if (prep.unreachable || prep.instructions.at(-1)?.opcode !== Opcode.FORNPREP ||
+        prep.fallthrough === undefined || prep.branch === undefined ||
+        prep.branch === prep.fallthrough) continue;
+    const exit = cfg.blocks[prep.branch]!, first = cfg.blocks[prep.fallthrough]!;
+    const join = post.ipdom[prep.id];
+    if (join === undefined || join < 0 || exit.successors[0] !== join || exit.predecessors.some(id => id !== prep.id && !cfg.blocks[id]!.unreachable)) continue;
+    const key = packet(exit);
+    if (!key) continue;
+    const picked = cfg.blocks[join]!.predecessors.filter(id => id !== exit.id &&
+      dom.dominates(first.id,id) && post.postDominates(id,first.id) && packet(cfg.blocks[id]!) === key);
+    if (picked.length !== 1) continue;
+    const other = cfg.blocks[picked[0]!]!;
+    if (other.id === first.id || other.id === prep.id || other.startPc === 0 ||
+        code?.[other.startPc] !== undefined && code[other.startPc] !== proto.code[other.startPc]) continue;
+    const offset = exit.startPc - other.startPc - 1;
+    if (offset < -32768 || offset > 32767) continue;
+    code ??= proto.code.slice();
+    code.fill(encodeAbc(Opcode.NOP,0,0,0),other.startPc,other.endPc);
+    code[other.startPc] = encodeAd(Opcode.JUMP,0,offset);
+  }
+  if (!code) return proto;
+  const instructions = decodeCodeStream(code, proto.constants.length);
+  const old = new Map(proto.instructions.map(i=>[i.pc,i]));
+  for (const i of instructions) i.originalPc = old.get(i.pc)?.originalPc ?? i.pc;
+  return {...proto,code,instructions};
 }
 
 /** A rotated repeat can have one initial edge to its latch and another
