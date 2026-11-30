@@ -738,6 +738,7 @@ class SourceBuilder {
     // Loop follows are canonicalized through pure jump adapters. An enclosing
     // arm may still name that adapter as its boundary; recognize the same
     // boundary after a nested loop resumes at its canonical destination.
+    const requestedStop = stop;
     stop = stop === undefined ? undefined : followPureJumps(this.ir.cfg, stop);
     const statements: Statement[] = [];
     let current: number | undefined = start;
@@ -753,7 +754,7 @@ class SourceBuilder {
         if (directTransfer) statements.push({ kind: "break" });
         break;
       }
-      if (current === stop) break;
+      if (current === requestedStop || current === stop) break;
       if (visited.has(current) || this.emitted.has(current)) {
         const loop = this.currentLoop();
         if (loop && this.loopTails.has(loop) && current === loop.header) statements.push({kind: "continue"});
