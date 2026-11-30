@@ -1338,7 +1338,8 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
   const sameOpeningGuard = (left: number, right: number, step: DecodedInstruction): boolean => {
     const x=insns[left]!,y=insns[right]!;
     if ((x.opcode!==Opcode.JUMPIF && x.opcode!==Opcode.JUMPIFNOT &&
-         x.opcode!==Opcode.JUMPIFEQ && x.opcode!==Opcode.JUMPIFNOTEQ) ||
+         x.opcode!==Opcode.JUMPIFEQ && x.opcode!==Opcode.JUMPIFNOTEQ &&
+         x.opcode!==Opcode.JUMPXEQKN) ||
         x.opcode!==y.opcode || x.a!==y.a || x.aux!==y.aux) return false;
     const xYes=skip(index.get(x.jumpTarget!)),yYes=skip(index.get(y.jumpTarget!));
     const xNo=skip(left+1),yNo=skip(right+1);
@@ -1797,7 +1798,7 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
       }) : candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step, true));
     } else if (insns[repeatedAt]?.opcode === Opcode.NAMECALL || insns[repeatedAt]?.opcode === Opcode.MULK ||
         insns[repeatedAt]?.opcode === Opcode.GETIMPORT || insns[repeatedAt]?.opcode === Opcode.LOADN ||
-        insns[repeatedAt]?.opcode === Opcode.LOADB) {
+        insns[repeatedAt]?.opcode === Opcode.LOADB || insns[repeatedAt]?.opcode === Opcode.NEWTABLE) {
       matching = candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step) ||
         sameLiteralGuardOpening(first, repeatedAt, step));
     } else if (insns[repeatedAt]?.opcode === Opcode.FASTCALL1 &&

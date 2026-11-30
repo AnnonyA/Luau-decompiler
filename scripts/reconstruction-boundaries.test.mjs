@@ -412,6 +412,8 @@ test("peeled loop packets preserve values, ordered exits, and object identity", 
     ["peeled-subtraction", "peeled-subtraction", "10\t19\t28\tnil\n", true],
     ["peeled-subtraction", "peeled-subtraction-immediate", "9\t19\t29\tnil\n", true],
     ["peeled-subtraction", "different-subtraction-operand", "10\t20\t30\tnil\n", false],
+    ["peeled-table-prefix", "peeled-table-prefix", "12\tnil\n" + "fallback\t#\t10\tnil\ttail\tnil\n".repeat(3) + "0\tnil\n", true],
+    ["peeled-table-prefix", "different-table-prefix-test", "4\tnil\n" + "fallback\t#\t10\tnil\ttail\tnil\n".repeat(3) + "0\tnil\n", false],
   ]) {
     const originalPath = fileURLToPath(new URL(`../tests/fixtures/${family}/${id}.luauc`, import.meta.url));
     const original = run(bytecodeRunner, [originalPath]);
@@ -421,7 +423,7 @@ test("peeled loop packets preserve values, ordered exits, and object identity", 
     const normalized = normalizeControlFlow(module);
     const pack = index => {
       const p = normalized.prototypes[index];
-      return {numParams: p.numParams, numUpvalues: p.numUpvalues, maxStackSize: p.maxStackSize,
+      return {numParams: p.numParams, numUpvalues: p.numUpvalues, maxStackSize: p.maxStackSize, isVararg: p.isVararg,
         constants: p.constants, instructions: Array.from(p.code), children: p.childProtoIds.map(pack)};
     };
     const vm = join(temp, id + "-normalized.luauc");

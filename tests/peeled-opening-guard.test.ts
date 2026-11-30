@@ -126,3 +126,17 @@ it.each([["peeled-subtraction", 1], ["peeled-subtraction-immediate", 1],
     expect(live.filter(i => i.opcode === Opcode.SUB || i.opcode === Opcode.SUBK)).toHaveLength(count);
   },
 );
+
+it.each([["peeled-table-prefix", 1], ["different-table-prefix-test", 2]] as const)(
+  "keeps a distinct numeric test after open varargs and a fresh table (%s)", (id, count) => {
+    const bytes = readFileSync(new URL(`./fixtures/peeled-table-prefix/${id}.luauc`, import.meta.url));
+    const {module} = decodeBytecode(bytes, {opcodeEncoding: "official"});
+    const output = normalizeControlFlow(module);
+    const worker = output.prototypes[output.prototypes[module.mainProtoId]!.childProtoIds[0]!]!;
+    const cfg = buildControlFlowGraph(worker);
+    const live = cfg.blocks.filter(b => !b.unreachable).flatMap(b => b.instructions);
+    expect(live.filter(i => i.opcode === Opcode.NEWTABLE)).toHaveLength(count);
+    expect(live.filter(i => i.opcode === Opcode.GETVARARGS && i.b === 0)).toHaveLength(count);
+    expect(new Set(live.filter(i => i.opcode === Opcode.JUMPXEQKN).map(i => i.aux)).size).toBe(count);
+  },
+);
