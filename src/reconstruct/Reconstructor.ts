@@ -1082,7 +1082,7 @@ class SourceBuilder {
     // the until guards in their original alternatives too: only those
     // alternatives own the reaching values used by the final comparison.
     if (this.loopTails.has(loop) ||
-        (testBlockId !== loop.latch && !this.ir.dominators.dominates(testBlockId, loop.latch))) {
+        (loop.backEdges.some(({from}) => !this.ir.dominators.dominates(testBlockId, from)))) {
       return { kind: "repeat", body: block(this.emitRange(loop.header, this.loopFollow(loop), new Set(visited))), test: lit(false) };
     }
     if (last && isCompare(last.opcode)) {
@@ -1326,9 +1326,12 @@ class SourceBuilder {
     for (let i = 0; i < count; i++) {
       const register = base + 3 + i;
       if (!usedRegisters.has(register)) {
-        // The variable is never read in the body: emit `_` like the source did.
-        this.env.set(register, { name: "_", expression: ident("_"), pinned: true });
-        names.push("_");
+        // An unused iterator result may be printed as `_`, but `_` is
+        // still a Luau binding. Do not capture an existing local, global,
+        // or upvalue with that spelling inside the loop body.
+        const discard = this.allocator.isUsed("_") ? this.allocator.reserve("_") : "_";
+        this.env.set(register, { name: discard, expression: ident(discard), pinned: true });
+        names.push(discard);
         continue;
       }
       names.push(this.bindLocal(register, loopInsn?.pc ?? header.startPc, i === 0 ? "key" : "value"));
@@ -2524,7 +2527,47 @@ class SourceBuilder {
       return firstUse?.opcode === Opcode.SETLIST && firstUse.a === table.register &&
         firstUse.c === 0 && firstUse.b > table.register;
     }
-    return false;
+    return this.carriesOpenListAcrossInertDiamond(table, basic, guard);
+  }
+
+  /** The same unobserved table can cross both arms when only independent
+   * scalar values are loaded or copied. Its literal fields are invariant;
+   * the open SETLIST at the exclusive join mutates that original table. */
+  private carriesOpenListAcrossInertDiamond(table: PendingTable, basic: BasicBlock, guard: BasicBlock): boolean {
+    const condition = guard.instructions.at(-1)?.opcode;
+    if (condition !== Opcode.JUMPIF && condition !== Opcode.JUMPIFNOT) return false;
+    const joinId = this.ir.postDominators.ipdom[guard.id];
+    if (joinId === undefined || joinId === guard.id) return false;
+    const join = this.ir.cfg.blocks[joinId];
+    if (!join || join.unreachable || join.predecessors.length !== 2) return false;
+    const firstUse = join.instructions.find(insn => insn.uses.includes(table.register) || insn.defs.includes(table.register));
+    if (firstUse?.opcode !== Opcode.SETLIST || firstUse.a !== table.register ||
+        firstUse.c !== 0 || firstUse.b <= table.register) return false;
+    for (const insn of join.instructions) {
+      if (insn.pc >= firstUse.pc) break;
+      // Implicit open spans are not fully named by uses/defs.
+      if ((insn.call?.argumentCount === "multret" && insn.a + 1 <= table.register) ||
+          (insn.call?.resultCount === "multret" && insn.a <= table.register) ||
+          (insn.opcode === Opcode.GETVARARGS && insn.b === 0 && insn.a <= table.register) ||
+          (insn.opcode === Opcode.SETLIST && insn.c === 0 && insn.b <= table.register)) return false;
+    }
+    // A subsequent write would postpone flushing the open pack and could
+    // append a keyed field after it (which makes the call single-valued).
+    // Require a direct observation in this block to close the literal.
+    const observer = join.instructions.find(insn => insn.pc > firstUse.pc &&
+      (insn.uses.includes(table.register) || insn.defs.includes(table.register)));
+    if (!observer || isControlOnly(observer.opcode) || observer.opcode === Opcode.SETLIST ||
+        ((observer.opcode === Opcode.SETTABLE || observer.opcode === Opcode.SETTABLEKS ||
+          observer.opcode === Opcode.SETTABLEN || observer.opcode === Opcode.SETUDATAKS) &&
+          observer.b === table.register)) return false;
+    const arms = guard.successors.map(id => this.ir.cfg.blocks[id]);
+    if (arms.some(arm => !arm || arm.id === joinId || arm.predecessors.length !== 1 ||
+      arm.predecessors[0] !== guard.id || arm.successors.length !== 1 || arm.successors[0] !== joinId ||
+      arm.instructions.some(insn => insn.uses.includes(table.register) || insn.defs.includes(table.register) ||
+        (insn.opcode !== Opcode.NOP && insn.opcode !== Opcode.JUMP && insn.opcode !== Opcode.JUMPX &&
+          insn.opcode !== Opcode.LOADN && insn.opcode !== Opcode.LOADK && insn.opcode !== Opcode.LOADKX &&
+          insn.opcode !== Opcode.LOADNIL && insn.opcode !== Opcode.LOADB && insn.opcode !== Opcode.MOVE)))) return false;
+    return basic === guard || arms.includes(basic);
   }
 
   private flushPending(pending: PendingTable): Statement[] {

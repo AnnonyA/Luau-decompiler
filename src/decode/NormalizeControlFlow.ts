@@ -1,3 +1,4 @@
+import { buildControlFlowGraph } from "../cfg/ControlFlowGraph.js";
 import { layoutControlFlow } from "./ControlFlowLayout.js";
 import { decodeCodeStream, type DecodedInstruction } from "./DecodedInstruction.js";
 import { CaptureType, encodeAbc, encodeAd, encodeE, isFastCall, Opcode } from "./Opcode.js";
@@ -24,7 +25,10 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const source = hasConflictingLocalRanges(prototype) ? { ...prototype, locals: [] } : prototype;
     const compact = normalizePrototype(source);
     const laidOut = layoutControlFlow(compact);
-    const normalized = laidOut === compact ? compact : normalizePrototype(laidOut);
+    const normalizedLayout = laidOut === compact ? compact : normalizePrototype(laidOut);
+    const normalized = laidOut !== compact && normalizedLayout.locals.length === 0 && normalizedLayout.feedback.length === 0 &&
+      normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
+      ? normalizePrototype(normalizedLayout, true) : normalizedLayout;
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
@@ -267,12 +271,14 @@ function deadResults(proto: Prototype, insns: DecodedInstruction[], facts: Map<n
   return budget < 0 ? new Set() : dead;
 }
 
-function normalizePrototype(proto: Prototype): Prototype {
+function normalizePrototype(proto: Prototype, allocationSuffixesOnly = false): Prototype {
   if (proto.instructions.length === 0) return proto;
-  const facts = constantsAt(proto);
-  if (facts.size === 0) return proto;
+  // The allocation pass is a factoring-only cleanup of the already
+  // normalized graph. Do not use it as another round of constant/DCE proofs.
+  const facts = allocationSuffixesOnly ? undefined : constantsAt(proto);
+  if (facts?.size === 0) return proto;
   const original = proto.instructions;
-  const rewritten = original.map(insn => {
+  const rewritten = facts === undefined ? [...original] : original.map(insn => {
     const decision = branchOf(insn, facts.get(insn.pc) ?? new Map(), proto);
     if (decision !== undefined) {
       if (decision) return { ...insn, opcode: Opcode.JUMP, rawWord: encodeAd(Opcode.JUMP, 0, 0), width: 1, aux: undefined, uses: [], defs: [] };
@@ -283,7 +289,7 @@ function normalizePrototype(proto: Prototype): Prototype {
     }
     return insn;
   });
-  const dead = deadResults(proto, rewritten, facts);
+  const dead = facts === undefined ? new Set<number>() : deadResults(proto, rewritten, facts);
   for (let index = 0; index < rewritten.length; index++) {
     const insn = rewritten[index]!;
     if (dead.has(insn.pc)) rewritten[index] = { ...insn, opcode: Opcode.NOP, rawWord: 0, width: 1, aux: undefined,
@@ -348,7 +354,7 @@ function normalizePrototype(proto: Prototype): Prototype {
     }
     return converges;
   };
-  if (proto.locals.length === 0) {
+  if (!allocationSuffixesOnly && proto.locals.length === 0) {
     const preparations = new Map<number, number[]>();
     for (const [index, insn] of rewritten.entries()) {
       if (insn.opcode !== Opcode.FORNPREP || original[index + 1] === undefined) continue;
@@ -366,7 +372,7 @@ function normalizePrototype(proto: Prototype): Prototype {
       }
     }
   }
-  if (proto.locals.length === 0) {
+  if (!allocationSuffixesOnly && proto.locals.length === 0) {
     // A surviving interruptible backedge names the loop entry. Rejoin an
     // equivalent copied prelude, even if its prefix was appended to a
     // predecessor's straight instructions rather than a separate block.
@@ -419,7 +425,189 @@ function normalizePrototype(proto: Prototype): Prototype {
             width: 1, aux: undefined, a: 0, jumpTarget: head, uses: [], defs: [] };
         }
       }
+      // A peeled repeat iteration can dispatch directly to distinct SCC
+      // entries, while later trips run separate clones of its prefix. Restore
+      // a single loop entry only when the entry and all restarts are certified.
+      const repeatPrefixes = new Set([
+        Opcode.LOADNIL, Opcode.LOADB, Opcode.LOADN, Opcode.LOADK, Opcode.LOADKX, Opcode.MOVE,
+        Opcode.NOT, Opcode.ADD, Opcode.ADDK, Opcode.MOD, Opcode.MODK,
+      ]);
+      const repeatTests = new Set([
+        Opcode.JUMPIFEQ, Opcode.JUMPIFNOTEQ, Opcode.JUMPXEQKN,
+      ]);
+      const repeatPrefix = (start: number): number[] | undefined => {
+        let current = start;
+        const path: number[] = [];
+        for (let step = 0; step < 8; ++step) {
+          const index = indexOf.get(current);
+          if (index === undefined || shortWindowPcs.has(current)) return undefined;
+          const entry = rewritten[index]!;
+          path.push(current);
+          if (repeatTests.has(entry.opcode)) return step > 0 ? path : undefined;
+          if (!repeatPrefixes.has(entry.opcode) || entry.jumpTarget !== undefined ||
+              original[index + 1] === undefined) return undefined;
+          current = thread(original[index + 1]!.pc);
+        }
+        return undefined;
+      };
+      type Edges = Map<number, number[]>;
+      let graph: {forward: Edges, reverse: Edges} | undefined;
+      const collectEdges = (): {forward: Edges, reverse: Edges} => {
+        const forward: Edges = new Map(), reverse: Edges = new Map();
+        const pending = [thread(original[0]!.pc)];
+        while (pending.length) {
+          const pc = pending.pop()!;
+          if (forward.has(pc)) continue;
+          const index = indexOf.get(pc);
+          if (index === undefined) continue;
+          const targets = successors(rewritten[index]!, original[index + 1]?.pc).map(thread);
+          forward.set(pc, targets);
+          for (const target of targets) {
+            const parents = reverse.get(target);
+            if (parents) parents.push(pc); else reverse.set(target, [pc]);
+            pending.push(target);
+          }
+        }
+        return {forward, reverse};
+      };
+      const visit = (start: number, edges: Edges, within?: ReadonlySet<number>): Set<number> | undefined => {
+        const pending = [start], visited = new Set<number>();
+        while (pending.length) {
+          const pc = pending.pop()!;
+          if (visited.has(pc) || (within && !within.has(pc))) continue;
+          visited.add(pc);
+          if (visited.size > 512) return undefined;
+          pending.push(...(edges.get(pc) ?? []));
+        }
+        return visited;
+      };
+      for (const head of heads) {
+        const index = indexOf.get(head);
+        if (index === undefined || repeatPrefix(head) === undefined) continue;
+        const entries = candidates.get(opcodeKey(rewritten[index]!));
+        if (!entries || entries.length < 2 || entries.length > 24) continue;
+        const equivalent = entries.map(i => rewritten[i]!.pc).filter(pc =>
+          repeatPrefix(pc) !== undefined && equivalentEntries(pc, head));
+        if (equivalent.length < 2) continue;
+        graph ??= collectEdges();
+        if (!graph.forward.has(head)) continue;
+        const before = visit(head, graph.reverse);
+        const component = before && visit(head, graph.forward, before);
+        if (!component || component.size < 2) continue;
+        const outside = equivalent.filter(pc => !component.has(pc) && graph!.forward.has(pc));
+        const inside = [head, ...equivalent.filter(pc => component.has(pc))];
+        if (outside.length !== 1 || inside.length < 2) continue;
+        const canonical = outside[0]!, prefix = repeatPrefix(canonical)!, test = prefix.at(-1)!;
+        const entriesToComponent = [...component].filter(pc =>
+          graph!.reverse.get(pc)?.some(parent => !component.has(parent)));
+        const selected = graph.forward.get(test);
+        if (!selected || selected.length !== 2 || entriesToComponent.length !== 2 ||
+            !entriesToComponent.every(pc => selected.includes(pc) &&
+              graph!.reverse.get(pc)!.every(parent => component.has(parent) || parent === test))) continue;
+        // A live entrance within a prefix would keep part of that copy alive
+        // after replacing its start, leaving another active iteration entry.
+        // Require the exact ordered continuations for every clone's test,
+        // not merely an eventual common block after additional work.
+        const prefixes = [prefix, ...inside.map(pc => repeatPrefix(pc)!)];
+        if (!prefixes.every(path => path.slice(1).every((pc, i) =>
+              graph!.reverse.get(pc)?.every(parent => parent === path[i])) &&
+            graph!.forward.get(path.at(-1)!)?.every((target, i) => target === selected[i]) &&
+            graph!.forward.get(path.at(-1)!)?.length === selected.length)) continue;
+        for (const pc of inside) {
+          const at = indexOf.get(pc)!;
+          const insn = rewritten[at]!;
+          rewritten[at] = { ...insn, opcode: Opcode.JUMP, rawWord: encodeAd(Opcode.JUMP, 0, 0),
+            width: 1, aux: undefined, a: 0, jumpTarget: canonical, uses: [], defs: [] };
+        }
+        break;
+      }
     }
+  }
+  if (allocationSuffixesOnly) {
+    let factored = false;
+    const graph = buildControlFlowGraph({ ...proto, instructions: rewritten });
+    // Branch-local calls stay in their original arms. Factor only a fresh
+    // allocation and identical inert setup immediately before a common join.
+    const protectedPcs = new Set<number>();
+    for (const insn of original) {
+      if ((isFastCall(insn.opcode) || insn.opcode === Opcode.LOADB || insn.opcode === Opcode.FINCONSTRUCT) &&
+          insn.jumpTarget !== undefined) {
+        for (let p = insn.pc; p <= insn.jumpTarget; p++) protectedPcs.add(p);
+      }
+    }
+    const select = (block: typeof graph.blocks[number], target: number) => {
+      const suffix: DecodedInstruction[] = [];
+      for (const insn of block.instructions.slice(-8).reverse()) {
+        if (protectedPcs.has(insn.pc) || pinned.has(insn.pc)) return undefined;
+        if (insn.opcode === Opcode.NOP || insn.opcode === Opcode.JUMP || insn.opcode === Opcode.JUMPX) continue;
+        suffix.push(insn);
+        if (insn.opcode === Opcode.NEWTABLE && insn.a === target) return suffix.reverse();
+        if (insn.opcode !== Opcode.LOADK && insn.opcode !== Opcode.LOADN && insn.opcode !== Opcode.LOADNIL &&
+            insn.opcode !== Opcode.LOADKX && (insn.opcode !== Opcode.LOADB || insn.c !== 0)) return undefined;
+      }
+      return undefined;
+    };
+    const ownsOpenTail = (firstId: number, register: number): boolean => {
+      const pending = [firstId], seen = new Set<number>();
+      let openPc: number | undefined;
+      while (pending.length) {
+        const id = pending.pop()!;
+        if (seen.has(id)) continue;
+        if (seen.size >= 8) return false;
+        seen.add(id);
+        const block = graph.blocks[id]!;
+        let found = false;
+        for (const insn of block.instructions) {
+          // Open packs can touch registers outside the explicit uses/defs
+          // arrays. Abort if any such span can include the constructor slot.
+          const touchesOpenRange = (insn.call?.argumentCount === "multret" && insn.a + 1 <= register) ||
+            (insn.call?.resultCount === "multret" && insn.a <= register) ||
+            (insn.opcode === Opcode.GETVARARGS && insn.b === 0 && insn.a <= register) ||
+            (insn.opcode === Opcode.RETURN && insn.b === 0 && insn.a <= register) ||
+            (insn.opcode === Opcode.SETLIST && insn.c === 0 && insn.b <= register);
+          if (touchesOpenRange || insn.defs.includes(register)) return false;
+          if (!insn.uses.includes(register)) continue;
+          if (insn.opcode === Opcode.SETLIST && insn.a === register && insn.b > register && insn.c === 0) {
+            if (openPc !== undefined && openPc !== insn.pc) return false;
+            openPc = insn.pc;
+            found = true;
+            break;
+          }
+          const ownField = insn.b === register && insn.a !== register &&
+            (insn.opcode === Opcode.SETTABLEKS || insn.opcode === Opcode.SETTABLEN ||
+              (insn.opcode === Opcode.SETTABLE && insn.c !== register));
+          if (!ownField) return false;
+        }
+        if (found) continue;
+        if (!block.successors.length || block.successors.some(successor => successor <= id)) return false;
+        pending.push(...block.successors);
+      }
+      return openPc !== undefined;
+    };
+    for (const join of graph.blocks) {
+      if (join.unreachable || join.predecessors.length !== 2) continue;
+      const [left, right] = join.predecessors.map(id => graph.blocks[id]!);
+      if (!left || !right || left.unreachable || right.unreachable || left.successors.length !== 1 ||
+          right.successors.length !== 1 || left.predecessors.length !== 1 || right.predecessors.length !== 1 ||
+          left.predecessors[0] !== right.predecessors[0] || left.id >= join.id || right.id >= join.id) continue;
+      const guard = graph.blocks[left.predecessors[0]!]!;
+      if (guard.successors.length !== 2 || guard.id >= left.id || guard.id >= right.id) continue;
+      const firstWrite = join.instructions.slice(0, 8).find(insn =>
+        insn.opcode === Opcode.SETTABLE || insn.opcode === Opcode.SETTABLEKS || insn.opcode === Opcode.SETTABLEN);
+      if (!firstWrite) continue;
+      const l = select(left, firstWrite.b), r = select(right, firstWrite.b);
+      if (!l || !r || l.length !== r.length || l.some((insn, i) =>
+        insn.rawWord !== r[i]!.rawWord || insn.aux !== r[i]!.aux) ||
+        !ownsOpenTail(join.id, firstWrite.b) || !equivalentEntries(l[0]!.pc, r[0]!.pc)) continue;
+      // Keep the allocation on the arm physically closest to the join. This
+      // leaves both arms' effectful prefixes intact and makes the allocation
+      // the common continuation of the guard's two paths.
+      const [from, to] = l[0]!.pc < r[0]!.pc ? [l[0]!, r[0]!] : [r[0]!, l[0]!];
+      rewritten[indexOf.get(from.pc)!] = { ...from, opcode: Opcode.JUMP, rawWord: encodeAd(Opcode.JUMP, 0, 0),
+        width: 1, aux: undefined, a: 0, jumpTarget: to.pc, uses: [], defs: [] };
+      factored = true;
+    }
+    if (!factored) return proto;
   }
   const reachable = new Set<number>(), work = [original[0]!.pc];
   while (work.length) {

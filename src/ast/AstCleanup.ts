@@ -670,17 +670,6 @@ function walkForReceiver(statement: Statement, first: string, hit: () => void): 
 }
 
 function renameGenericClosures(statements: Statement[]): Statement[] {
-  const used = new Set<string>();
-  for (const statement of statements) {
-    collectIdentifiers(statement, (name) => used.add(name));
-    if (statement.kind === "local") {
-      statement.names.forEach((name) => used.add(name));
-    }
-    if (statement.kind === "function-decl") {
-      used.add(declarationTail(statement.name));
-    }
-  }
-
   const bindings = new Map<string, { declare: Statement; assign?: Statement }>();
   for (const statement of statements) {
     if (statement.kind === "function-decl" && statement.local && GENERIC_CLOSURE.test(statement.name)) {
@@ -698,23 +687,46 @@ function renameGenericClosures(statements: Statement[]): Statement[] {
     }
   }
 
-  const rename = new Map<string, string>();
+  const requested = new Map<Statement, string>();
   for (const [name, binding] of bindings) {
-    if (hasNonFunctionAssignment(statements, name, binding)) {
-      continue;
-    }
+    if (hasNonFunctionAssignment(statements, name, binding)) continue;
     const role = inferClosureRole(statements, name);
-    if (!role || role === name) {
-      continue;
+    if (role && role !== name) requested.set(binding.declare, role);
+  }
+  if (!requested.size) return statements;
+
+  // A spelling can also name a nested parameter, loop variable, or a
+  // separate local. Resolve the declaration's actual references, including
+  // declaration roots, and reserve all nested spellings before renaming.
+  // Reconstruction can share expression objects. Analyze an unshared copy
+  // so every syntactic occurrence belongs to exactly one lexical binding.
+  const clone = (node: unknown): unknown => {
+    if (!node || typeof node !== "object") return node;
+    if (Array.isArray(node)) return node.map(clone);
+    return Object.fromEntries(Object.entries(node).map(([key, value]) => [key, clone(value)]));
+  };
+  const scopedStatements = clone(statements) as Statement[];
+  const roles = new Map(scopedStatements.map((statement, index) => [statement, requested.get(statements[index]!)]));
+  const {bindings: scoped, globals} = analyzeBindings(block(scopedStatements));
+  const used = new Set([...globals, ...scoped.map(binding => binding.name)]);
+  for (const binding of scoped) {
+    const declaration = binding.declaration;
+    if (declaration.kind !== "local" && declaration.kind !== "function-decl") continue;
+    const role = roles.get(declaration);
+    if (!role || binding.declarationIndex !== (declaration.kind === "local" ? 0 : undefined)) continue;
+    const name = allocateName(role, used);
+    used.add(name);
+    if (declaration.kind === "local") declaration.names[0] = name;
+    else declaration.name = name;
+    for (const reference of [...binding.reads, ...binding.writes]) {
+      if (reference.declarationRoot && reference.statement.kind === "function-decl") {
+        reference.statement.name = name + reference.statement.name.slice(binding.name.length);
+      } else {
+        reference.node.name = name;
+      }
     }
-    const next = allocateName(role, used);
-    used.add(next);
-    rename.set(name, next);
   }
-  if (rename.size === 0) {
-    return statements;
-  }
-  return statements.map((statement) => renameStatementNames(statement, rename));
+  return scopedStatements;
 }
 
 function hasNonFunctionAssignment(statements: Statement[], name: string, binding: { declare: Statement; assign?: Statement }): boolean {
@@ -1055,131 +1067,6 @@ function allocateName(preferred: string, used: Set<string>): string {
     suffix += 1;
   }
   return `${base}${suffix}`;
-}
-
-function renameStatementNames(statement: Statement, rename: Map<string, string>): Statement {
-  const mapped = (name: string): string => rename.get(name) ?? name;
-  switch (statement.kind) {
-    case "local":
-      return {
-        ...statement,
-        names: statement.names.map(mapped),
-        values: statement.values.map((value) => renameExpr(value, rename)),
-      };
-    case "assign":
-      return {
-        ...statement,
-        targets: statement.targets.map((target) => renameExpr(target, rename)),
-        values: statement.values.map((value) => renameExpr(value, rename)),
-      };
-    case "compound-assign":
-      return { ...statement, target: renameExpr(statement.target, rename), value: renameExpr(statement.value, rename) };
-    case "function-decl": {
-      const name = statement.local ? mapped(statement.name) : statement.name;
-      return { ...statement, name, body: renameIdentifiers(statement.body, rename) };
-    }
-    case "expression-stmt":
-      return { ...statement, expression: renameExpr(statement.expression, rename) };
-    case "return":
-      return { ...statement, values: statement.values.map((value) => renameExpr(value, rename)) };
-    case "if":
-      return {
-        ...statement,
-        test: renameExpr(statement.test, rename),
-        consequent: renameIdentifiers(statement.consequent, rename),
-        branches: statement.branches.map((branch) => ({
-          test: renameExpr(branch.test, rename),
-          body: renameIdentifiers(branch.body, rename),
-        })),
-        alternate: statement.alternate ? renameIdentifiers(statement.alternate, rename) : undefined,
-      };
-    case "while":
-      return { ...statement, test: renameExpr(statement.test, rename), body: renameIdentifiers(statement.body, rename) };
-    case "repeat":
-      return { ...statement, test: renameExpr(statement.test, rename), body: renameIdentifiers(statement.body, rename) };
-    case "numeric-for":
-      return {
-        ...statement,
-        start: renameExpr(statement.start, rename),
-        stop: renameExpr(statement.stop, rename),
-        step: statement.step ? renameExpr(statement.step, rename) : undefined,
-        body: renameIdentifiers(statement.body, rename),
-      };
-    case "generic-for":
-      return {
-        ...statement,
-        iterators: statement.iterators.map((iterator) => renameExpr(iterator, rename)),
-        body: renameIdentifiers(statement.body, rename),
-      };
-    case "do":
-      return { ...statement, body: renameIdentifiers(statement.body, rename) };
-    default:
-      return statement;
-  }
-}
-
-function renameExpr(expression: Expression, rename: Map<string, string>): Expression {
-  if (expression.kind === "identifier") {
-    const next = rename.get(expression.name);
-    return next ? { ...expression, name: next } : expression;
-  }
-  if (expression.kind === "unary") {
-    return { ...expression, argument: renameExpr(expression.argument, rename) };
-  }
-  if (expression.kind === "binary") {
-    return { ...expression, left: renameExpr(expression.left, rename), right: renameExpr(expression.right, rename) };
-  }
-  if (expression.kind === "call") {
-    return { ...expression, callee: renameExpr(expression.callee, rename), args: expression.args.map((arg) => renameExpr(arg, rename)) };
-  }
-  if (expression.kind === "method-call") {
-    return { ...expression, object: renameExpr(expression.object, rename), args: expression.args.map((arg) => renameExpr(arg, rename)) };
-  }
-  if (expression.kind === "index") {
-    return { ...expression, table: renameExpr(expression.table, rename), key: renameExpr(expression.key, rename) };
-  }
-  if (expression.kind === "property") {
-    return { ...expression, object: renameExpr(expression.object, rename) };
-  }
-  if (expression.kind === "function-expr") {
-    return { ...expression, body: renameIdentifiers(expression.body, rename) };
-  }
-  if (expression.kind === "paren") {
-    return { ...expression, expression: renameExpr(expression.expression, rename) };
-  }
-  if (expression.kind === "table") {
-    return {
-      ...expression,
-      fields: expression.fields.map((field) => ({
-        ...field,
-        key: field.key ? renameExpr(field.key, rename) : undefined,
-        value: renameExpr(field.value, rename),
-      })),
-    };
-  }
-  if (expression.kind === "if-expr") {
-    return {
-      ...expression,
-      test: renameExpr(expression.test, rename),
-      consequent: renameExpr(expression.consequent, rename),
-      branches: expression.branches.map((branch) => ({
-        test: renameExpr(branch.test, rename),
-        value: renameExpr(branch.value, rename),
-      })),
-      alternate: renameExpr(expression.alternate, rename),
-    };
-  }
-  if (expression.kind === "interp") {
-    return {
-      ...expression,
-      parts: expression.parts.map((part) =>
-        part.kind === "expr" && typeof part.value !== "string"
-          ? { kind: "expr" as const, value: renameExpr(part.value, rename) }
-          : part,
-      ),
-    };
-  }
-  return expression;
 }
 
 function collectIdentifiers(statement: Statement, visit: (name: string) => void): void {
