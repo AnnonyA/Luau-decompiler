@@ -27,6 +27,10 @@ const KEYWORDS = new Set([
   // variable, property and method names outside type-declaration syntax.
 ]);
 
+export function isReservedKeyword(name: string): boolean {
+  return KEYWORDS.has(name);
+}
+
 const GENERIC_FALLBACKS = ["value", "result", "item", "entry", "state", "data", "count", "index", "key"];
 
 export class NameAllocator {
@@ -157,7 +161,7 @@ export function sanitizeIdentifier(raw: string): string {
 }
 
 export function isValidIdentifier(name: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !KEYWORDS.has(name);
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !isReservedKeyword(name);
 }
 
 export function debugNameAt(prototype: Prototype, register: number, pc: number): string | undefined {

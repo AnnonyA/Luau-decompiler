@@ -1,3 +1,4 @@
+import { isReservedKeyword } from "../reconstruct/Naming.js";
 import { buildControlFlowGraph } from "../cfg/ControlFlowGraph.js";
 import { layoutControlFlow } from "./ControlFlowLayout.js";
 import { decodeCodeStream, type DecodedInstruction } from "./DecodedInstruction.js";
@@ -22,7 +23,7 @@ export function normalizationSource(prototype: Prototype): Prototype {
 /** Keep the decoder and public disassembly faithful to the supplied bytes. */
 export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
   const prototypes = module.prototypes.map(prototype => {
-    const source = hasConflictingLocalRanges(prototype) ? { ...prototype, locals: [] } : prototype;
+    const source = hasUnusableLocalDebugInfo(prototype) ? { ...prototype, locals: [] } : prototype;
     const compact = normalizePrototype(source, module.prototypes);
     const laidOut = layoutControlFlow(compact);
     const normalizedLayout = laidOut === compact ? compact : normalizePrototype(laidOut, module.prototypes);
@@ -38,12 +39,14 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
 
 /** Source debug aliases can be nested (including inlined parameters).
  * Two scopes in one slot that cross without nesting are contradictory.
- * Half-open intervals keep touching and zero-length ranges legal. */
-function hasConflictingLocalRanges(prototype: Prototype): boolean {
+ * Half-open intervals keep touching and zero-length ranges legal. A live
+ * source local also cannot be named after a reserved Luau keyword. */
+function hasUnusableLocalDebugInfo(prototype: Prototype): boolean {
   const byRegister = new Map<number, number[]>();
   const ranges = prototype.locals.filter(local => local.endPc > local.startPc);
   ranges.sort((a, b) => a.startPc - b.startPc || b.endPc - a.endPc);
   for (const local of ranges) {
+    if (isReservedKeyword(local.name)) return true;
     let ends = byRegister.get(local.register);
     if (ends === undefined) { ends = []; byRegister.set(local.register, ends); }
     while (ends.length && ends.at(-1)! <= local.startPc) ends.pop();
@@ -460,8 +463,15 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
       if (at === undefined || rewritten[at]!.opcode !== Opcode.JUMPIFNOTLT) return undefined;
       return [start, test];
     };
-    const comparisonHeads = rewritten.flatMap(insn => comparisonPrefix(insn.pc) ? [insn.pc] : []);
-    if (heads.size || comparisonHeads.length > 1) {
+    const comparisonHeads = new Set(rewritten.filter(insn => comparisonPrefix(insn.pc)).map(insn => insn.pc));
+    // A copied repeat restart can be the taken or the fallthrough edge
+    // of the until test. It need not retain a dedicated JUMPBACK opcode.
+    const repeatHeads = new Set(heads);
+    for (const [index, insn] of rewritten.entries()) {
+      if (insn.opcode !== Opcode.JUMPIF && insn.opcode !== Opcode.JUMPIFNOT) continue;
+      for (const pc of successors(insn, original[index + 1]?.pc)) repeatHeads.add(thread(pc));
+    }
+    if (repeatHeads.size || comparisonHeads.size > 1) {
       const opcodeKey = (insn: DecodedInstruction) => `${insn.opcode}:${insn.jumpTarget === undefined
         ? insn.rawWord : insn.a}:${insn.aux ?? ""}`;
       const candidates = new Map<string, number[]>();
@@ -517,6 +527,7 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
       ]);
       const repeatTests = new Set([
         Opcode.JUMPIFEQ, Opcode.JUMPIFNOTEQ, Opcode.JUMPXEQKN,
+        Opcode.JUMPIFLT, Opcode.JUMPIFLE, Opcode.JUMPIFNOTLT, Opcode.JUMPIFNOTLE,
       ]);
       const repeatPrefix = (start: number): number[] | undefined => {
         let current = start;
@@ -564,10 +575,10 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
         }
         return visited;
       };
-      for (const head of new Set([...heads, ...comparisonHeads])) {
+      for (const head of new Set([...heads, ...comparisonHeads, ...repeatHeads])) {
         // A short-circuit local condition may have no surviving JUMPBACK:
         // the copied comparison dispatches straight to two SCC entrances.
-        const comparison = !heads.has(head);
+        const comparison = !heads.has(head) && comparisonHeads.has(head);
         const prefixAt = comparison ? comparisonPrefix : repeatPrefix;
         const usablePrefix = (pc: number): number[] | undefined => {
           const path = prefixAt(pc);
@@ -627,6 +638,23 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
           const insn = rewritten[at]!;
           rewritten[at] = { ...insn, opcode: Opcode.JUMP, rawWord: encodeAd(Opcode.JUMP, 0, 0),
             width: 1, aux: undefined, a: 0, jumpTarget: canonical, uses: [], defs: [] };
+        }
+        if (comparison) break;
+        // Break and exhaustion of a nested loop can have separate copies of
+        // the until test. After the restarts coincide, share the test only
+        // when it reads the same register and both ordered destinations agree.
+        const latches = new Map<string, number>();
+        for (const pc of component) {
+          const at = indexOf.get(pc)!;
+          const insn = rewritten[at]!;
+          if (shortWindowPcs.has(pc) || (insn.opcode !== Opcode.JUMPIF && insn.opcode !== Opcode.JUMPIFNOT)) continue;
+          const targets = successors(insn, original[at + 1]?.pc).map(thread);
+          if (targets.length !== 2 || !targets.includes(canonical) || targets.some(target => component.has(target))) continue;
+          const key = [insn.opcode, insn.a, ...targets].join(":");
+          const prior = latches.get(key);
+          if (prior === undefined) latches.set(key, pc);
+          else rewritten[at] = { ...insn, opcode: Opcode.JUMP, rawWord: encodeAd(Opcode.JUMP, 0, 0),
+            width: 1, aux: undefined, a: 0, jumpTarget: prior, uses: [], defs: [] };
         }
         break;
       }
