@@ -1365,7 +1365,11 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
       const repeated = single ?? pair ?? match(repeatedAt, step);
       matching = repeated ? candidates.filter(first => {
         const entry = match(first, step);
-        return entry?.key === repeated.key && entry.tail === repeated.tail;
+        // An exact store can be duplicated with the allocation rather than
+        // already shared. The general packet proof checks both stores and
+        // the common real step without merging any closure instances.
+        return (entry?.key === repeated.key && entry.tail === repeated.tail) ||
+          (single !== undefined && sharesPeeledOpening(first,repeatedAt,step));
       }) : candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step));
     } else if (insns[repeatedAt]?.opcode === Opcode.LOADK) {
       const closure = refClosureStore(repeatedAt, step);

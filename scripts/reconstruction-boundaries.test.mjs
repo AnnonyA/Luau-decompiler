@@ -167,7 +167,7 @@ for (const [id, program] of Object.entries(programs)) {
 
 // These deliberately peeled CFGs are hand-assembled, so the original must
 // execute from the fixture bytes, not from an approximation in Luau.
-for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "fixed-iterator-join", "shared-fresh", "vararg-call", "peeled-fastcall", "peeled-namecall", "private-template-tail", "table-allocation-join", "close-only-prep", "fixed-call-frame", "template-scalar-preamble", "private-repeat-gate", "table-lookup-join", "peeled-guard", "step-less-body", "rotated-latch", "shared-fixed-return", "terminal-while-exit", "shared-prep-exit", "literal-step-less-prep", "captured-loop-scratch", "peeled-repeat-continue", "iterator-exhaustion-literal", "repeat-parity-entry", "nested-open-return", "open-tail-base", "terminal-open-call", "terminal-fixed-call-control", "ordinary-layout-bridge", "reused-terminal-prep", "reused-live-step-control", "shared-repeat-table-tail", "different-repeat-table-tail", "split-repeat-table-tail", "peeled-fast-vararg", "shared-open-continuation", "shared-fixed-continuation"]) {
+for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "fixed-iterator-join", "shared-fresh", "vararg-call", "peeled-fastcall", "peeled-namecall", "private-template-tail", "table-allocation-join", "close-only-prep", "fixed-call-frame", "template-scalar-preamble", "private-repeat-gate", "table-lookup-join", "peeled-guard", "step-less-body", "rotated-latch", "shared-fixed-return", "terminal-while-exit", "shared-prep-exit", "literal-step-less-prep", "captured-loop-scratch", "peeled-repeat-continue", "iterator-exhaustion-literal", "repeat-parity-entry", "nested-open-return", "open-tail-base", "terminal-open-call", "terminal-fixed-call-control", "ordinary-layout-bridge", "reused-terminal-prep", "reused-live-step-control", "shared-repeat-table-tail", "different-repeat-table-tail", "split-repeat-table-tail", "peeled-fast-vararg", "shared-open-continuation", "shared-fixed-continuation", "peeled-closure-store"]) {
   test(`sealed control flow: ${id}`, async t => {
     const tempDir = await mkdtemp(join(tmpdir(), "luau-shared-call-"));
     t.after(() => rm(tempDir, { recursive: true, force: true }));
@@ -183,6 +183,7 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
       id === "vararg-call" ? "shared-open-vararg-call" :
       id === "peeled-fastcall" ? "peeled-fastcall-packet" :
       id === "peeled-fast-vararg" ? "peeled-fast-vararg" :
+      id === "peeled-closure-store" ? "peeled-closure-store" :
       (id === "shared-open-continuation" || id === "shared-fixed-continuation") ? "shared-open-continuation" :
       id === "peeled-namecall" ? "peeled-namecall" :
       id === "private-template-tail" ? "private-template-tail" :
@@ -218,7 +219,7 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
     };
     const original = run(process.env.LUAU_BYTECODE_RUNNER, [fixture]);
     if (id !== "terminal-fixed-call-control" && id !== "shared-fixed-continuation") assert.match(original.toString("utf8"), /\tnil/);
-    if (id === "fresh") assert.equal(original.toString("utf8").trimEnd(), "false\tfalse\t42\t21\tnil");
+    if (id === "fresh" || id === "peeled-closure-store") assert.equal(original.toString("utf8").trimEnd(), "false\tfalse\t42\t21\tnil");
     if (id === "pack") assert.equal(original.toString("utf8").trimEnd(),
       "producer\nconsumer\t10\tnil\tvalue\tnil\nproducer\nconsumer\t20\tnil\tvalue\tnil");
     if (id === "invariant") assert.equal(original.toString("utf8").trimEnd(), "6\tnil");
