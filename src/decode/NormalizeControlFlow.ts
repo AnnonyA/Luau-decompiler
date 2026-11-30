@@ -33,7 +33,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
     const shared = factorClosedRepeatGate(factorPrivateConstructorArms(factorRefGuardArms(laidOutNormalized, module.prototypes)), module.prototypes);
-    const ready = sharePeeledRepeatContinue(recoverCapturedLoopScratch(threadLiteralLatchEntry(shareStepLessPrepExit(foldStepLessLiteralPrep(shared)))));
+    const ready = shareRepeatParityEntry(sharePeeledRepeatContinue(recoverCapturedLoopScratch(threadLiteralLatchEntry(shareStepLessPrepExit(foldStepLessLiteralPrep(shared))))));
     const normalized = shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes)))));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
@@ -250,6 +250,56 @@ function linkEquivalentNestedGuard(proto: Prototype): Prototype {
     return {...proto, code, instructions};
   }
   return proto;
+}
+
+/** Fold two physically identical counter and divisor setup packets
+ * into the real repeat entry while leaving the polling backedge intact. */
+function shareRepeatParityEntry(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i => i.opcode === Opcode.MOD))
+    return proto;
+  const cfg = buildControlFlowGraph(proto);
+  let dom: ReturnType<typeof computeDominators> | undefined;
+  const pinned = new Set<number>();
+  for (const i of proto.instructions) if (i.jumpTarget !== undefined &&
+      (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT))
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  let code: Uint32Array | undefined;
+  for (const guard of cfg.blocks) {
+    const mod = guard.instructions[0], preds=guard.predecessors.filter(id=>!cfg.blocks[id]!.unreachable);
+    if (guard.unreachable || mod?.opcode !== Opcode.MOD || preds.length !== 2) continue;
+    const proof = (id: number) => {
+      const b=cfg.blocks[id]!;
+      if (b.successors.length !== 1 || b.successors[0] !== guard.id) return undefined;
+      let n=b.instructions.length;
+      while (n > 0 && (b.instructions[n-1]!.opcode === Opcode.JUMP || b.instructions[n-1]!.opcode === Opcode.NOP)) n--;
+      const x=b.instructions[n-3], inc=b.instructions[n-2], div=b.instructions[n-1];
+      if (x?.opcode!==Opcode.LOADK || inc?.opcode!==Opcode.ADD || div?.opcode!==Opcode.LOADK ||
+          inc.a!==inc.b || inc.a!==mod.b || inc.c!==x.a || x.a===inc.a ||
+          div.a!==mod.c || div.a===inc.a || proto.constants[x.d]?.kind!=="number" ||
+          proto.constants[div.d]?.kind!=="number" || b.instructions.slice(n-3).some(i=>pinned.has(i.pc))) return undefined;
+      return {id,start:x.pc,key:[x.rawWord,inc.rawWord,div.rawWord].join(":")};
+    };
+    const a=proof(preds[0]!), b=proof(preds[1]!);
+    if (!a || !b || a.key!==b.key) continue;
+    dom ??= computeDominators(cfg);
+    const first=dom.dominates(a.id,b.id) ? a : dom.dominates(b.id,a.id) ? b : undefined;
+    const copy=first===a ? b : first===b ? a : undefined;
+    if (!first || !copy || cfg.blocks[copy.id]!.startPc!==copy.start ||
+        !cfg.blocks[first.id]!.predecessors.some(id => {
+          const last=cfg.blocks[id]!.instructions.at(-1);
+          return dom!.dominates(first.id,id) && last?.opcode===Opcode.JUMPBACK && last.jumpTarget===first.start;
+        })) continue;
+    const offset=first.start-copy.start-1;
+    if(offset<-32768 || offset>32767) continue;
+    code??=proto.code.slice();
+    code.fill(0,copy.start,cfg.blocks[copy.id]!.endPc);
+    code[copy.start]=encodeAd(Opcode.JUMP,0,offset);
+  }
+  if (!code) return proto;
+  const old=new Map(proto.instructions.map(i=>[i.pc,i]));
+  const instructions=decodeCodeStream(code,proto.constants.length);
+  for (const i of instructions) i.originalPc=old.get(i.pc)?.originalPc??i.pc;
+  return {...proto,code,instructions};
 }
 
 /** Rejoin a peeled update/continue guard only when both copies use the
