@@ -389,10 +389,14 @@ test("peeled table allocations preserve their values and object identity", async
     return result.stdout;
   };
   const bytecodeRunner = process.env.LUAU_BYTECODE_RUNNER;
-  for (const [id, value] of [["peeled-newtable", 2], ["different-newtable-input", 99]]) {
+  for (const [id, first, second] of [
+    ["peeled-newtable", 1, 2], ["different-newtable-input", 1, 99],
+    ["peeled-newtable-negation", -1, -2], ["peeled-newtable-multiply", 1, 4],
+    ["different-newtable-negation", -1, -1],
+  ]) {
     const originalPath = fileURLToPath(new URL(`../tests/fixtures/peeled-newtable/${id}.luauc`, import.meta.url));
     const original = run(bytecodeRunner, [originalPath]);
-    assert.equal(original.toString(), `1\t${value}\tfalse\tnil\n`);
+    assert.equal(original.toString(), `${first}\t${second}\tfalse\tnil\n`);
     const bytes = await readFile(originalPath);
     const {module} = decodeBytecode(bytes, {opcodeEncoding: "official"});
     const normalized = normalizeControlFlow(module).prototypes[module.mainProtoId];
@@ -405,7 +409,7 @@ test("peeled table allocations preserve their values and object identity", async
     assert.deepEqual(run(bytecodeRunner, [vm]), original);
     // The intentionally non-equivalent prefix still has two genuine entry
     // lanes. It is not eligible for this source reconstruction.
-    if (value === 99) continue;
+    if (id.startsWith("different")) continue;
     const output = decompile(bytes, {opcodeEncoding: "official"});
     assert.equal(output.ok, true, JSON.stringify(output.error));
     const source = join(temp, id + ".luau"), recompiled = join(temp, id + ".luauc");

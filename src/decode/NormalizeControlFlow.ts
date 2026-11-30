@@ -1279,7 +1279,8 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
       significant = true; // may consult the environment or a metamethod
     } else if (i.opcode !== Opcode.MOVE && i.opcode !== Opcode.LOADN && i.opcode !== Opcode.LOADK &&
         i.opcode !== Opcode.LOADKX && i.opcode !== Opcode.LOADNIL && i.opcode !== Opcode.ADD &&
-        i.opcode !== Opcode.MULK && i.opcode !== Opcode.SETTABLE && (i.opcode !== Opcode.LOADB || i.c !== 0)) return undefined;
+        i.opcode !== Opcode.MULK && i.opcode !== Opcode.MUL && i.opcode !== Opcode.MINUS &&
+        i.opcode !== Opcode.SETTABLE && (i.opcode !== Opcode.LOADB || i.c !== 0)) return undefined;
     return {end, identity: insns.slice(at,end).flatMap(x=>[x.rawWord,x.aux]).join(":"), significant};
   };
   let openingPost: ReturnType<typeof computePostDominators> | undefined;
