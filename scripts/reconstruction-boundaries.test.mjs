@@ -167,7 +167,7 @@ for (const [id, program] of Object.entries(programs)) {
 
 // These deliberately peeled CFGs are hand-assembled, so the original must
 // execute from the fixture bytes, not from an approximation in Luau.
-for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "fixed-iterator-join", "shared-fresh", "vararg-call", "peeled-fastcall", "peeled-namecall", "private-template-tail", "table-allocation-join", "close-only-prep", "fixed-call-frame", "template-scalar-preamble", "private-repeat-gate", "table-lookup-join", "peeled-guard", "step-less-body", "rotated-latch", "shared-fixed-return", "terminal-while-exit", "shared-prep-exit", "literal-step-less-prep", "captured-loop-scratch", "peeled-repeat-continue", "iterator-exhaustion-literal", "repeat-parity-entry", "nested-open-return", "open-tail-base", "terminal-open-call", "terminal-fixed-call-control", "ordinary-layout-bridge", "reused-terminal-prep", "reused-live-step-control"]) {
+for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "invariant", "parameter", "overwritten", "loop-tail", "terminal", "paired-fresh", "ref-step", "dup-step", "ref-guard", "open-fast-entry", "fast-ref", "ref-diamond", "fixed-iterator-join", "shared-fresh", "vararg-call", "peeled-fastcall", "peeled-namecall", "private-template-tail", "table-allocation-join", "close-only-prep", "fixed-call-frame", "template-scalar-preamble", "private-repeat-gate", "table-lookup-join", "peeled-guard", "step-less-body", "rotated-latch", "shared-fixed-return", "terminal-while-exit", "shared-prep-exit", "literal-step-less-prep", "captured-loop-scratch", "peeled-repeat-continue", "iterator-exhaustion-literal", "repeat-parity-entry", "nested-open-return", "open-tail-base", "terminal-open-call", "terminal-fixed-call-control", "ordinary-layout-bridge", "reused-terminal-prep", "reused-live-step-control", "shared-repeat-table-tail", "different-repeat-table-tail", "split-repeat-table-tail"]) {
   test(`sealed control flow: ${id}`, async t => {
     const tempDir = await mkdtemp(join(tmpdir(), "luau-shared-call-"));
     t.after(() => rm(tempDir, { recursive: true, force: true }));
@@ -205,6 +205,7 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
       (id === "terminal-open-call" || id === "terminal-fixed-call-control") ? "terminal-open-call" :
       id === "ordinary-layout-bridge" ? "ordinary-layout-bridge" :
       (id === "reused-terminal-prep" || id === "reused-live-step-control") ? "reused-terminal-prep" :
+      (id === "shared-repeat-table-tail" || id === "different-repeat-table-tail" || id === "split-repeat-table-tail") ? "shared-repeat-table-tail" :
       id === "peeled-guard" ? "peeled-guard" : "shared-fixed-call";
     const fixture = fileURLToPath(new URL(`../tests/fixtures/${family}/${id}.luauc`, import.meta.url));
     const bytes = await readFile(fixture);
@@ -253,6 +254,8 @@ for (const id of ["same", "different", "monitor", "single", "fresh", "pack", "in
     if (id === "peeled-guard") assert.equal(original.toString("utf8").trimEnd(), "2\tnil");
     if (id === "reused-terminal-prep") assert.equal(original.toString("utf8").trimEnd(), "2\tnil");
     if (id === "reused-live-step-control") assert.equal(original.toString("utf8").trimEnd(), "4\tnil");
+    if (id === "shared-repeat-table-tail" || id === "split-repeat-table-tail") assert.equal(original.toString("utf8").trimEnd(), "r\tr\tnil\nr\tr\tnil");
+    if (id === "different-repeat-table-tail") assert.equal(original.toString("utf8").trimEnd(), "left\tnil\tnil\nr\tr\tnil");
     if (id === "ordinary-layout-bridge") assert.equal(original.toString("utf8").trimEnd(), "i\t1\ni\t2\ni\t3\ndone\tnil");
     if (id === "open-tail-base" || id === "terminal-open-call") assert.equal(original.toString("utf8").trimEnd(), "1\n2\nleft\tnil\ttail\tnil\n1\n2\nright\tnil\ttail\tnil");
     if (id === "nested-open-return") assert.equal(original.toString("utf8").trimEnd(), "first\nfalse\tfirst\tnil\tmiddle\tnil\nsecond\nfalse\tsecond\tnil\tmiddle\tnil\ntrue\tok\nfalse\tmissing\nfalse\tmissing");

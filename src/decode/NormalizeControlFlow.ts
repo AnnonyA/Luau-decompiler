@@ -34,7 +34,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
     const shared = factorClosedRepeatGate(factorPrivateConstructorArms(factorRefGuardArms(laidOutNormalized, module.prototypes)), module.prototypes);
     const ready = shareRepeatParityEntry(sharePeeledRepeatContinue(recoverCapturedLoopScratch(threadLiteralLatchEntry(shareStepLessPrepExit(foldStepLessLiteralPrep(shared))))));
-    const normalized = shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes)))));
+    const normalized = shareRepeatTableTail(shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes))))));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
@@ -357,6 +357,94 @@ function sharePeeledRepeatContinue(proto: Prototype): Prototype {
   const old=new Map(proto.instructions.map(i=>[i.pc,i]));
   const instructions=decodeCodeStream(code,proto.constants.length);
   for(const i of instructions) i.originalPc=old.get(i.pc)?.originalPc??i.pc;
+  return {...proto,code,instructions};
+}
+
+/** A peeled repeat can enter a copied table append instead of the actual
+ * loop body. A byte-identical suffix with the same continuation
+ * is one packet: reuse the cyclic copy without moving the append earlier. */
+function shareRepeatTableTail(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i=>i.opcode===Opcode.SETTABLE)) return proto;
+  const cfg=buildControlFlowGraph(proto), pinned=new Set<number>();
+  for (const i of proto.instructions) {
+    if (i.jumpTarget===undefined || !(isFastCall(i.opcode) || i.opcode===Opcode.LOADB ||
+        i.opcode===Opcode.FINCONSTRUCT)) continue;
+    for(let pc=i.pc;pc<=i.jumpTarget;pc++) pinned.add(pc);
+  }
+  const reach=(from:number,to:number):boolean|undefined=>{
+    const pending=[from],seen=new Set<number>();
+    while(pending.length){
+      const id=pending.pop()!;
+      if(id===to)return true;
+      if(seen.has(id))continue;
+      if(seen.size>=64)return undefined;
+      seen.add(id);
+      pending.push(...cfg.blocks[id]!.successors);
+    }
+    return false;
+  };
+  type Packet={block:number;first:number;end:number;next:number;whole:boolean;latchPrefix:boolean};
+  const groups=new Map<string,Packet[]>();
+  for(const b of cfg.blocks){
+    if(b.unreachable || b.successors.length!==1)continue;
+    const terminal=b.instructions.at(-1);
+    const explicit=terminal?.opcode===Opcode.JUMP;
+    if(!explicit && b.fallthrough===undefined)continue;
+    const effects=b.instructions.slice(0,explicit?-1:undefined);
+    const [add,literal,store]=effects.slice(-3);
+    let width=0,latchPrefix=false;
+    if(add && literal?.opcode===Opcode.LOADK && store?.opcode===Opcode.SETTABLE &&
+       add.a===store.c && literal.a===store.a){
+      if(add.opcode===Opcode.ADDK)width=3;
+      else if(add.opcode===Opcode.ADD){
+        // O0 can materialize the numeric ingredient and the length before ADD.
+        const number=effects.at(-4), length=effects.at(-5);
+        if(number?.opcode===Opcode.LOADK && number.a===add.c &&
+           length?.opcode===Opcode.LENGTH && length.a===add.b && length.b===store.b &&
+           typeof constant(proto.constants[number.d])==="number")width=5;
+      }
+    } else {
+      // A split append may share the store already; its two entries still
+      // compute identical iteration increments and read the same length.
+      latchPrefix=true;
+      const maybe=effects.at(-1);
+      const count=maybe?.opcode===Opcode.LOADK ? 1 : 0;
+      const len=effects.at(-1-count), update=effects.at(-2-count), step=effects.at(-3-count);
+      if(len?.opcode===Opcode.LENGTH && update && update.a===update.b && update.a!==len.a){
+        if(update.opcode===Opcode.ADDK)width=2+count;
+        else if(update.opcode===Opcode.ADD && step?.opcode===Opcode.LOADK && step.a===update.c &&
+            typeof constant(proto.constants[step.d])==="number")width=3+count;
+      }
+    }
+    if(!width)continue;
+    const packet=effects.slice(-width), first=packet[0]!;
+    if(packet.some(i=>pinned.has(i.pc)) || (explicit && pinned.has(terminal!.pc)))continue;
+    const next=b.successors[0]!;
+    const key=packet.map(i=>i.rawWord).join(':')+':'+next;
+    const group=groups.get(key)??[];
+    group.push({block:b.id,first:first.pc,end:b.endPc,next,whole:first.pc===b.startPc,latchPrefix});
+    groups.set(key,group);
+  }
+  let code:Uint32Array|undefined;
+  for(const group of groups.values()){
+    if(group.length<2||group.length>8)continue;
+    const cyclic=group.filter(p=>p.whole && (!p.latchPrefix || cfg.blocks[p.block]!.predecessors.some(id=>
+      cfg.blocks[id]!.instructions.at(-1)?.opcode===Opcode.JUMPBACK)) && reach(p.next,p.block)===true);
+    if(cyclic.length!==1)continue;
+    const chosen=cyclic[0]!;
+    for(const source of group){
+      if(source===chosen || reach(chosen.next,source.block)!==false)continue;
+      const offset=chosen.first-source.first-1;
+      if(offset< -32768 || offset>32767)continue;
+      code??=proto.code.slice();
+      code.fill(0,source.first,source.end);
+      code[source.first]=encodeAd(Opcode.JUMP,0,offset);
+    }
+  }
+  if(!code)return proto;
+  const instructions=decodeCodeStream(code,proto.constants.length);
+  const original=new Map(proto.instructions.map(i=>[i.pc,i.originalPc??i.pc]));
+  for(const i of instructions)i.originalPc=original.get(i.pc);
   return {...proto,code,instructions};
 }
 
