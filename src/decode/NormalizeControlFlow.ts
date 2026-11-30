@@ -1,6 +1,7 @@
 import { isReservedKeyword } from "../reconstruct/Naming.js";
 import { findNaturalLoops, type NaturalLoop } from "../cfg/NaturalLoops.js";
 import { computeDominators, computePostDominators } from "../cfg/Dominators.js";
+import { findCyclicBlocks } from "../cfg/Cycles.js";
 import { buildControlFlowGraph } from "../cfg/ControlFlowGraph.js";
 import { splitLoopEntryGuards } from "./LoopEntryGuards.js";
 import { layoutControlFlow } from "./ControlFlowLayout.js";
@@ -34,7 +35,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
     const shared = factorClosedRepeatGate(factorPrivateConstructorArms(factorRefGuardArms(laidOutNormalized, module.prototypes)), module.prototypes);
-    const ready = shareRepeatParityEntry(shareRefGuardReentry(sharePeeledRepeatContinue(recoverCapturedLoopScratch(threadLiteralLatchEntry(shareStepLessPrepExit(foldStepLessLiteralPrep(shared))))), module.prototypes));
+    const ready = restoreLiteralFirstWhileTest(shareRepeatParityEntry(shareRefGuardReentry(sharePeeledRepeatContinue(recoverCapturedLoopScratch(threadLiteralLatchEntry(shareStepLessPrepExit(foldStepLessLiteralPrep(shared))))), module.prototypes)));
     const linked = splitLinearOpenConsumer(shareUpvalueLoopHeader(shareKnownFirstRepeatGuard(shareRepeatTableTail(shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes)))))))));
     const normalized = splitLoopEntryGuards(linked);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
@@ -648,6 +649,63 @@ function shareUpvalueLoopHeader(proto: Prototype): Prototype {
   const instructions=decodeCodeStream(code,proto.constants.length);
   const old=new Map(proto.instructions.map(i=>[i.pc,i.originalPc??i.pc]));
   for(const i of instructions)i.originalPc=old.get(i.pc);
+  return {...proto,code,instructions};
+}
+
+/** A peeled first trip may skip an equality test already decidable from
+ * its literal setup. Send that entry to the real cyclic test only when
+ * it is guaranteed to select the same successor without touching data. */
+export function restoreLiteralFirstWhileTest(proto:Prototype):Prototype {
+  if(proto.locals.length || proto.feedback.length || !proto.instructions.some(i=>i.opcode===Opcode.JUMPBACK))return proto;
+  const cfg=buildControlFlowGraph(proto), cyclic=findCyclicBlocks(cfg);
+  const protectedPcs=new Set<number>(), refs=new Set<number>();
+  for(const i of proto.instructions){
+    if(i.capture?.type===CaptureType.REF)refs.add(i.capture.source);
+    if(i.jumpTarget!==undefined && (isFastCall(i.opcode)||i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT))
+      for(let pc=i.pc;pc<=i.jumpTarget;pc++)protectedPcs.add(pc);
+  }
+  const skip=(n:number|undefined):number|undefined=>{
+    const seen=new Set<number>();
+    while(n!==undefined && !seen.has(n) && seen.size<5){
+      const b=cfg.blocks[n]!;
+      if(b.unreachable)return undefined;
+      if(b.successors.length!==1 || !b.instructions.every(i=>i.opcode===Opcode.JUMP||i.opcode===Opcode.NOP))return n;
+      seen.add(n);n=b.successors[0];
+    }
+    return undefined;
+  };
+  const guards=cfg.blocks.filter(b=>!b.unreachable && cyclic.has(b.id) &&
+    b.instructions.length===1 && b.instructions[0]!.opcode===Opcode.JUMPXEQKN &&
+    !protectedPcs.has(b.startPc) && !refs.has(b.instructions[0]!.a) &&
+    b.predecessors.some(id=>cfg.blocks[id]!.instructions.at(-1)?.opcode===Opcode.JUMPBACK));
+  if(!guards.length)return proto;
+  let code:Uint32Array|undefined;
+  for(const entry of cfg.blocks){
+    if(entry.unreachable || cyclic.has(entry.id) || entry.successors.length!==1)continue;
+    const [a,b,jump]=entry.instructions.slice(-3);
+    if(!a || !b || jump?.opcode!==Opcode.JUMP || protectedPcs.has(jump.pc) ||
+       (a.opcode!==Opcode.LOADK && a.opcode!==Opcode.LOADN) ||
+       (b.opcode!==Opcode.LOADK && b.opcode!==Opcode.LOADN) || a.a===b.a)continue;
+    const first=resultOf(a,new Map(),proto), second=resultOf(b,new Map(),proto);
+    if(typeof first!=="number" || typeof second!=="number")continue;
+    const dest=skip(entry.successors[0]);
+    if(dest===undefined || !cyclic.has(dest))continue;
+    const facts:Facts=new Map([[a.a,first],[b.a,second]]);
+    const matching=guards.filter(g=>{
+      const test=g.instructions[0]!;
+      if(!facts.has(test.a))return false;
+      const result=branchOf(test,facts,proto);
+      return result!==undefined && dest===skip(result?g.branch:g.fallthrough) &&
+        dest!==skip(result?g.fallthrough:g.branch);
+    });
+    if(matching.length!==1)continue;
+    const off=matching[0]!.startPc-jump.pc-1;
+    if(off< -32768||off>32767)continue;
+    code??=proto.code.slice();code[jump.pc]=encodeAd(Opcode.JUMP,0,off);
+  }
+  if(!code)return proto;
+  const instructions=decodeCodeStream(code,proto.constants.length);
+  for(const [n,i] of instructions.entries())i.originalPc=proto.instructions[n]!.originalPc??i.pc;
   return {...proto,code,instructions};
 }
 
