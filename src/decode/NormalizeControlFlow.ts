@@ -441,33 +441,54 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
         insns[skip(tail + 2) ?? -1] !== step) return undefined;
     return {key: [creation.rawWord, cap.rawWord].join(":"), tail};
   };
-  // Share exact fresh allocation packets, not cached DUPCLOSUREs.
-  // The complete capture modes and sources stay intact. After either
-  // copy, allow only identical scalar setup up to an actual common
-  // continuation that dominates this particular iterator step.
-  const sharesFreshPrefix = (first: number, repeated: number, step: DecodedInstruction): boolean => {
-    const a = insns[first], b = insns[repeated];
-    if (a?.opcode !== Opcode.NEWCLOSURE || b?.opcode !== Opcode.NEWCLOSURE ||
-        a.rawWord !== b.rawWord || a.a <= step.a + 2) return false;
-    const count = prototypes[proto.childProtoIds[a.d] ?? -1]?.numUpvalues;
-    if (count === undefined || count > 16) return false;
-    for (let n = 1; n <= count; n++) {
-      const x = insns[first + n], y = insns[repeated + n];
-      if (x?.opcode !== Opcode.CAPTURE || y?.opcode !== Opcode.CAPTURE ||
-          !x.capture || !y.capture || x.rawWord !== y.rawWord ||
-          targets.has(x.pc) || targets.has(y.pc)) return false;
-    }
-    let f = first + 1 + count, r = repeated + 1 + count;
-    for (let n = 0; n <= 8; n++) {
-      const left = skip(f), right = skip(r);
+  // Matching a complete packet keeps VM effects in their original order.
+  // A fast call includes its entire ordinary fallback and both paths must
+  // land at the same end. A fresh closure includes each ordered capture;
+  // cached DUPCLOSURE is deliberately excluded.
+  const openingPacket = (at: number, step: DecodedInstruction):
+    {end: number; identity: string; significant: boolean} | undefined => {
+    const i = insns[at];
+    if (!i) return undefined;
+    let end = at + 1, significant = false;
+    if (i.opcode === Opcode.NEWCLOSURE) {
+      if (i.a <= step.a + 2) return undefined;
+      const count = prototypes[proto.childProtoIds[i.d] ?? -1]?.numUpvalues;
+      if (count === undefined || count > 16 || insns.slice(end, end + count).length !== count ||
+          insns.slice(end, end + count).some(x => x.opcode !== Opcode.CAPTURE || !x.capture || targets.has(x.pc))) return undefined;
+      end += count;
+      significant = true;
+    } else if (i.opcode === Opcode.FASTCALL1 || i.opcode === Opcode.FASTCALL2 || i.opcode === Opcode.FASTCALL2K) {
+      const landing = i.jumpTarget === undefined ? undefined : index.get(i.jumpTarget);
+      if (landing === undefined || landing <= at + 2 || landing > at + 7) return undefined;
+      const call = insns[landing - 1]!;
+      if (call.opcode !== Opcode.CALL || call.c === 0 || targets.has(call.pc)) return undefined;
+      const fallback = insns.slice(at + 1, landing - 1);
+      if (fallback.some(x => targets.has(x.pc) || (x.opcode !== Opcode.MOVE && x.opcode !== Opcode.LOADK &&
+          x.opcode !== Opcode.GETIMPORT && (x.opcode !== Opcode.GETVARARGS || !proto.isVararg ||
+            x.b !== 0 || call.b !== 0 || x !== fallback.at(-1) || x.a <= call.a)))) return undefined;
+      if (call.b === 0 && fallback.at(-1)?.opcode !== Opcode.GETVARARGS) return undefined;
+      end = landing;
+      significant = true;
+    } else if (i.opcode === Opcode.GETGLOBAL || i.opcode === Opcode.GETTABLEKS) {
+      significant = true; // may consult the environment or a metamethod
+    } else if (i.opcode !== Opcode.MOVE && i.opcode !== Opcode.LOADN && i.opcode !== Opcode.LOADK &&
+        i.opcode !== Opcode.LOADKX && i.opcode !== Opcode.LOADNIL && i.opcode !== Opcode.ADD &&
+        (i.opcode !== Opcode.LOADB || i.c !== 0)) return undefined;
+    return {end, identity: insns.slice(at,end).flatMap(x=>[x.rawWord,x.aux]).join(":"), significant};
+  };
+  const sharesPeeledOpening = (first: number, repeated: number, step: DecodedInstruction): boolean => {
+    let f=first, r=repeated, significant=false;
+    for (let n=0;n<=8;n++) {
+      const left=skip(f), right=skip(r);
       if (left === undefined || right === undefined) return false;
-      const x = insns[left]!, y = insns[right]!;
-      if (left === right) return left !== first && left !== repeated && leadsToStep(x, step);
-      if (x.rawWord !== y.rawWord || x.aux !== y.aux || targets.has(x.pc) || targets.has(y.pc) ||
-          (x.opcode !== Opcode.MOVE && x.opcode !== Opcode.LOADN && x.opcode !== Opcode.LOADK &&
-           x.opcode !== Opcode.LOADKX && x.opcode !== Opcode.LOADNIL && (x.opcode !== Opcode.LOADB || x.c !== 0))) return false;
-      f = left + 1;
-      r = right + 1;
+      if (left === right) return significant && left !== first && left !== repeated && leadsToStep(insns[left]!,step);
+      // Explicit transfers to the start of a packet are fine. Entry
+      // through its middle is excluded by the individual packet proofs.
+      const a=openingPacket(left,step), b=openingPacket(right,step);
+      if (!a || !b || a.identity !== b.identity) return false;
+      f=a.end;
+      r=b.end;
+      significant ||= a.significant;
     }
     return false;
   };
@@ -709,16 +730,15 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
       matching = repeated ? candidates.filter(first => {
         const entry = match(first, step);
         return entry?.key === repeated.key && entry.tail === repeated.tail;
-      }) : candidates.filter(first => sharesFreshPrefix(first, repeatedAt, step));
+      }) : candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step));
     } else if (insns[repeatedAt]?.opcode === Opcode.LOADK) {
       const closure = refClosureStore(repeatedAt, step);
       const match = closure ? refClosureStore : openFastCall;
       const repeated = closure ?? match(repeatedAt, step);
-      if (!repeated) continue;
-      matching = candidates.filter(first => {
+      matching = repeated ? candidates.filter(first => {
         const entry = match(first, step);
         return entry?.key === repeated.key && entry.tail === repeated.tail;
-      });
+      }) : candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step));
     } else if (insns[repeatedAt]?.opcode === Opcode.DUPCLOSURE) {
       // The VM chooses the closure from this very same constant entry and
       // compares its environment to the current closure. Do not replace
@@ -734,11 +754,10 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
       });
     } else if (insns[repeatedAt]?.opcode === Opcode.GETGLOBAL) {
       const repeated = calleeLookup(repeatedAt, step);
-      if (!repeated) continue;
-      matching = candidates.filter(first => {
+      matching = repeated ? candidates.filter(first => {
         const entry = calleeLookup(first, step);
         return entry?.key === repeated.key && entry.tail === repeated.tail;
-      });
+      }) : candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step));
     } else if (insns[repeatedAt]?.opcode === Opcode.MOVE) {
       const repeated = methodCall(repeatedAt, step);
       if (!repeated) continue;
@@ -746,13 +765,12 @@ function linkNumericStepEntries(proto: Prototype, prototypes: readonly Prototype
         const entry = methodCall(first, step);
         return entry?.key === repeated.key && entry.tail === repeated.tail;
       });
-    } else if (insns[repeatedAt]?.opcode === Opcode.FASTCALL2K) {
+    } else if (insns[repeatedAt]?.opcode === Opcode.FASTCALL2 || insns[repeatedAt]?.opcode === Opcode.FASTCALL2K) {
       const repeated = fastRefInitializer(repeatedAt, step);
-      if (!repeated) continue;
-      matching = candidates.filter(first => {
+      matching = repeated ? candidates.filter(first => {
         const entry = fastRefInitializer(first, step);
         return entry?.key === repeated.key && entry.tail === repeated.tail;
-      });
+      }) : candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step));
     } else if (insns[repeatedAt]?.opcode === Opcode.GETTABLE) {
       const repeated = indexedFastCall(repeatedAt, step);
       if (!repeated) continue;
