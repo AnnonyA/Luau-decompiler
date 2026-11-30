@@ -360,6 +360,11 @@ class SourceBuilder {
   private readonly deadLoopPhis = new Set<string>();
   private readonly scopeStack: Array<Set<string>> = [new Set()];
   private readonly openPacks = new Set<number>();
+  private readonly terminalVarargReturns = new Set<number>();
+  private readonly terminalVarargProducers = new Set<number>();
+  private readonly terminalPathPackJoins = new Set<number>();
+  private readonly terminalPathPackProducers = new Map<number, number>();
+  private readonly activeTerminalPathPackJoins = new Set<number>();
   private pendingStack: PendingTable[] = [];
   // Identity follows the actual fields array, including speculative copies.
   // Only a non-list field is ever spliced; the certified prefix is list-only.
@@ -424,20 +429,21 @@ class SourceBuilder {
     // Shared headers can carry an inner loop's mutable iterator variable.
     // Being control machinery for the outer loop does not kill that phi.
     for (const key of requiredLoopPhis) this.deadLoopPhis.delete(key);
+    this.indexTerminalOpenReturns();
     // Phi-to-phi edges carry the same register value across nested joins.
     // Destruct these connected phis into one lexical binding, declared at
     // the enclosing split, rather than unrelated locals in each arm.
     for (const phis of ir.ssa.phis.values()) {
       for (const phi of phis) {
         const key = `phi:${phi.block}:${phi.register}`;
-        if (this.deadLoopPhis.has(key)) continue;
+        if (this.deadLoopPhis.has(key) || this.isTerminalVarargJoin(phi.block)) continue;
         let family = this.phiFamilies.get(key) ?? new Set([key]);
         this.phiFamilies.set(key, family);
         for (const operand of phi.operands) {
           const incoming = ir.ssa.values[operand.value];
           if (incoming?.op.kind !== "phi" || incoming.register !== phi.register) continue;
           const other = `phi:${incoming.block}:${incoming.register}`;
-          if (this.deadLoopPhis.has(other)) continue;
+          if (this.deadLoopPhis.has(other) || this.isTerminalVarargJoin(incoming.block)) continue;
           const merged = this.phiFamilies.get(other) ?? new Set([other]);
           if (family === merged) continue;
           family = new Set([...family, ...merged]);
@@ -447,7 +453,7 @@ class SourceBuilder {
     }
     for (const phis of ir.ssa.phis.values()) for (const phi of phis) {
       const key = `phi:${phi.block}:${phi.register}`;
-      if (this.deadLoopPhis.has(key)) continue;
+      if (this.deadLoopPhis.has(key) || this.isTerminalVarargJoin(phi.block)) continue;
       for (const operand of phi.operands) {
         const keys = this.phiInputs.get(operand.value) ?? [];
         keys.push(key);
@@ -463,6 +469,63 @@ class SourceBuilder {
       this.env.set(i, { name, expression: ident(name), pinned: true });
     }
     this.indexSharedClosureConstants();
+  }
+
+  /** Separate identical reads of the function's immutable incoming varargs
+   * need no scalar join. Different CALL packs must keep each producer in
+   * its own arm. In either case leave the bytecode graph and its transfers
+   * untouched; only change how a unique terminal consumer is rendered. */
+  private indexTerminalOpenReturns(): void {
+    const blocks = this.ir.cfg.blocks;
+    let highestRef = -1;
+    for (const insn of this.proto.instructions) {
+      if (insn.capture?.type === CaptureType.REF) highestRef = Math.max(highestRef, insn.capture.source);
+    }
+    for (const join of blocks) {
+      const first = join.instructions[0], ret = join.instructions.at(-1);
+      if (join.unreachable || ret?.opcode !== Opcode.RETURN) continue;
+      const directReturn = join.instructions.length === 1 && ret.b === 0;
+      // A producer can run arbitrary code before the VM reads the sink's
+      // frame. A source call with a nested producer evaluates its callee
+      // and fixed arguments first, so none of those slots may be REF cells.
+      const terminalCall = join.instructions.length === 2 && ret.b === 1 &&
+        first?.call?.argumentCount === "multret" && first.call.resultCount === 0 && first.a > highestRef;
+      const base = directReturn ? ret.a : terminalCall ? first!.a + 1 : undefined;
+      if (base === undefined || base <= highestRef) continue;
+      const predecessors = join.predecessors.map(id => blocks[id]!).filter(block => !block.unreachable);
+      if (predecessors.length < 2) continue;
+      const producers: DecodedInstruction[] = [];
+      for (const block of predecessors) {
+        if (block.successors.length !== 1 || block.successors[0] !== join.id) break;
+        const tail = block.instructions.at(-1);
+        if (tail?.opcode === Opcode.JUMPBACK) break;
+        // JUMP / JUMPX are not rewritten or removed from the CFG. No source
+        // operation can run between the fixed frame's pack read and return.
+        const producer = tail?.opcode === Opcode.JUMP || tail?.opcode === Opcode.JUMPX
+          ? block.instructions.at(-2) : tail;
+        if (!producer || producer.a < base ||
+            !(producer.call?.resultCount === "multret" ||
+              (this.proto.isVararg && producer.opcode === Opcode.GETVARARGS && producer.b === 0))) break;
+        producers.push(producer);
+      }
+      if (producers.length !== predecessors.length) continue;
+      if (directReturn && producers.every(producer => producer.opcode === Opcode.GETVARARGS && producer.a === base)) {
+        this.terminalVarargReturns.add(ret.pc);
+        for (const producer of producers) this.terminalVarargProducers.add(producer.pc);
+      } else {
+        this.terminalPathPackJoins.add(join.id);
+        for (const producer of producers) this.terminalPathPackProducers.set(producer.pc, join.id);
+      }
+    }
+  }
+
+  private isTerminalPathPackProducer(pc: number): boolean {
+    const join = this.terminalPathPackProducers.get(pc);
+    return join !== undefined && this.activeTerminalPathPackJoins.has(join);
+  }
+
+  private isTerminalVarargJoin(id: number): boolean {
+    return this.terminalVarargReturns.has(this.ir.cfg.blocks[id]!.startPc);
   }
 
   private indexSharedClosureConstants(): void {
@@ -682,6 +745,7 @@ class SourceBuilder {
     // Loop follows are canonicalized through pure jump adapters. An enclosing
     // arm may still name that adapter as its boundary; recognize the same
     // boundary after a nested loop resumes at its canonical destination.
+    const requestedStop = stop;
     stop = stop === undefined ? undefined : followPureJumps(this.ir.cfg, stop);
     const statements: Statement[] = [];
     let current: number | undefined = start;
@@ -697,8 +761,20 @@ class SourceBuilder {
         if (directTransfer) statements.push({ kind: "break" });
         break;
       }
-      if (current === stop) break;
+      if (current === requestedStop || current === stop) break;
       if (visited.has(current) || this.emitted.has(current)) {
+        // An earlier nested guard may already have emitted the same bare
+        // RETURN for a different edge. The return is terminal and its fixed
+        // inputs belong to the current path, not the earlier guard.
+        const shared = this.ir.cfg.blocks[current];
+        const ret = shared?.instructions.at(-1);
+        if (!activeLoop && directTransfer && !visited.has(current) && shared &&
+            !shared.unreachable && shared.predecessors.length > 1 && ret?.opcode === Opcode.RETURN &&
+            ret.b !== 0 && !this.consumed.has(ret.pc) &&
+            shared.instructions.slice(0, -1).every(i => i.opcode === Opcode.NOP)) {
+          statements.push(...this.emitStraight(shared));
+          break;
+        }
         const loop = this.currentLoop();
         if (loop && this.loopTails.has(loop) && current === loop.header) statements.push({kind: "continue"});
         break;
@@ -707,7 +783,12 @@ class SourceBuilder {
       if (!block || block.unreachable) {
         break;
       }
-      const loop = this.loopsByHeader.get(current)?.find(candidate => !visited.has(this.loopVisitKeys.get(candidate)!));
+      // A synthetic, stepless numeric region is entered through its prep.
+      // Its body may also be the shared return of an unrelated path. An
+      // edge to that body must not replay the prep or use stale loop slots.
+      const loop = this.loopsByHeader.get(current)?.find(candidate =>
+        (candidate.kind !== "numeric-for" || candidate.backEdges.length !== 0) &&
+        !visited.has(this.loopVisitKeys.get(candidate)!));
       if (loop) {
         visited.add(this.loopVisitKeys.get(loop)!);
         statements.push(...this.emitLoop(loop, visited));
@@ -721,6 +802,14 @@ class SourceBuilder {
         visited.add(this.loopVisitKeys.get(preparedLoop)!);
         statements.push(...this.emitLoop(preparedLoop, visited));
         current = this.loopFollow(preparedLoop);
+        directTransfer = true;
+        continue;
+      }
+      const exhaustedPrep = this.emitCloseOnlyNumericPrep(block) ??
+        this.emitStepLessNumericBody(block, visited);
+      if (exhaustedPrep) {
+        statements.push(...exhaustedPrep.statements);
+        current = exhaustedPrep.follow;
         directTransfer = true;
         continue;
       }
@@ -807,10 +896,31 @@ class SourceBuilder {
       if (!basic || basic.unreachable) return false;
       if (basic.instructions.at(-1)?.opcode === Opcode.RETURN) return true;
       hasWork ||= basic.instructions.some(insn => insn.opcode !== Opcode.NOP && !isControlOnly(insn.opcode));
-      if (basic.successors.length !== 1) return false;
+      if (basic.successors.length !== 1) return this.isTerminalLoopArm(start, loop, follow);
       current = basic.successors[0]!;
     }
     return false;
+  }
+
+  /** A detached exit can branch to several real function returns. Keep
+   * it transactional like a linear early return, so shared return blocks
+   * can still be emitted from the normal continuation. */
+  private isTerminalLoopArm(start: number, loop: NaturalLoop, follow: number | undefined): boolean {
+    const state = new Map<number, "visiting" | "returned">();
+    const visit = (id: number): boolean => {
+      if (id === follow || loop.blocks.includes(id)) return false;
+      const known = state.get(id);
+      if (known) return known === "returned";
+      if (state.size >= 12) return false;
+      const b = this.ir.cfg.blocks[id];
+      if (!b || b.unreachable) return false;
+      state.set(id, "visiting");
+      if (b.instructions.at(-1)?.opcode !== Opcode.RETURN &&
+          (b.successors.length === 0 || !b.successors.every(visit))) return false;
+      state.set(id, "returned");
+      return true;
+    };
+    return visit(start);
   }
 
   private loopExit(target: number): Statement[] | undefined {
@@ -885,9 +995,18 @@ class SourceBuilder {
     }
     const tail = this.loopTails.get(loop);
     if (tail) {
+      const previousExhaustion = this.iteratorExhaustion;
+      const latch = this.ir.cfg.blocks[loop.latch]?.instructions.at(-1);
+      this.iteratorExhaustion = loop.kind === "generic-for" && latch?.opcode === Opcode.FORGLOOP
+        ? {entry: tail.entry, base: latch.a} : undefined;
       this.pushScope();
-      const body = this.emitRange(tail.entry, tail.follow, new Set(visited));
-      this.popScope();
+      let body: Statement[];
+      try {
+        body = this.emitRange(tail.entry, tail.follow, new Set(visited));
+      } finally {
+        this.popScope();
+        this.iteratorExhaustion = previousExhaustion;
+      }
       statements.push({kind: "if", test: ident(tail.flag), consequent: block(body), branches: []});
       for (const phi of this.ir.ssa.phis.get(tail.follow) ?? []) {
         const name = this.phiNames.get(`phi:${tail.follow}:${phi.register}`);
@@ -978,6 +1097,7 @@ class SourceBuilder {
     return declared.length ? [{ kind: "local", names: declared, values: [] }, ...rewritten] : rewritten;
   }
 
+  private iteratorExhaustion?: { entry: number; base: number };
   private readonly loopHoists = new Map<NaturalLoop, Array<{ register: number; binding: Binding }>>();
   private liveness?: Liveness;
 
@@ -1179,6 +1299,18 @@ class SourceBuilder {
         if (blockId === loop.latch && blockId !== loop.header &&
             this.ir.cfg.blocks[blockId]!.instructions.some(insn => insn.opcode === Opcode.CLOSEUPVALS && insn.a <= phi.register) &&
             this.isDeadLoopPhi(loop, phi.register, false)) continue;
+        const outer = this.phiNames.get(key), carried = namesByRegister.get(phi.register);
+        if (blockId === follow && this.loopTails.has(loop) && outer && carried && outer !== carried &&
+            this.isDeclaredInScope(outer) && !this.env.get(phi.register)?.forwardRef &&
+            phi.operands.every(operand => !loop.blocks.includes(operand.pred))) {
+          // A post-loop tail can reuse the iteration counter's physical
+          // register for a distinct value. Keep the owner declared by the
+          // enclosing conditional (also written on the other arm), not the
+          // counter whose scope ends inside that conditional.
+          this.loopPhiNames.set(`${blockId}:${phi.register}`, outer);
+          this.declaredPhis.add(key);
+          continue;
+        }
         const name =
           namesByRegister.get(phi.register) ??
           this.loopPhiNames.get(`${blockId}:${phi.register}`) ??
@@ -1270,6 +1402,125 @@ class SourceBuilder {
       }
     }
     return undefined;
+  }
+
+  /** Some permuted chunks retain a numeric prep and its close-only body
+   * but the step is gone. Keep the VM's numeric coercion and continue at
+   * the real common successor only when the close affects no open cell. */
+  private emitCloseOnlyNumericPrep(header: BasicBlock): {statements: Statement[]; follow: number} | undefined {
+    const prep=header.instructions.at(-1), follow=header.branch;
+    if (prep?.opcode!==Opcode.FORNPREP || follow===undefined || header.fallthrough===undefined ||
+        header.fallthrough===follow || this.proto.locals.length || this.proto.feedback.length ||
+        this.openPacks.size || this.pendingStack.some(t=>!t.flushed)) return undefined;
+    const arm=this.ir.cfg.blocks[header.fallthrough]!, next=this.ir.cfg.blocks[follow]!;
+    if (arm.unreachable || next.unreachable || arm.predecessors.length!==1 || arm.predecessors[0]!==header.id ||
+        arm.successors.length!==1 || arm.successors[0]!==follow ||
+        arm.instructions.some(i=>i.opcode!==Opcode.CLOSEUPVALS && i.opcode!==Opcode.NOP && i.opcode!==Opcode.JUMP)) return undefined;
+    const close = arm.instructions.find(i=>i.opcode===Opcode.CLOSEUPVALS);
+    if (!close || arm.instructions.filter(i=>i.opcode===Opcode.CLOSEUPVALS).length !== 1) return undefined;
+    // The slow path can rewrite all three VM slots, before either edge.
+    // Require a direct, unconditional overwrite of each before any use.
+    const slots=new Set([prep.a,prep.a+1,prep.a+2]);
+    for (const i of next.instructions.slice(0,10)) {
+      if (i.uses.some(r=>slots.has(r)) ||
+          (i.capture && i.capture.type!==CaptureType.UPVAL && slots.has(i.capture.source)) ||
+          i.call || i.jumpTarget!==undefined || i.opcode===Opcode.RETURN || i.opcode===Opcode.NATIVECALL) break;
+      for (const r of i.defs) slots.delete(r);
+      if (!slots.size) break;
+    }
+    if (slots.size) return undefined;
+    const cutoff=Math.min(prep.a,close.a);
+    if (!this.noOpenCellsAtPrep(header.id,prep.pc,cutoff)) return undefined;
+    const statements=this.emitStraight(header);
+    const start=this.readRegister(prep.a+2,prep), limit=this.readRegister(prep.a,prep), stride=this.readRegister(prep.a+1,prep);
+    const name=this.allocator.reserve("index");
+    statements.push({kind:"numeric-for", name, start, stop:limit, step:isLiteralOne(stride)?undefined:stride,
+      body:block([{kind:"break"}])});
+    this.emitted.add(arm.id);
+    for (const r of [prep.a,prep.a+1,prep.a+2]) this.env.delete(r);
+    return {statements,follow};
+  }
+
+  /** A prep with only one acyclic trip still tests and converts its input
+   * in the VM. Recover the actual body, including each branch effect. */
+  private emitStepLessNumericBody(header:BasicBlock, visited:Set<number>): {statements:Statement[];follow:number}|undefined {
+    const prep=header.instructions.at(-1), arm=header.fallthrough, follow=header.branch;
+    if (prep?.opcode!==Opcode.FORNPREP || arm===undefined || follow===undefined || arm===follow ||
+        this.proto.locals.length || this.proto.feedback.length || this.openPacks.size ||
+        this.pendingStack.some(t=>!t.flushed)) return undefined;
+    const cfg=this.ir.cfg;
+    if (cfg.blocks[arm]?.predecessors.length!==1 || cfg.blocks[arm]?.predecessors[0]!==header.id) return undefined;
+    const controls=new Set([prep.a,prep.a+1,prep.a+2]), writes=new Set<number>();
+    const active=new Set<number>(), checked=new Set<number>();
+    let budget=100;
+    const walk=(id:number):boolean=>{
+      if (id===follow) return true;
+      if (visited.has(id) || active.has(id) || checked.size+active.size>=8) return false;
+      if (checked.has(id)) return true;
+      const b=cfg.blocks[id];
+      if (!b || b.unreachable || !this.ir.dominators.dominates(arm,id) || !b.successors.length) return false;
+      active.add(id);
+      for (const i of b.instructions) {
+        if (--budget<0 || i.uses.some(r=>controls.has(r)) || i.defs.some(r=>controls.has(r)) ||
+            i.opcode===Opcode.JUMPBACK || i.opcode===Opcode.JUMPX || i.opcode===Opcode.CLOSEUPVALS ||
+            i.opcode===Opcode.FORNLOOP || i.opcode===Opcode.FORNPREP ||
+            i.opcode===Opcode.FORGLOOP || isGenericPrep(i.opcode) || i.opcode===Opcode.RETURN ||
+            i.opcode===Opcode.NATIVECALL || i.opcode===Opcode.CAPTURE ||
+            (i.call?.argumentCount==="multret" && i.a+1<=prep.a+2) ||
+            i.call?.resultCount==="multret" ||
+            (i.opcode===Opcode.SETLIST && i.c===0 && i.b<=prep.a+2) ||
+            (i.opcode===Opcode.GETVARARGS && i.b===0)) return false;
+        for (const r of i.defs) writes.add(r);
+      }
+      if (!b.successors.every(walk)) return false;
+      active.delete(id);
+      checked.add(id);
+      return true;
+    };
+    if(!walk(arm) || !this.noOpenCellsAtPrep(header.id,prep.pc,Math.min(prep.a,...writes))) return undefined;
+    this.liveness??=computeLiveness(cfg);
+    if([...this.liveness.liveIn[follow]??[]].some(r=>controls.has(r)||writes.has(r))) return undefined;
+    const statements=this.emitStraight(header);
+    const start=this.readRegister(prep.a+2,prep), limit=this.readRegister(prep.a,prep), stride=this.readRegister(prep.a+1,prep);
+    const name=this.allocator.reserve("index");
+    const saved=new Map(this.env);
+    this.pushScope();
+    let body:Statement[];
+    try {body=this.emitRange(arm,follow,new Set(visited));} finally {this.popScope();}
+    this.env.clear();
+    for (const [register, value] of saved) this.env.set(register, value);
+    for(const r of controls) this.env.delete(r);
+    body.push({kind:"break"});
+    statements.push({kind:"numeric-for",name,start,stop:limit,step:isLiteralOne(stride)?undefined:stride,body:block(body)});
+    return {statements,follow};
+  }
+
+  private noOpenCellsAtPrep(home: number, pc: number, cutoff: number): boolean {
+    const cfg=this.ir.cfg, todo=[{id:home,end:pc,closed:Infinity}], seen=new Set<string>();
+    let budget=1400;
+    while (todo.length) {
+      const state=todo.pop()!;
+      const {id,end}=state;
+      let closed=state.closed;
+      // Carry the lowest intervening close threshold along this path.
+      // Captures above that threshold have already ended.
+      const key=id+":"+end+":"+closed;
+      if (seen.has(key)) continue;
+      if (seen.size>=120) return false;
+      seen.add(key);
+      const b=cfg.blocks[id]!;
+      if (b.unreachable) continue;
+      for (let n=b.instructions.length-1;n>=0;n--) {
+        const i=b.instructions[n]!;
+        if (i.pc>=end) continue;
+        if (--budget<0) return false;
+        if (i.opcode===Opcode.CLOSEUPVALS) closed=Math.min(closed,i.a);
+        if (closed<=cutoff) break;
+        if (i.capture?.type===CaptureType.REF && i.capture.source>=cutoff && i.capture.source<closed) return false;
+      }
+      if (closed>cutoff) for (const id of b.predecessors) todo.push({id,end:Infinity,closed});
+    }
+    return true;
   }
 
   private numericForPrep(loop: NaturalLoop): DecodedInstruction | undefined {
@@ -1525,7 +1776,10 @@ class SourceBuilder {
     if (activeLoop) {
       const thenLatch = this.isPureLoopLatch(thenId, activeLoop);
       const elseLatch = this.isPureLoopLatch(elseId, activeLoop);
-      if (thenLatch || elseLatch) {
+      const terminalAlternative = (thenLatch || elseLatch) && !this.loopTails.has(activeLoop) &&
+        this.openPacks.size === 0 && !this.pendingStack.some(pending => !pending.flushed) &&
+        this.isTerminalLoopArm(thenLatch ? elseId : thenId, activeLoop, this.loopFollow(activeLoop));
+      if ((thenLatch || elseLatch) && !terminalAlternative) {
         this.consumed.add(last.pc);
         const statements = this.emitStraight(basic);
         const other = thenLatch ? elseId : thenId;
@@ -1645,12 +1899,27 @@ class SourceBuilder {
     // loop tail). A reachability-based candidate can also be bypassed on a
     // path to that boundary. Stop at the enclosing boundary in either case;
     // consuming its tail here and after the outer if executes assignments twice.
-    const join = stop !== undefined && candidateJoin !== undefined &&
+    const outerStop = stop === undefined ? undefined : this.ir.cfg.blocks[stop];
+    const outerReturn = outerStop?.instructions.at(-1);
+    const outerReturns = outerReturn?.opcode === Opcode.RETURN && outerReturn.b !== 0 &&
+      outerStop!.instructions.slice(0,-1).every(i => i.opcode === Opcode.NOP ||
+        (i.opcode === Opcode.LOADB && i.c === 0) || i.opcode === Opcode.LOADK ||
+        i.opcode === Opcode.LOADKX || i.opcode === Opcode.LOADN || i.opcode === Opcode.LOADNIL ||
+        i.opcode === Opcode.MOVE);
+    // A nested guard can terminate at a separate open RETURN even when
+    // its enclosing arm is bounded by a different, terminal fixed return.
+    // Keep the outer stop intact and emit each open pack with its producer.
+    const separateReturn = candidateJoin !== undefined && activeLoop === undefined &&
+      (stop === undefined || (stop !== candidateJoin && outerReturns)) &&
+      this.terminalPathPackJoins.has(candidateJoin);
+    const join = separateReturn ? undefined : stop !== undefined && candidateJoin !== undefined &&
       !this.ir.dominators.dominates(stop, basic.id) &&
       (this.reachesWithoutBackedge(stop, candidateJoin) ||
         (activeLoop?.blocks.includes(stop) &&
           this.reachesWithoutBackedge(basic.id, stop, candidateJoin))) ? stop : candidateJoin;
     if (join === undefined) {
+      const activate = separateReturn && !this.activeTerminalPathPackJoins.has(candidateJoin);
+      if (activate) this.activeTerminalPathPackJoins.add(candidateJoin);
       // Terminal branch: emit the if without a follow; both arms end on their own.
       this.consumed.add(last.pc);
       const statements = this.emitStraight(basic);
@@ -1686,6 +1955,7 @@ class SourceBuilder {
         branches: [],
         alternate: alternateStmts.length > 0 ? block(alternateStmts) : undefined,
       });
+      if (activate) this.activeTerminalPathPackJoins.delete(candidateJoin);
       return { statements, follow: undefined };
     }
 
@@ -1941,6 +2211,7 @@ class SourceBuilder {
   }
 
   private declareJoinPhis(join: number, statements: Statement[], outerScopes = 0): void {
+    if (this.isTerminalVarargJoin(join)) return;
     for (const phi of this.ir.ssa.phis.get(join) ?? []) {
       const key = `phi:${join}:${phi.register}`;
       const established = this.phiNames.get(key);
@@ -2576,6 +2847,40 @@ class SourceBuilder {
     return statements;
   }
 
+  /** An already materialized empty table in a simple diamond can be
+   * replaced by the arm's completed list only when no operation has
+   * observed the original identity, on either path. */
+  private privateOpenListOwner(sink: DecodedInstruction): string | undefined {
+    if (sink.c !== 0 || sink.aux !== 1 || sink.b <= sink.a) return undefined;
+    const owner = this.env.get(sink.a);
+    if (!owner?.name || !owner.pinned || owner.alias || owner.forwardRef || !this.isDeclaredInScope(owner.name)) return undefined;
+    const cfg=this.ir.cfg, home=cfg.blockOfPc.get(sink.pc);
+    const id=home===undefined?undefined:this.ir.ssa.useAt.get(`${home}:${sink.pc}:${sink.a}`);
+    const value=id===undefined?undefined:this.ir.ssa.values[id];
+    const alloc=value?.instruction;
+    if (!value || alloc?.opcode!==Opcode.NEWTABLE || alloc.a!==sink.a ||
+        this.referenceCaptureCanReach(sink.a,sink.pc)) return undefined;
+    const guard=cfg.blocks[value.block]!;
+    if (guard.successors.length!==2 || !guard.successors.includes(home!)) return undefined;
+    const observes=(i:DecodedInstruction)=>i.uses.includes(sink.a)||i.defs.includes(sink.a)||
+      (i.call?.argumentCount==="multret" && i.a<sink.a) ||
+      (i.call?.resultCount==="multret" && i.a<=sink.a) ||
+      (i.opcode===Opcode.GETVARARGS && i.b===0 && i.a<=sink.a) ||
+      (i.opcode===Opcode.SETLIST && i.c===0 && i.b<=sink.a);
+    if(guard.instructions.some(i=>i.pc>alloc.pc && observes(i)))return undefined;
+    const arms=guard.successors.map(id=>cfg.blocks[id]!);
+    if(arms.some(b=>b.unreachable || b.predecessors.length!==1 || b.predecessors[0]!==guard.id ||
+        b.successors.length!==1 || b.successors[0]!==arms[0]!.successors[0]))return undefined;
+    for(const b of arms){
+      const found=b.instructions.findIndex(observes), consumer=b.instructions[found];
+      if(consumer?.opcode!==Opcode.SETLIST || consumer.a!==sink.a || consumer.c!==0 ||
+         consumer.aux!==1 || consumer.b<=sink.a ||
+         b.instructions.slice(found+1).some(i=>i.opcode!==Opcode.JUMP && i.opcode!==Opcode.NOP))return undefined;
+      if(b.id===home && consumer!==sink)return undefined;
+    }
+    return owner.name;
+  }
+
   private hasFutureSetList(pending: PendingTable, fromPc: number, openOnly = false): boolean {
     let id = this.ir.cfg.blockOfPc.get(fromPc);
     const seen = new Set<number>();
@@ -3182,7 +3487,10 @@ class SourceBuilder {
           });
           break;
         }
-        statements.push(...this.define(insn.a, { kind: "table", fields: normalizeArrayFields(fields) }, insn, true));
+        const replacement: Expression={kind:"table",fields:normalizeArrayFields(fields)};
+        const owner=this.privateOpenListOwner(insn);
+        if(owner) statements.push({kind:"assign",targets:[ident(owner)],values:[replacement]});
+        else statements.push(...this.define(insn.a,replacement,insn,true));
         break;
       }
       case Opcode.AND:
@@ -3322,6 +3630,10 @@ class SourceBuilder {
         }
         // A call consumes the previous top and establishes its own results.
         this.openPacks.clear();
+        // Merged results belong to the outer scope before a generic-for or
+        // other consumer reads them. Keep the call and its arity in this arm.
+        if (typeof resultCount === "number" && resultCount > 1 &&
+            this.emitFixedResultPhis(insn, resultCount, expression, statements)) break;
         if (resultCount === 0) {
           // CALL consumes the callee slot. Keeping a NAMECALL placeholder
           // here lets a later phi initializer execute that method again.
@@ -3329,7 +3641,7 @@ class SourceBuilder {
           statements.push({ kind: "expression-stmt", expression });
         } else if (resultCount === "multret") {
           this.openPacks.add(insn.a);
-          const forwarded = this.isPackForwarded(insn.a, insn.pc);
+          const forwarded = this.isTerminalPathPackProducer(insn.pc) || this.isPackForwarded(insn.a, insn.pc);
           statements.push(...this.define(insn.a, expression, insn, !forwarded));
         } else if (resultCount === 3 && this.isGenericPrepTarget(insn.a, insn.pc)) {
           // The generic loop consumes the whole iterator triple, including
@@ -3347,6 +3659,10 @@ class SourceBuilder {
         break;
       }
       case Opcode.RETURN: {
+        if (this.terminalVarargReturns.has(insn.pc)) {
+          statements.push({ kind: "return", values: [{ kind: "vararg" }] });
+          break;
+        }
         const count = insn.b === 0 ? -1 : insn.b - 1;
         const values: Expression[] = [];
         if (count < 0) {
@@ -3369,15 +3685,16 @@ class SourceBuilder {
         break;
       }
       case Opcode.GETVARARGS:
+        if (this.terminalVarargProducers.has(insn.pc)) break;
         if (insn.b === 0) {
           this.openPacks.clear();
           this.openPacks.add(insn.a);
           statements.push(
-            ...this.define(insn.a, { kind: "vararg" }, insn, !this.isPackForwarded(insn.a, insn.pc)),
+            ...this.define(insn.a, { kind: "vararg" }, insn, !this.isTerminalPathPackProducer(insn.pc) && !this.isPackForwarded(insn.a, insn.pc)),
           );
         } else {
           const count = insn.b - 1;
-          if (!this.emitFixedVarargPhis(insn, count, statements)) {
+          if (!this.emitFixedResultPhis(insn, count, { kind: "vararg" }, statements)) {
             const names: string[] = [];
             for (let i = 0; i < count; i++) {
               names.push(this.bindLocal(insn.a + i, insn.pc, i === 0 ? "first" : "value"));
@@ -4191,7 +4508,38 @@ class SourceBuilder {
         return [{ kind: "local", names, values: [source.expression] }];
       }
     }
-    return this.define(insn.a, this.readRegister(insn.b, insn), insn);
+    // A pin borrowed by a parameter can outlive a later branch-local reuse
+    // of the scratch register. Save the copied value before the split, not
+    // under one alternative's scope (whose env is rolled back at its join).
+    const freezeCopy = Boolean(source?.pinned && source.name && !source.forwardRef && !source.alias &&
+      insn.a < this.proto.numParams && insn.b >= this.proto.numParams && this.aliasedParameterOutlivesScratch(insn));
+    return this.define(insn.a, this.readRegister(insn.b, insn), insn, freezeCopy);
+  }
+
+  private aliasedParameterOutlivesScratch(move: DecodedInstruction): boolean {
+    const start = this.ir.cfg.blockOfPc.get(move.pc);
+    if (start === undefined) return false;
+    const visited = new Set<string>();
+    const work = [{id:start, after:move.pc, overwritten:false}];
+    while (work.length && visited.size < 40) {
+      const {id,after,overwritten} = work.pop()!;
+      const key = `${id}:${after}:${overwritten}`;
+      if (visited.has(key)) continue;
+      visited.add(key);
+      const block = this.ir.cfg.blocks[id]!;
+      let dirty = overwritten, killed = false;
+      for (let i = firstInstructionAtOrAfter(block.instructions, after + 1); i < block.instructions.length; i++) {
+        const insn = block.instructions[i]!;
+        if (dirty && insn.uses.includes(move.a) && !isFakeUse(insn.opcode)) return true;
+        if (insn.defs.includes(move.a) || (insn.call && insn.a <= move.a) ||
+            (insn.opcode === Opcode.GETVARARGS && insn.b === 0 && insn.a <= move.a)) { killed = true; break; }
+        if (insn.defs.includes(move.b) ||
+            (insn.call?.resultCount === "multret" && insn.a <= move.b) ||
+            (insn.opcode === Opcode.GETVARARGS && insn.b === 0 && insn.a <= move.b)) dirty = true;
+      }
+      if (!killed) for (const next of block.successors) work.push({id:next,after:-1,overwritten:dirty});
+    }
+    return false;
   }
 
   // -------------------------------------------------------- tables details
@@ -4420,7 +4768,10 @@ class SourceBuilder {
     // emit a discard binding that preserves the original evaluation point.
     // The expression-stmt AST form cannot hold arbitrary arithmetic in Luau.
     if (uses === 0 && !liveAcrossBlocks && !this.inDryRun && canHaveEffects) {
-      return [{ kind: "local", names: ["_"], values: [expression] }];
+      // A recovered source binding may itself be named "_". Do not let
+      // our synthetic discard intercept subsequent reads of that binding.
+      const discard = this.allocator.isUsed("_") ? this.allocator.reserve("_") : "_";
+      return [{ kind: "local", names: [discard], values: [expression] }];
     }
     return [];
   }
@@ -4719,7 +5070,7 @@ class SourceBuilder {
   /** Fixed tuple producers can feed an outer join on only some result slots.
    * A branch-local shadow loses that value at the join. Keep the VM's single
    * parallel adjustment, including nil-filling and the original result order. */
-  private emitFixedVarargPhis(insn: DecodedInstruction, count: number, statements: Statement[]): boolean {
+  private emitFixedResultPhis(insn: DecodedInstruction, count: number, value: Expression, statements: Statement[]): boolean {
     const home = this.ir.cfg.blockOfPc.get(insn.pc);
     if (home === undefined || count < 1 || this.proto.locals.length > 0) return false;
     const slots = Array.from({length: count}, (_, i) => insn.a + i);
@@ -4748,7 +5099,7 @@ class SourceBuilder {
       return ident(owner);
     });
     if (fresh.length > 0) statements.push({kind: "local", names: fresh, values: []});
-    statements.push({kind: "assign", targets, values: [{kind: "vararg"}]});
+    statements.push({kind: "assign", targets, values: [value]});
     return true;
   }
 
@@ -4771,6 +5122,30 @@ class SourceBuilder {
         this.allocator.declaredLocals.add(binding.name);
       }
       return cloneExpr(binding.expression);
+    }
+    // A normal-exit tail can outlive the lexical name used by the
+    // iterator emitter. Recover only the exact dominating SSA value: a
+    // known number or the declared lexical owner of a reaching phi. Do not
+    // reuse a name from an open reference cell or guess a reaching value.
+    const exhaustion = this.iteratorExhaustion;
+    if (insn && exhaustion && register < exhaustion.base) {
+      const home = this.ir.cfg.blockOfPc.get(insn.pc);
+      const id = home !== exhaustion.entry ? undefined : this.ir.ssa.useAt.get(`${home}:${insn.pc}:${register}`);
+      const value = id === undefined ? undefined : this.ir.ssa.values[id];
+      if (value?.op.kind === "phi" && value.register === register && home !== undefined &&
+          this.ir.dominators.dominates(value.block, home) &&
+          (!this.referenceCaptureCanReach(register, insn.pc) || this.noOpenCellsAtPrep(home, insn.pc, register))) {
+        const key = `phi:${value.block}:${register}`;
+        const owner = this.phiNames.get(key);
+        if (owner && this.declaredPhis.has(key) && this.isDeclaredInScope(owner)) return ident(owner);
+      }
+      const op = value?.op;
+      const constant = op?.kind === "constant" ? this.proto.constants[op.constantIndex] : undefined;
+      const number = op?.kind === "immediate" && typeof op.value === "number" ? op.value
+        : constant?.kind === "number" ? constant.value : undefined;
+      if (typeof number === "number" && value && home !== undefined &&
+          this.ir.dominators.dominates(value.block, home) && !this.referenceCaptureCanReach(register, insn.pc))
+        return lit(number);
     }
     const debug = insn ? debugNameAt(this.proto, register, insn.pc) : undefined;
     return ident(debug ?? `r${register}`);

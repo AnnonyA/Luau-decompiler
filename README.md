@@ -22,29 +22,40 @@ In LUVEX, upload a bytecode file, paste Base64 or try the built-in example.
 Processing runs in a cancellable browser worker; uploaded bytecode stays in your
 browser. The current limits are **16 MiB** per input and **15 seconds** per run.
 
-## Rosetta 3 results
+## Rosetta 5 results
 
-The latest development checkpoint focuses on **Quick**, using the pinned
-Rosetta 3 corpus and unchanged default options.
+Official [Rosetta 5](https://github.com/Scrensayol/rosetta/tree/5806735e41e6ecfe236991bc06bffabb35459dd7)
+runs use Luau 0.747 and the unmodified suites, profiles, and scoring. These
+measurements are pinned to the **engine commit shown**, not to every revision
+of `main` or to the browser deployment. An Actions job can complete without
+all usable cases passing; the table uses the counts in each report.
 
-| Tier | Behavioral pass | Source similarity | Output/original tokens |
-| --- | ---: | ---: | ---: |
-| Quick | **882/882** | **77.64%** | **97.75%** |
-| Hard Quick | **882/882** | **77.02%** | **98.30%** |
+| Tier | Behavioral pass | Similarity to source | Engine | Complete report |
+| --- | ---: | ---: | --- | --- |
+| Quick | **1,062/1,062 (100%)** | 81.14% | [`1b5658f`](https://github.com/AnnonyA/Luau-decompiler/commit/1b5658f9541ed5d81047d0de1486a6d42f947241) | [JSON](https://github.com/AnnonyA/Luau-decompiler/blob/34c7597f96411ee40720ee576a41c8f64e4a02c8/benchmarks/results/rosetta5-release/1b5658f/quick/luvex-quick.json) |
+| Full | **12,462/12,462 (100%)** | 77.44% | [`1b5658f`](https://github.com/AnnonyA/Luau-decompiler/commit/1b5658f9541ed5d81047d0de1486a6d42f947241) | [JSON](https://github.com/AnnonyA/Luau-decompiler/blob/34c7597f96411ee40720ee576a41c8f64e4a02c8/benchmarks/results/rosetta5-release/1b5658f/full/luvex-full.json) |
+| Hard Quick | **1,060/1,062 (99.81%)** | 77.80% | [`1b5658f`](https://github.com/AnnonyA/Luau-decompiler/commit/1b5658f9541ed5d81047d0de1486a6d42f947241) | [JSON](https://github.com/AnnonyA/Luau-decompiler/blob/34c7597f96411ee40720ee576a41c8f64e4a02c8/benchmarks/results/rosetta5-release/1b5658f/hard-quick/luvex-hard-quick.json) |
+| Hard Full | **12,370/12,462 (99.26%)** | 74.97% | [`1b5658f`](https://github.com/AnnonyA/Luau-decompiler/commit/1b5658f9541ed5d81047d0de1486a6d42f947241) | [JSON](https://github.com/AnnonyA/Luau-decompiler/blob/e90f63893bd9431c5844d7eb7f14d02b515abb40/benchmarks/results/rosetta5-hard-full/1b5658f/official/luvex-hard-full.json) |
+| Obfuscated | **220/616 (35.71%)** | 58.08% | [`1b5658f`](https://github.com/AnnonyA/Luau-decompiler/commit/1b5658f9541ed5d81047d0de1486a6d42f947241) | [JSON](https://github.com/AnnonyA/Luau-decompiler/blob/7c5a4dd784e2874a77f60930e9b0f7bc648dd35e/benchmarks/results/rosetta5-release/1b5658f/obfuscated/luvex-obfuscated.json) |
 
-Quick source similarity increased from **77.50% to 77.64%** in this round. The **100% similarity
-target remains unmet**; a behavioral pass does not imply identical source.
-Token ratios describe normalized tokens, not file size. No Quick originals
-are excluded. These are finite-corpus results.
+- **Behavior** compares the original with the recompiled decompiler output in
+  the benchmark's execution environment. It is a finite-corpus result.
+- **Similarity to source** compares normalized token sequences on behavioral
+  passes only. It is separate from the pass rate and from name recovery.
+  Compiler optimizations can discard source structure even when behavior is
+  fully preserved.
 
-The [previous four-tier baseline](benchmarks/results/rosetta-source-similarity-2026-11-27/README.md)
-retains the historical Full and Hard Full results, source-similarity measurements and
-the six unusable upstream profiles in Full/Hard Full. Those historical numbers
-have not been reassigned to this newer engine.
+**What's new in the engine:** recovery for split and duplicated loop entries,
+better treatment of exits and nested control flow, more accurate closure captures
+and upvalue lifetimes, and stronger reconstruction of table constructors and
+fixed or variable-length call/return lists (including trailing `nil` values).
+Changes are tested on original bytecodes and negative controls with genuinely
+different effects, captures, operands, or branch destinations.
 
-[Integrated Quick report and raw evidence](benchmarks/results/quick-source-round2-2026-11-27/README.md) ·
-[Published-result comparison](benchmarks/results/rosetta-source-similarity-2026-11-27/comparison.md) ·
-[Reproduce the measurements](docs/benchmarks/rosetta.md)
+[Release verification for Quick, Full, Hard Quick and Obfuscated](https://github.com/AnnonyA/Luau-decompiler/actions/runs/46520086037) ·
+[Hard Full release verification](https://github.com/AnnonyA/Luau-decompiler/actions/runs/46511768630) ·
+[Saved-byte Hard Full diagnostics](https://github.com/AnnonyA/Luau-decompiler/tree/1993eb82fd44f482c7827fd811dc7c4aa1e9372a/benchmarks/results/rosetta5-hard-full/1b5658f) ·
+[Historical Rosetta 3 results](benchmarks/results/quick-source-round2-2026-11-27/README.md)
 
 ## Quick start
 

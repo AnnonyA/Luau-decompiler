@@ -147,7 +147,13 @@ export function layoutControlFlow(proto: Prototype): Prototype {
       } else if (insn.opcode === Opcode.LOADB) {
         if (offset < 0 || offset > 255) return proto;
         word = (word & 0x00ffffff) | (offset << 24);
-      } else if (insn.opcode === Opcode.JUMPX) word = encodeE(insn.opcode, offset);
+      } else if (insn.opcode === Opcode.JUMPX) {
+        // This generated edge replaces physical fallthrough, not a real
+        // JUMPX interrupt check. Use an ordinary jump when it fits, while
+        // retaining every originally decoded interrupt edge unchanged.
+        word = entry.origin === undefined && offset >= -32768 && offset <= 32767
+          ? encodeAd(Opcode.JUMP, 0, offset) : encodeE(insn.opcode, offset);
+      }
       else {
         if (offset < -32768 || offset > 32767) return proto;
         word = encodeAd(insn.opcode, insn.a, offset);

@@ -49,7 +49,7 @@ export function structureControlFlow(
   const loopFollow = new Map<number, number>();
   const loopFollowByLoop = new Map<NaturalLoop, number>();
   for (const loop of loops) {
-    const follow = followOfLoop(cfg, postDominators, loop);
+    const follow = followOfLoop(cfg, postDominators, loop, loops);
     if (follow !== undefined) {
       loopFollow.set(loop.header, follow);
       loopFollowByLoop.set(loop, follow);
@@ -79,6 +79,7 @@ export function followOfLoop(
   cfg: ControlFlowGraph,
   postDominators: PostDominatorTree,
   loop: NaturalLoop,
+  enclosingCandidates: readonly NaturalLoop[] = [],
 ): number | undefined {
   const latch = cfg.blocks[loop.latch];
   const opcode = latch?.instructions.at(-1)?.opcode;
@@ -106,21 +107,6 @@ export function followOfLoop(
     // owns both result definitions; the latch fallthrough is only one exit.
     return followPureJumps(cfg, latch.fallthrough);
   }
-  // Without a common post-dominator, prefer the failed entry test. An earlier
-  // numbered exit may instead be a return from inside the body; treating
-  // that return as the follow loses both its scope and the fallback path.
-  if (loop.kind === "while") {
-    const exit = cfg.blocks[loop.header]?.successors.find(id => !loop.blocks.includes(id));
-    if (exit !== undefined) return followPureJumps(cfg, exit);
-  }
-  if (loop.kind === "repeat") {
-    // The terminating until test identifies the ordinary continuation even
-    // when an earlier body arm returns from the function. Both may be RETURN
-    // blocks, so instruction order and terminal/nonterminal status cannot
-    // distinguish the source loop exit from the early return.
-    const exits = cfg.blocks[loop.testBlock ?? loop.latch]?.successors.filter(id => !loop.blocks.includes(id)) ?? [];
-    if (exits.length === 1) return followPureJumps(cfg, exits[0]!);
-  }
   const outside: number[] = [];
   for (const id of loop.blocks) {
     for (const succ of cfg.blocks[id]?.successors ?? []) {
@@ -132,10 +118,53 @@ export function followOfLoop(
   // A compound entry test may have no single conditional header. When an
   // early return prevents a common post-dominator, retain the unique
   // nonterminal exit as the continuation; returning arms stay in the loop.
-  const continuing = [...new Set(outside)].filter(id =>
-    cfg.blocks[id]!.instructions.at(-1)?.opcode !== Opcode.RETURN);
-  if (continuing.length === 1 && outside.some(id =>
-      cfg.blocks[id]!.instructions.at(-1)?.opcode === Opcode.RETURN)) return continuing[0];
+  const exits = [...new Set(outside)];
+  const returns = (first: number): boolean => {
+    let current = first;
+    const visited = new Set<number>();
+    while (visited.size < 6 && !visited.has(current) && !loop.blocks.includes(current)) {
+      visited.add(current);
+      const block = cfg.blocks[current]!;
+      if (block.instructions.at(-1)?.opcode === Opcode.RETURN) return true;
+      if (block.successors.length !== 1) return false;
+      current = block.successors[0]!;
+    }
+    return false;
+  };
+  const continuing = exits.filter(id => !returns(id));
+  if (loop.kind === "while") {
+    const exit = cfg.blocks[loop.header]?.successors.find(id => !loop.blocks.includes(id));
+    if (exit !== undefined) {
+      const headerFollow = followPureJumps(cfg, exit);
+      const next = continuing[0];
+      // A rotated inner repeat can put its early return on the natural
+      // while header. When its only continuing edge resumes the enclosing
+      // repeat's actual test, that test is the follow, not the early return.
+      if (next !== undefined && continuing.length === 1 && returns(headerFollow) &&
+          enclosingCandidates.some(outer => outer !== loop && outer.kind === "repeat" &&
+            (outer.testBlock ?? outer.latch) === next &&
+            loop.blocks.every(id => outer.blocks.includes(id)))) return next;
+      return headerFollow;
+    }
+  }
+
+  if (loop.kind === "repeat") {
+    const testExits = cfg.blocks[loop.testBlock ?? loop.latch]?.successors.filter(id => !loop.blocks.includes(id)) ?? [];
+    if (testExits.length === 1) {
+      const testFollow = followPureJumps(cfg, testExits[0]!);
+      // The strongest backedge may be a resource-exhaustion guard whose
+      // opposite arm returns. Only prefer a different follow if that
+      // different path demonstrably belongs to an enclosing iterator and
+      // every other departure from the inner loop terminates the function.
+      const next = continuing[0];
+      if (next !== undefined && continuing.length === 1 && returns(testFollow) &&
+          enclosingCandidates.some(outer => outer !== loop &&
+            (outer.kind === "numeric-for" || outer.kind === "generic-for") &&
+            outer.blocks.includes(next) && loop.blocks.every(id => outer.blocks.includes(id)))) return next;
+      return testFollow;
+    }
+  }
+  if (continuing.length === 1 && exits.length > 1) return continuing[0];
   return outside.sort((a, b) => a - b)[0];
 }
 
