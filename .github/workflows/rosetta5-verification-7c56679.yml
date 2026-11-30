@@ -1,4 +1,4 @@
-name: Rosetta 5 Hard Full baseline (149c23c)
+name: Rosetta 5 Hard Full candidate (1aa90b3)
 on:
   push:
     branches: [verification/rosetta5-7c56679]
@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 330
     env:
-      ENGINE: 149c23c942c92622e8c8db8110b5b0ddae196a32
+      ENGINE: 1aa90b38b55a1436b980da23664bede8f84d4f72
       ROSETTA: 5806735e41e6ecfe236991bc06bffabb35459dd7
       RAYON_NUM_THREADS: "2"
     steps:
@@ -28,7 +28,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Build pinned Hard Full baseline
+      - name: Build pinned Hard Full candidate
         working-directory: engine
         run: npm ci && npm run build
       - name: Build unchanged official Rosetta
@@ -63,14 +63,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rosetta5-149c23c-hard-full-report
+          name: rosetta5-1aa90b3-hard-full-report
           path: results/hard-full/
           if-no-files-found: error
           retention-days: 30
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rosetta5-149c23c-hard-full-exact-inputs
+          name: rosetta5-1aa90b3-hard-full-exact-inputs
           path: inputs/
           if-no-files-found: error
           retention-days: 14
