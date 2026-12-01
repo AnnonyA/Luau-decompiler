@@ -1,0 +1,68 @@
+name: Measure Quick source fidelity on fixed bytes
+on:
+  push:
+    branches: [verification/rosetta5-quick-source-fidelity]
+permissions:
+  contents: read
+  actions: read
+env:
+  ENGINE: 385ad0824055310a202169a864608ff1a19005ff
+  ROSETTA: 5806735e41e6ecfe236991bc06bffabb35459dd7
+  RAYON_NUM_THREADS: "2"
+jobs:
+  corpus:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: verification
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ENGINE }}
+          path: engine
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Scrensayol/rosetta
+          ref: ${{ env.ROSETTA }}
+          path: rosetta
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46513544667
+          name: rosetta-and-luau-0.747-linux
+          path: bin
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Capture the six official Quick profiles
+        run: |
+          set -euo pipefail
+          (cd bin && sha256sum -c SHA256SUMS)
+          chmod +x bin/rosetta
+          test "$(git -C engine rev-parse HEAD)" = "$ENGINE"
+          test "$(git -C rosetta rev-parse HEAD)" = "$ROSETTA"
+          bin/rosetta limits "$RUNNER_TEMP/quick-limits"
+          bin/rosetta mutate --count 1000 --seed 1 --pool rosetta/cases --dump "$RUNNER_TEMP/quick-mutants"
+          python3 verification/quick-evidence/capture.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quick-1062-exact-inputs
+          path: fixed/
+          if-no-files-found: error
+          retention-days: 90
+      - name: Build the baseline and diagnose every saved row
+        run: |
+          (cd engine && npm ci && npm run build)
+          node verification/quick-evidence/render.mjs engine fixed baseline
+          cargo build --quiet --release --manifest-path verification/quick-evidence/Cargo.toml
+          verification/quick-evidence/target/release/quick-fidelity fixed baseline > baseline/metrics.jsonl
+          python3 verification/quick-evidence/summary.py baseline/metrics.jsonl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quick-baseline-source-and-diagnostics
+          path: baseline/
+          if-no-files-found: error
+          retention-days: 90

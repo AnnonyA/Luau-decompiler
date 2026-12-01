@@ -1,0 +1,573 @@
+{
+  "suite": {
+    "name": "rosetta-5",
+    "tier": "quick",
+    "hash": "129598ee2db56d2e"
+  },
+  "profiles": [
+    "O0g1",
+    "O1g1",
+    "O2g1",
+    "O0g2",
+    "O1g2",
+    "O2g2"
+  ],
+  "sections": [
+    {
+      "id": "cases",
+      "tests": [
+        {
+          "name": "builtins"
+        },
+        {
+          "name": "calculator"
+        },
+        {
+          "name": "captured_args"
+        },
+        {
+          "name": "closures"
+        },
+        {
+          "name": "contextual_keywords"
+        },
+        {
+          "name": "control_flow"
+        },
+        {
+          "name": "coroutine_edges"
+        },
+        {
+          "name": "dead_code"
+        },
+        {
+          "name": "debug_names"
+        },
+        {
+          "name": "deep_branches"
+        },
+        {
+          "name": "environments"
+        },
+        {
+          "name": "error_objects"
+        },
+        {
+          "name": "evaluation_order"
+        },
+        {
+          "name": "events"
+        },
+        {
+          "name": "generalized_iteration"
+        },
+        {
+          "name": "if_local"
+        },
+        {
+          "name": "imports"
+        },
+        {
+          "name": "inlining"
+        },
+        {
+          "name": "inventory"
+        },
+        {
+          "name": "iterators"
+        },
+        {
+          "name": "literals"
+        },
+        {
+          "name": "loop_closures"
+        },
+        {
+          "name": "loop_exits"
+        },
+        {
+          "name": "loops"
+        },
+        {
+          "name": "metatables"
+        },
+        {
+          "name": "multiple_assignment"
+        },
+        {
+          "name": "nan_comparisons"
+        },
+        {
+          "name": "nested_inlining"
+        },
+        {
+          "name": "numbers"
+        },
+        {
+          "name": "oop"
+        },
+        {
+          "name": "operators"
+        },
+        {
+          "name": "pathfinding"
+        },
+        {
+          "name": "readability"
+        },
+        {
+          "name": "refusals"
+        },
+        {
+          "name": "register_pressure"
+        },
+        {
+          "name": "roblox_cframe"
+        },
+        {
+          "name": "roblox_input"
+        },
+        {
+          "name": "roblox_inventory"
+        },
+        {
+          "name": "roblox_leaderstats"
+        },
+        {
+          "name": "roblox_names"
+        },
+        {
+          "name": "roblox_round"
+        },
+        {
+          "name": "roblox_tags"
+        },
+        {
+          "name": "roblox_tween"
+        },
+        {
+          "name": "scopes"
+        },
+        {
+          "name": "services"
+        },
+        {
+          "name": "silent_effects"
+        },
+        {
+          "name": "string_pack"
+        },
+        {
+          "name": "strings"
+        },
+        {
+          "name": "table_constructors"
+        },
+        {
+          "name": "table_library"
+        },
+        {
+          "name": "tables_and_strings"
+        },
+        {
+          "name": "type_syntax"
+        },
+        {
+          "name": "until_scope"
+        },
+        {
+          "name": "value_chains"
+        },
+        {
+          "name": "vectors"
+        }
+      ]
+    },
+    {
+      "id": "limits",
+      "tests": [
+        {
+          "name": "limits_constants"
+        },
+        {
+          "name": "limits_jumps"
+        },
+        {
+          "name": "limits_upvalues"
+        },
+        {
+          "name": "limits_nesting"
+        },
+        {
+          "name": "limits_constructors"
+        },
+        {
+          "name": "limits_strings"
+        }
+      ]
+    },
+    {
+      "id": "libraries",
+      "tests": [
+        {
+          "name": "binaryheap"
+        },
+        {
+          "name": "bump"
+        },
+        {
+          "name": "fun"
+        },
+        {
+          "name": "inspect"
+        },
+        {
+          "name": "json"
+        },
+        {
+          "name": "libdeflate"
+        },
+        {
+          "name": "lume"
+        },
+        {
+          "name": "md5"
+        },
+        {
+          "name": "middleclass"
+        },
+        {
+          "name": "option"
+        },
+        {
+          "name": "promise"
+        },
+        {
+          "name": "semver"
+        },
+        {
+          "name": "signal"
+        },
+        {
+          "name": "t"
+        },
+        {
+          "name": "tableutil"
+        },
+        {
+          "name": "tween"
+        }
+      ]
+    },
+    {
+      "id": "generated",
+      "tests": [
+        {
+          "name": "nasty1017"
+        },
+        {
+          "name": "nasty1021"
+        },
+        {
+          "name": "nasty1037"
+        },
+        {
+          "name": "nasty1073"
+        },
+        {
+          "name": "nasty1079"
+        },
+        {
+          "name": "nasty1103"
+        },
+        {
+          "name": "nasty1117"
+        },
+        {
+          "name": "nasty1137"
+        },
+        {
+          "name": "nasty1153"
+        },
+        {
+          "name": "nasty1175"
+        },
+        {
+          "name": "nasty1185"
+        },
+        {
+          "name": "nasty1227"
+        },
+        {
+          "name": "nasty1229"
+        },
+        {
+          "name": "nasty1257"
+        },
+        {
+          "name": "nasty1285"
+        },
+        {
+          "name": "nasty1313"
+        },
+        {
+          "name": "nasty1319"
+        },
+        {
+          "name": "nasty1321"
+        },
+        {
+          "name": "nasty1419"
+        },
+        {
+          "name": "nasty1423"
+        },
+        {
+          "name": "nasty1483"
+        },
+        {
+          "name": "nasty1485"
+        },
+        {
+          "name": "nasty1491"
+        },
+        {
+          "name": "nasty1495"
+        },
+        {
+          "name": "nasty1511"
+        },
+        {
+          "name": "nasty1527"
+        },
+        {
+          "name": "nasty1557"
+        },
+        {
+          "name": "nasty1589"
+        },
+        {
+          "name": "nasty1603"
+        },
+        {
+          "name": "nasty1609"
+        },
+        {
+          "name": "nasty1627"
+        },
+        {
+          "name": "nasty1633"
+        },
+        {
+          "name": "nasty1643"
+        },
+        {
+          "name": "nasty1663"
+        },
+        {
+          "name": "nasty1671"
+        },
+        {
+          "name": "nasty1681"
+        },
+        {
+          "name": "nasty1697"
+        },
+        {
+          "name": "nasty1737"
+        },
+        {
+          "name": "nasty1739"
+        },
+        {
+          "name": "nasty1753"
+        },
+        {
+          "name": "nasty1775"
+        },
+        {
+          "name": "nasty1787"
+        },
+        {
+          "name": "nasty1897"
+        },
+        {
+          "name": "nasty1931"
+        },
+        {
+          "name": "nasty1935"
+        },
+        {
+          "name": "nasty1959"
+        },
+        {
+          "name": "nasty1969"
+        },
+        {
+          "name": "nasty1977"
+        },
+        {
+          "name": "nasty1983"
+        },
+        {
+          "name": "nasty1997"
+        }
+      ]
+    },
+    {
+      "id": "mutants",
+      "tests": [
+        {
+          "name": "mut1-43"
+        },
+        {
+          "name": "mut1-64"
+        },
+        {
+          "name": "mut1-106"
+        },
+        {
+          "name": "mut1-151"
+        },
+        {
+          "name": "mut1-197"
+        },
+        {
+          "name": "mut1-247"
+        },
+        {
+          "name": "mut1-261"
+        },
+        {
+          "name": "mut1-267"
+        },
+        {
+          "name": "mut1-296"
+        },
+        {
+          "name": "mut1-310"
+        },
+        {
+          "name": "mut1-313"
+        },
+        {
+          "name": "mut1-318"
+        },
+        {
+          "name": "mut1-340"
+        },
+        {
+          "name": "mut1-367"
+        },
+        {
+          "name": "mut1-375"
+        },
+        {
+          "name": "mut1-382"
+        },
+        {
+          "name": "mut1-403"
+        },
+        {
+          "name": "mut1-404"
+        },
+        {
+          "name": "mut1-480"
+        },
+        {
+          "name": "mut1-485"
+        },
+        {
+          "name": "mut1-496"
+        },
+        {
+          "name": "mut1-508"
+        },
+        {
+          "name": "mut1-578"
+        },
+        {
+          "name": "mut1-590"
+        },
+        {
+          "name": "mut1-629"
+        },
+        {
+          "name": "mut1-639"
+        },
+        {
+          "name": "mut1-662"
+        },
+        {
+          "name": "mut1-686"
+        },
+        {
+          "name": "mut1-694"
+        },
+        {
+          "name": "mut1-698"
+        },
+        {
+          "name": "mut1-740"
+        },
+        {
+          "name": "mut1-761"
+        },
+        {
+          "name": "mut1-771"
+        },
+        {
+          "name": "mut1-778"
+        },
+        {
+          "name": "mut1-782"
+        },
+        {
+          "name": "mut1-793"
+        },
+        {
+          "name": "mut1-808"
+        },
+        {
+          "name": "mut1-830"
+        },
+        {
+          "name": "mut1-833"
+        },
+        {
+          "name": "mut1-849"
+        },
+        {
+          "name": "mut1-863"
+        },
+        {
+          "name": "mut1-866"
+        },
+        {
+          "name": "mut1-879"
+        },
+        {
+          "name": "mut1-880"
+        },
+        {
+          "name": "mut1-882"
+        },
+        {
+          "name": "mut1-885"
+        },
+        {
+          "name": "mut1-894"
+        },
+        {
+          "name": "mut1-912"
+        },
+        {
+          "name": "mut1-973"
+        },
+        {
+          "name": "mut1-985"
+        }
+      ]
+    }
+  ]
+}
