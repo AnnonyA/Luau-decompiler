@@ -76,7 +76,20 @@ export function defaultCleanupOptions(options: DecompileOptions = {}): CleanupOp
   };
 }
 
+type DecompileSourceResult = Omit<DecompileSuccess, "disassembly"> | DecompileFailure;
+
 export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOptions = {}): DecompileResult {
+  return decompileInternal(input, options, true);
+}
+
+/** Same reconstruction and validation, without formatting unused disassembly. */
+export function decompileSource(input: Uint8Array | ArrayBuffer, options: DecompileOptions = {}): DecompileSourceResult {
+  return decompileInternal(input, options, false);
+}
+
+function decompileInternal(input: Uint8Array | ArrayBuffer, options: DecompileOptions, disassembly: true): DecompileResult;
+function decompileInternal(input: Uint8Array | ArrayBuffer, options: DecompileOptions, disassembly: false): DecompileSourceResult;
+function decompileInternal(input: Uint8Array | ArrayBuffer, options: DecompileOptions, disassembly: boolean): DecompileSourceResult {
   const diagnostics = new DiagnosticBag();
   let decoded: DecodeResult;
   try {
@@ -194,16 +207,19 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       diagnostics.error("comments", "printer emitted a comment");
     }
 
-    return {
-      ok: true,
+    const result = {
+      ok: true as const,
       source,
       ast,
       module: decoded.module,
       profile: decoded.profile,
       diagnostics: [...diagnostics.all],
-      disassembly: disassembleModule(decoded.module),
-      validation,
     };
+    if (disassembly) {
+      const detailed = { ...result, disassembly: disassembleModule(decoded.module), validation };
+      return detailed;
+    }
+    return { ...result, validation };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     diagnostics.error("pipeline", message);

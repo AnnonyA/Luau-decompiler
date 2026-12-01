@@ -1883,8 +1883,7 @@ class SourceBuilder {
           this.restorePendings(savedPendingState);
           this.emitted.clear();
           for (const id of savedEmitted) this.emitted.add(id);
-          this.phiNames.clear();
-          for (const [key, name] of savedPhis) this.setPhiName(key, name);
+          this.restorePhiNames(savedPhis);
           this.declaredPhis.clear();
           for (const key of savedDeclared) this.declaredPhis.add(key);
           statements.push({kind: "if", test, consequent, branches: []});
@@ -1941,8 +1940,7 @@ class SourceBuilder {
       for (const id of branchEmitted) this.emitted.add(id);
       this.consumed.clear();
       for (const pc of branchConsumed) this.consumed.add(pc);
-      this.phiNames.clear();
-      for (const [key, name] of branchPhis) this.setPhiName(key, name);
+      this.restorePhiNames(branchPhis);
       this.declaredPhis.clear();
       for (const key of branchDeclared) this.declaredPhis.add(key);
       this.pushScope();
@@ -2239,6 +2237,19 @@ class SourceBuilder {
 
   private setPhiName(key: string, name: string): void {
     for (const member of this.phiFamilies.get(key) ?? [key]) this.phiNames.set(member, name);
+  }
+
+  private restorePhiNames(saved: ReadonlyMap<string, string>): void {
+    this.phiNames.clear();
+    // Replaying every saved member would rewrite its entire family each
+    // time. Preserve the first insertion order and the last saved name,
+    // including snapshots containing only part of a family.
+    const names = new Map<ReadonlySet<string> | string, string>();
+    for (const [key, name] of saved) names.set(this.phiFamilies.get(key) ?? key, name);
+    for (const [family, name] of names) {
+      if (typeof family === "string") this.phiNames.set(family, name);
+      else for (const member of family) this.phiNames.set(member, name);
+    }
   }
 
   private phiNameFor(key: string, register: number, pc: number, reuse = true): string {
@@ -2740,10 +2751,7 @@ class SourceBuilder {
     savedPhiNames: Map<string, string>,
     savedDeclaredPhis: Set<string>,
   ): void {
-    this.phiNames.clear();
-    for (const [key, name] of savedPhiNames) {
-      this.setPhiName(key, name);
-    }
+    this.restorePhiNames(savedPhiNames);
     this.declaredPhis.clear();
     for (const key of savedDeclaredPhis) {
       this.declaredPhis.add(key);

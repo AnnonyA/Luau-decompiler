@@ -2460,11 +2460,14 @@ function constantsAt(proto: Prototype): Map<number, Facts> {
     const insn = insns[index]!, state = new Map(incoming.get(pc)!);
     const decision = branchOf(insn, state, proto);
     transfer(insn, state, proto, captured);
-    for (const target of successors(insn, insns[index + 1]?.pc, decision)) {
+    const targets = successors(insn, insns[index + 1]?.pc, decision);
+    for (const target of targets) {
       if (!byPc.has(target)) continue;
       const previous = incoming.get(target);
       let changed = previous === undefined;
-      if (previous === undefined) incoming.set(target, new Map(state));
+      // The transfer's private map can become the only successor's state.
+      // Forked edges still get independent snapshots.
+      if (previous === undefined) incoming.set(target, targets.length === 1 ? state : new Map(state));
       else for (const [register, value] of previous) {
         if (!state.has(register) || !same(value, state.get(register)!)) { previous.delete(register); changed = true; }
       }
@@ -2479,6 +2482,9 @@ function constantsAt(proto: Prototype): Map<number, Facts> {
  * packs from different paths may have the same proved base. A write into
  * the tail, or any path without that base, still makes the fact unknown. */
 function openTailsAt(insns: DecodedInstruction[]): Map<number, number> {
+  // No open producer means no path can carry an open result tail.
+  if (!insns.some(insn => insn.call?.resultCount === "multret" ||
+      (insn.opcode === Opcode.GETVARARGS && insn.b === 0))) return new Map();
   type Tail = { base: number };
   const byPc = new Map(insns.map((insn, index) => [insn.pc, index]));
   const incoming = new Map<number, Tail | undefined>([[insns[0]!.pc, undefined]]);
@@ -2508,6 +2514,65 @@ function openTailsAt(insns: DecodedInstruction[]): Map<number, number> {
   return budget < 0 ? new Map() : new Map([...incoming].flatMap(([pc, tail]) => tail ? [[pc, tail.base]] : []));
 }
 
+/** A one-word liveness lattice for frames whose registers fit in one mask.
+ * The fallback retains Set semantics for wider frames or decoded operands
+ * outside the narrow frame, including unusual bytecode with oversized ranges.
+ */
+function deadNarrowResults(
+  proto: Prototype, insns: DecodedInstruction[], pure: boolean[],
+  edges: number[][], predecessors: number[][], openTails: Map<number, number>,
+): Set<number> | undefined {
+  if (proto.maxStackSize > 32) return undefined;
+  const uses = new Int32Array(insns.length), kills = new Int32Array(insns.length);
+  for (let id = 0; id < insns.length; id++) {
+    const insn = insns[id]!;
+    let use = 0, kill = 0;
+    for (const register of insn.uses) {
+      if (register < 0 || register > 31) return undefined;
+      use |= 1 << register;
+    }
+    for (const register of insn.defs) {
+      if (register < 0 || register > 31) return undefined;
+      kill |= 1 << register;
+    }
+    if (pure[id] && insn.a > 31) return undefined;
+    if (insn.call?.resultCount === "multret" || (insn.opcode === Opcode.GETVARARGS && insn.b === 0)) kill = 0;
+    const start = insn.call?.argumentCount === "multret" ? insn.a :
+      insn.opcode === Opcode.RETURN && insn.b === 0 ? insn.a :
+      insn.opcode === Opcode.SETLIST && insn.c === 0 ? insn.b : undefined;
+    if (start !== undefined) {
+      const tail = openTails.get(insn.pc);
+      const end = tail !== undefined && tail >= start ? tail + 1 : proto.maxStackSize;
+      if (end > 32) return undefined;
+      if (start < end) use |= (end === 32 ? -1 : (1 << end) - 1) & (-1 << start);
+    }
+    uses[id] = use;
+    kills[id] = kill;
+  }
+  const live = new Int32Array(insns.length);
+  const work = insns.map((_, id) => id).reverse(), queued = new Uint8Array(insns.length).fill(1);
+  const dead = new Set<number>();
+  let cursor = 0, budget = Math.max(10000, insns.length * 256);
+  while (cursor < work.length && --budget >= 0) {
+    const id = work[cursor++]!, insn = insns[id]!;
+    queued[id] = 0;
+    let out = 0;
+    for (const target of edges[id]!) out |= live[target]!;
+    if (pure[id] && (out & (1 << insn.a)) === 0) dead.add(insn.pc);
+    else {
+      dead.delete(insn.pc);
+      out = (out & ~kills[id]!) | uses[id]!;
+    }
+    if (out === live[id]) continue;
+    live[id] = out;
+    for (const previous of predecessors[id]!) if (queued[previous] === 0) {
+      work.push(previous);
+      queued[previous] = 1;
+    }
+  }
+  return budget < 0 ? new Set() : dead;
+}
+
 /** Remove only dead register computations proved free of heap/frame effects.
  * Open argument/result windows participate in liveness, as do REF captures.
  */
@@ -2522,6 +2587,8 @@ function deadResults(proto: Prototype, insns: DecodedInstruction[], facts: Map<n
     .map(pc => byPc.get(pc)).filter((id): id is number => id !== undefined));
   const predecessors = insns.map(() => [] as number[]);
   edges.forEach((targets, id) => targets.forEach(target => predecessors[target]!.push(id)));
+  const narrow = deadNarrowResults(proto, insns, pure, edges, predecessors, openTails);
+  if (narrow !== undefined) return narrow;
   const live = insns.map(() => new Set<number>()), work = insns.map((_, id) => id).reverse(), queued = new Set(work);
   const dead = new Set<number>();
   let cursor = 0, budget = Math.max(10000, insns.length * 256);

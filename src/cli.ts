@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
-import { decompile, parseQueryOptions } from "./decompile.js";
+import { decompileSource, parseQueryOptions } from "./decompile.js";
 import { decodeBytecode } from "./decode/Decoder.js";
 import { disassembleModule } from "./disasm/Disassembler.js";
 import { parseRuntimeContext } from "./reconstruct/RuntimeContext.js";
-import { startServer } from "./server.js";
 import { formatDecompiledSource } from "./print/SourcePresentation.js";
 
 function usage(): never {
@@ -18,6 +17,7 @@ if (!command) {
 }
 
 if (command === "serve") {
+  const { startServer } = await import("./server.js");
   const port = Number(target ?? process.env.PORT ?? 3000);
   startServer(port, "0.0.0.0");
   process.stdout.write(`listening on 0.0.0.0:${port}\n`);
@@ -53,7 +53,7 @@ if (command === "serve") {
   if (process.argv.includes("--no-context")) {
     options.runtimeContext = false;
   }
-  const result = decompile(bytes, options);
+  const result = decompileSource(bytes, options);
   if (!result.ok) {
     process.stderr.write(`${result.error}\n`);
     process.exit(1);
