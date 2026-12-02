@@ -3816,7 +3816,7 @@ class SourceBuilder {
             values.push(i === count - 1 ? singleValue(value) : value);
           }
         }
-        statements.push({ kind: "return", values });
+        statements.push({ kind: "return", values, ...(insn.b === 2 ? { nativeReturn: { prototypeId: this.proto.id, pc: insn.pc } } : {}) });
         break;
       }
       case Opcode.GETVARARGS:

@@ -1,6 +1,7 @@
 import { annotateNativeFormals } from "./reconstruct/NativeFormalTypes.js";
 import { restoreDebugShadowNames } from "./reconstruct/DebugShadowNames.js";
 import { recoverEqualitySearchContracts } from "./reconstruct/EqualitySearchContracts.js";
+import { recoverNativeFinalResultJoins } from "./reconstruct/NativeFinalResultJoins.js";
 import { recoverCollectionPredicateContracts } from "./reconstruct/CollectionPredicateContracts.js";
 import { recoverGenericArrayContracts } from "./reconstruct/GenericArrayContracts.js";
 import { recoverQualifiedModuleNames } from "./reconstruct/QualifiedModuleNames.js";
@@ -211,7 +212,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     }
     const defaults = options.ifExpressions === false ? roles : recoverScalarDefaultValues(roles);
     const structured = recoverCommonTerminalTails(defaults);
-    let ast = structured;
+    let ast = recoverNativeFinalResultJoins(structured, reconstructionModule);
     if (options.typeAnnotations !== "off") {
       ast = recoverGenericArrayContracts(ast, debugNames, preserveCasing);
       ast = recoverCollectionPredicateContracts(ast, debugNames, preserveCasing);

@@ -132,6 +132,7 @@ export interface GenericForStatement {
 export interface ReturnStatement {
   kind: "return";
   values: Expression[];
+  nativeReturn?: { prototypeId: number; pc: number };
 }
 
 export interface BreakStatement {
