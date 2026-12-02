@@ -1,0 +1,80 @@
+name: Roblox library corpus
+
+on:
+  workflow_dispatch:
+    inputs:
+      gate:
+        description: Gate to enforce (audit retains all failures)
+        type: choice
+        options: [audit, roundtrip, scenarios]
+        default: audit
+  pull_request:
+    paths:
+      - '.github/workflows/roblox-corpus.yml'
+      - 'benchmarks/roblox-corpus/**'
+      - 'src/**'
+      - 'package-lock.json'
+
+permissions:
+  contents: read
+
+jobs:
+  roundtrip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Build LUVEX
+        run: npm ci && npm run build
+      - name: Read the compiler pin
+        id: pin
+        run: |
+          node -e 'const x=require("./benchmarks/roblox-corpus/corpus.json").compiler; if (!/^[a-f0-9]{40}$/.test(x)) process.exit(2); console.log("revision="+x)' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: luau-lang/luau
+          ref: ${{ steps.pin.outputs.revision }}
+          path: tmp/roblox-luau
+          persist-credentials: false
+      - name: Build pinned native Luau compiler and fixture host
+        run: |
+          make -C tmp/roblox-luau -j2 config=release luau-compile
+          c++ -std=c++17 -O2 -Itmp/roblox-luau/VM/include -Itmp/roblox-luau/Ast/include -Itmp/roblox-luau/Common/include \
+            benchmarks/roblox-corpus/host.cpp tmp/roblox-luau/build/release/libluauvm.a \
+            tmp/roblox-luau/build/release/libluauast.a tmp/roblox-luau/build/release/libluaucommon.a -o tmp/roblox-corpus-host
+      - name: Compile, decompile, recompile and execute observed scenarios
+        env:
+          CORPUS_GATE: ${{ inputs.gate || 'audit' }}
+        run: |
+          python3 benchmarks/roblox-corpus/run.py \
+            --upstream tmp/roblox-upstream --compiler tmp/roblox-luau/luau-compile \
+            --host tmp/roblox-corpus-host --output tmp/roblox-roundtrip --tier "$CORPUS_GATE"
+      - name: Summarize results
+        if: always()
+        run: |
+          if test -f tmp/roblox-roundtrip/results.json; then
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          d = json.load(open('tmp/roblox-roundtrip/results.json'))
+          print('| Project | Round trips | Files covered by matching traces | Exact tokens | Source similarity | Shape similarity |')
+          print('| --- | ---: | ---: | ---: | ---: | ---: |')
+          for name, s in d['by_project'].items():
+              fmt = lambda v: 'n/a' if v is None else f'{v:.2f}%'
+              print(f"| {name} | {s['roundtrips']}/{s['profiles']} | {s['observed_matches']} | {s['exact_token_matches']} | {fmt(s['source_mean'])} | {fmt(s['shape_mean'])} |")
+          print('\nScenario outcomes:')
+          for r in d['scenarios']:
+              print(f"- {r['scenario']} / {r['profile']}: {r['status']}")
+          PY
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: roblox-library-roundtrip
+          path: tmp/roblox-roundtrip/
+          if-no-files-found: error

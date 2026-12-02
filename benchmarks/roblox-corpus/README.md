@@ -1,0 +1,50 @@
+# Roblox library corpus
+
+Pinned open-source corpus separate from Rosetta: all tracked Luau/Lua under Rodux
+`src/`, all tracked Luau/Lua in Knit (including its test/example scripts),
+all Promise `lib/`, GoodSignal `src/`, Roact `src/`, and selected RbxUtil
+modules including Comm, Signal and Option. The Action compiles every selected
+file at O0/O1/O2 × g1/g2, saves its exact bytecode and SHA-256, decompiles
+with LUVEX, and recompiles with the same compiler/profile. The workflow does
+not run Obfuscated or modify Rosetta.
+
+## What each number means
+
+- **Round trips**: original compiled, LUVEX produced source without errors,
+  and recompiled source compiled. This is not a behavioral pass.
+- **Observed matches**: a module was loaded by a matching behavioral scenario.
+  Every scenario executes the original and rebuilt bytecodes in fresh instances
+  of the pinned official Luau VM. The same compatibility host supplies module
+  loading, a deterministic scheduler and Roblox event/instance shims. The
+  report keeps both traces, arity including nil, and module coverage. A module
+  loaded by a passing scenario is not proof that each path is equivalent.
+- **Source similarity**: per-file ordered token spelling match using the pinned
+  Luau lexer, ignoring whitespace and comments. Shape is measured separately
+  with identifiers and simple literals normalized; neither is Rosetta's
+  score. The report includes exact token matches and averages only successful
+  round trips. Optimization can erase source distinctions entirely.
+- The lightweight host is **not Roblox Studio**. Replication, scheduling
+  delays, physics, rendering and other engine-dependent behavior are outside
+  the scope of these assertions. Upstream TestEZ specs are round-tripped, not
+  counted as TestEZ execution. Some files have no runtime coverage at all.
+
+## Run
+
+Use GitHub Actions **Roblox library corpus**, or point the driver to a native
+host and compiler built with the commands in the workflow:
+
+```sh
+npm ci && npm run build
+python3 benchmarks/roblox-corpus/run.py \
+  --upstream tmp/roblox-upstream --compiler tmp/roblox-luau/luau-compile \
+  --host tmp/roblox-corpus-host --output tmp/roblox-roundtrip
+```
+
+The default `audit` writes the entire failure ledger for triage.
+`--tier roundtrip` fails on an incomplete syntactic round trip.
+`--tier scenarios` also requires every registered behavioral scenario to match.
+Use `--profiles O2g2` for fast reproduction, and use all six profiles to publish
+results. Keep `results.json` and the failing original `.luac`, then reduce the
+engine bug rather than modifying the upstream source. Original upstream files
+retain their respective projects' licenses and can be checked out from
+`corpus.json`; the driver records their checksums.

@@ -1,0 +1,26 @@
+return function(root, require, emit, runtime)
+    local Promise = require(root.lib)
+    local callback = {}
+    local p = Promise.resolve("first", nil, 7, nil):andThen(function(...)
+        callback = table.pack(...)
+        return "next", nil, 8, nil
+    end)
+    local ok, a,b,c,d = p:await()
+    assert(ok and a == "next" and b == nil and c == 8 and d == nil)
+    assert(callback.n == 4 and callback[1] == "first" and callback[3] == 7)
+    emit("resolved", callback, a,b,c,d)
+    local reject = Promise.reject("bad"):catch(function(reason) return "caught", reason end)
+    local rOK, tag, reason = reject:await()
+    assert(rOK and tag == "caught" and reason == "bad")
+    emit("rejected", tag, reason)
+    local cancelled, calls = false, 0
+    local pending = Promise.new(function(_, _, onCancel)
+        onCancel(function() cancelled = true end)
+    end)
+    local child = pending:andThen(function() calls += 1 end)
+    runtime.drain()
+    pending:cancel()
+    runtime.drain()
+    assert(cancelled and calls == 0)
+    emit("cancel", cancelled, calls, child:getStatus())
+end

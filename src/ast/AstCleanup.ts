@@ -1,5 +1,5 @@
 import { block } from "./Ast.js";
-import { analyzeBindings, renameFreeBindings, type LexicalBinding } from "../analysis/Bindings.js";
+import { analyzeBindings, canIntroduceImplicitSelf, renameFreeBindings, type LexicalBinding } from "../analysis/Bindings.js";
 import type {
   BinaryOperator,
   Block,
@@ -537,7 +537,7 @@ function firstParamIsReceiver(fn: FunctionExpression): boolean {
       receiver = true;
     });
     if (receiver) {
-      return true;
+      return canIntroduceImplicitSelf(fn);
     }
   }
   return false;

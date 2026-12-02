@@ -1,0 +1,19 @@
+{
+  "compiler": "9d7748a4f324213a18cb8283fa2a77c330225fa0",
+  "profiles": [[0,1],[0,2],[1,1],[1,2],[2,1],[2,2]],
+  "projects": [
+    {"id":"rodux","repo":"Roblox/rodux","revision":"734fcc6ae0969d3ac736e7c37851cc237b38c7a1","roots":["src"],"scenario":"rodux"},
+    {"id":"knit","repo":"Sleitnick/Knit","revision":"ea8781abcbfba22dd14d34ca0cec6717708c6e62","roots":["."],"scenario":"knit"},
+    {"id":"promise","repo":"evaera/roblox-lua-promise","revision":"2c6f433903275e689ba1d48402d4a9d6fdc605a5","roots":["lib"],"scenario":"promise"},
+    {"id":"goodsignal","repo":"stravant/goodsignal","revision":"99497c8cd6e5b50c5f4f12796d4ebc3e7dbf9d1f","roots":["src"],"scenario":"goodsignal"},
+    {"id":"roact","repo":"Roblox/roact","revision":"1676d95c4886d51ee2b21bfcd55c6e50ece799e5","roots":["src"],"scenario":"roact"},
+    {"id":"rbxutil","repo":"Sleitnick/RbxUtil","revision":"5437776752daaeb2f6e43b23c03be2ee5af71a56","roots":["modules/comm","modules/signal","modules/option","modules/component","modules/trove","modules/table-util","modules/net","modules/typed-remote"]}
+  ],
+  "aliases": [
+    ["knit","Comm","rbxutil/modules/comm"],
+    ["knit","Promise","promise/lib"],
+    ["rbxutil/modules","Signal","rbxutil/modules/signal"],
+    ["rbxutil/modules","Option","rbxutil/modules/option"],
+    ["rbxutil/modules","Promise","promise/lib"]
+  ]
+}

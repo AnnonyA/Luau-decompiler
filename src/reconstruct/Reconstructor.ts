@@ -8,7 +8,7 @@ import type {
   TableField,
 } from "../ast/Ast.js";
 import { block, ident, lit } from "../ast/Ast.js";
-import { analyzeBindings, renameFreeBindings } from "../analysis/Bindings.js";
+import { analyzeBindings, canIntroduceImplicitSelf, renameFreeBindings } from "../analysis/Bindings.js";
 import { effectOf } from "../analysis/SideEffects.js";
 import { buildControlFlowGraph, type BasicBlock, type ControlFlowGraph } from "../cfg/ControlFlowGraph.js";
 import { computeDominators, computePostDominators, type DominatorTree, type PostDominatorTree } from "../cfg/Dominators.js";
@@ -5932,7 +5932,7 @@ function firstParamIsReceiver(fn: { params: string[]; body: Block }): boolean {
     }
   };
   fn.body.statements.forEach(visitStmt);
-  return receiver;
+  return receiver && canIntroduceImplicitSelf(fn);
 }
 
 function renameIdentifiers(body: Block, rename: Map<string, string>): Block {
