@@ -17,7 +17,7 @@ export interface Block {
   statements: Statement[];
 }
 
-export type CompoundOperator = "+" | "-" | "*" | "/" | "%" | "..";
+export type CompoundOperator = "+" | "-" | "*" | "/" | "//" | "%" | "^" | "..";
 
 export type Statement =
   | LocalDeclaration
