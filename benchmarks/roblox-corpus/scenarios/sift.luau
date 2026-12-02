@@ -38,6 +38,21 @@ return function(root, require, emit, _runtime)
     assert(Sift.Array.equals(zero, toFlatten) and zero[2] == nested and Sift.Array.equals(nan, zero))
     emit("sift.flatten-defaults", all, invalid, once, zero, nan)
 
+    local inputs = {4, 2, 3}
+    local reduceOrder, compared = {}, {}
+    local sum = Sift.Array.reduce(inputs, function(acc, value, index, owner)
+        assert(owner == inputs)
+        table.insert(reduceOrder, index)
+        return acc + value
+    end, 0)
+    local sorted = Sift.Array.sort(inputs, function(a, b)
+        table.insert(compared, {a, b})
+        return a < b
+    end)
+    assert(sum == 9 and Sift.Array.equals(reduceOrder, {1, 2, 3}))
+    assert(#compared > 0 and Sift.Array.equals(sorted, {2, 3, 4}) and Sift.Array.equals(inputs, {4, 2, 3}))
+    emit("sift.collection-callbacks", sum, reduceOrder, sorted, compared)
+
     local untouched = {1, 3}
     local middle = Sift.Array.insert(untouched, 2, 2, 8)
     local appended = Sift.Array.insert(untouched, 3, 4, 9)

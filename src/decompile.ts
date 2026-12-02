@@ -1,5 +1,8 @@
 import { annotateNativeFormals } from "./reconstruct/NativeFormalTypes.js";
 import { restoreDebugShadowNames } from "./reconstruct/DebugShadowNames.js";
+import { recoverPackageRootNames } from "./reconstruct/PackageRootNames.js";
+import { recoverNumericArrayRoles } from "./reconstruct/NumericArrayRoles.js";
+import { recoverCollectionCallbackNames } from "./reconstruct/CollectionCallbackNames.js";
 import { recoverScalarDefaultValues } from "./reconstruct/ScalarDefaultValues.js";
 import { recoverComparisonScratch } from "./reconstruct/ComparisonScratch.js";
 import { recoverCommonTerminalTails } from "./reconstruct/CommonTerminalTails.js";
@@ -185,7 +188,12 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (options.typeAnnotations !== "off") annotateNativeFormals(scoped, reconstructionModule);
     if (!options.nameCasing || options.nameCasing === "preserve") restoreDebugShadowNames(scoped, reconstructionModule);
     const scratch = options.foldSingleUseTemps === false ? scoped : recoverComparisonScratch(scoped, reconstructionModule);
-    const defaults = options.ifExpressions === false ? scratch : recoverScalarDefaultValues(scratch);
+    // Late role proofs do not override an explicit identifier style.
+    const preserveCasing = !options.nameCasing || options.nameCasing === "preserve";
+    const roles = preserveCasing
+      ? recoverCollectionCallbackNames(recoverNumericArrayRoles(recoverPackageRootNames(scratch, debugNames), debugNames), debugNames)
+      : scratch;
+    const defaults = options.ifExpressions === false ? roles : recoverScalarDefaultValues(roles);
     const ast = recoverCommonTerminalTails(defaults);
     const validation = validateAst(ast);
     for (const failure of validation) {

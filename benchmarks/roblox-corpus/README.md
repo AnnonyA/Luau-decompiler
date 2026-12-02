@@ -31,8 +31,12 @@ not run Obfuscated or modify Rosetta.
   the scope of these assertions. Nine upstream Rodux specs also execute under a small adapter that implements
   only the matchers they use. The two upstream Knit play scripts execute in
   the simulated server/client realms with real Comm and Promise. Fusion covers
-  dynamic dependencies, observer callbacks, keyed updates and nested cleanup,
-  not rendering or engine timing. RbxUtil Component exercises tagged construction,
+  dynamic dependencies, observer callbacks, keyed updates, equality metamethods,
+  formatter return arity, property evaluation order, and nested cleanup. Roact
+  exercises table and updater state changes through its reference renderer.
+  Sift exercises default/NaN depth, nested table identity, reduction feedback,
+  and the comparator call sequence. Rendering and engine timing remain out of
+  scope. RbxUtil Component exercises tagged construction,
   start and stop using deterministic CollectionService and Instance shims.
   Any pinned runtime-only dependency (for example Symbol for Component) is loaded
   from identical upstream bytecode on both sides and kept in a separate report
