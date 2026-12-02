@@ -1,3 +1,4 @@
+import {removeImpossibleLoopGuards} from "./reconstruct/ImpossibleLoopGuards.js";
 import { annotateNativeFormals } from "./reconstruct/NativeFormalTypes.js";
 import { restoreDebugShadowNames } from "./reconstruct/DebugShadowNames.js";
 import { recoverEqualitySearchContracts } from "./reconstruct/EqualitySearchContracts.js";
@@ -211,7 +212,8 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       roles = recoverQualifiedModuleNames(roles, debugNames);
     }
     const defaults = options.ifExpressions === false ? roles : recoverScalarDefaultValues(roles);
-    const structured = recoverCommonTerminalTails(defaults);
+    const guarded = options.earlyContinue === false ? defaults : removeImpossibleLoopGuards(defaults);
+    const structured = recoverCommonTerminalTails(guarded);
     let ast = recoverNativeFinalResultJoins(structured, reconstructionModule);
     if (options.typeAnnotations !== "off") {
       ast = recoverGenericArrayContracts(ast, debugNames, preserveCasing);

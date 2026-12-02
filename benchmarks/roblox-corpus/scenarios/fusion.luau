@@ -116,6 +116,27 @@ return function(root, require, emit, runtime)
     assert(lower == false and higher == endpoint and lerpType(nil, "end", 0.25) == nil)
     emit("fusion.interpolation-endpoints", ratioCases, lower, higher == endpoint)
 
+    local merge = require(root.src.Utility.merge)
+    local effects = {}
+    local into = setmetatable({}, {
+        __index = function(_, key)
+            table.insert(effects, "read:" .. key)
+            if key == "collision" then return false end
+        end,
+        __newindex = function(self, key, value)
+            table.insert(effects, "write:" .. key)
+            rawset(self, key, value)
+        end,
+    })
+    assert(merge(false, into) == into and #effects == 0)
+    local ok, err = pcall(merge, false, into, {collision = "wrong"})
+    assert(not ok and type(err) == "string" and string.find(err, "Multiple definitions for 'collision'", 1, true))
+    assert(rawget(into, "collision") == nil and #effects == 1 and effects[1] == "read:collision")
+    assert(merge(true, into, {collision = 23}) == into and into.collision == 23)
+    assert(merge(false, into, {fresh = 31}) == into and into.fresh == 31)
+    assert(table.concat(effects, ",") == "read:collision,write:collision,read:fresh,write:fresh")
+    emit("fusion.merge-native-guard", effects, into.collision, into.fresh, ok)
+
     local cleanup = {}
     table.insert(scope, function() table.insert(cleanup, "outer") end)
     local child = Fusion.innerScope(scope)
