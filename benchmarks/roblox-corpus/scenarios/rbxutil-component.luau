@@ -55,4 +55,73 @@ return function(root, require, emit, runtime)
         lifecycle[4][1] == "stop" and lifecycle[5][1] == "stopped")
     emit("component.lifecycle", label, lifecycle)
     cls:Destroy()
+
+    local excluded = runtime.newInstance("Folder", "Veto", folder)
+    excluded.AncestryChanged = fixtureSignal()
+    excluded.IsDescendantOf = item.IsDescendantOf
+    local timeline, target = {}, nil
+    local function record(phase, component)
+        table.insert(timeline, phase .. ":" .. component.Instance.Name)
+    end
+    local B = {
+        Starting = function() error("stale Starting callback ran") end,
+        ShouldConstruct = function(component)
+            assert(component.Instance == item, "constructor veto did not short-circuit")
+            record("B-allow", component)
+            return true
+        end,
+        Stopping = function(component)
+            assert(component == target)
+            record("B-stopping", component)
+        end,
+    }
+    local A = {
+        ShouldConstruct = function(component)
+            record("A-check", component)
+            return component.Instance ~= excluded
+        end,
+        Starting = function(component)
+            assert(component == target)
+            record("A-starting", component)
+            B.Starting = function(replacementTarget)
+                assert(replacementTarget == component)
+                record("B-replaced", replacementTarget)
+            end
+        end,
+    }
+    local function never() error("excluded extension callback ran") end
+    local C = {
+        ShouldExtend = function(component)
+            record("C-excluded", component)
+            return false
+        end,
+        ShouldConstruct = never,
+        Starting = never,
+        Stopping = never,
+    }
+    local extended = Component.new({ Tag = tag, Ancestors = { folder }, Extensions = { A, B, C } })
+    function extended:Construct()
+        assert(self.Instance == item and target == nil)
+        target = self
+        record("construct", self)
+    end
+    function extended:Start()
+        assert(self == target)
+        record("start", self)
+    end
+    function extended:Stop() record("stop", self) end
+    added:Fire(item)
+    runtime.drain()
+    assert(extended:FromInstance(item) == target and target ~= nil)
+    added:Fire(excluded)
+    runtime.drain()
+    assert(extended:FromInstance(excluded) == nil and #extended:GetAll() == 1)
+    removed:Fire(item)
+    runtime.drain()
+    assert(extended:FromInstance(item) == nil)
+    local expected = "C-excluded:Subject,A-check:Subject,B-allow:Subject,construct:Subject,A-starting:Subject,B-replaced:Subject,start:Subject,C-excluded:Veto,A-check:Veto,B-stopping:Subject,stop:Subject"
+    local order = table.concat(timeline, ",")
+    assert(order == expected, order)
+    emit("component.extension-live-callbacks", order)
+    extended:Destroy()
 end
