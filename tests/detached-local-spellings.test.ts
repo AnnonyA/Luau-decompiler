@@ -125,3 +125,74 @@ it.each(['x3','x5'])('recovers a native induction name at %s with the same runti
     expect(run(r.source)).toBe(expected);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+it('corroborates short key/value names only for scoped stock iterators',()=>{
+  const build=(builtin:boolean)=>chunk([
+    ...(builtin?[]:[{kind:'local' as const,names:['pairs'],values:[ident('custom')]}]),
+    {kind:'generic-for',names:['key','value'],iterators:[{kind:'call',callee:ident('pairs'),args:[ident('items')],open:false}],
+      body:block([{kind:'expression-stmt',expression:{kind:'call',callee:ident('print'),args:[ident('value'),ident('key')],open:false}}])},
+  ]);
+  const r=recoverDetachedLocalSpellings(build(true),module('k','v'));
+  const loop=r.body.statements[0];
+  expect(loop?.kind==='generic-for'&&loop.names).toEqual(['k','v']);
+  expect(loop?.kind==='generic-for'&&loop.body.statements[0]).toMatchObject({expression:{args:[ident('v'),ident('k')]}});
+  const shadowed=build(false);
+  expect(recoverDetachedLocalSpellings(shadowed,module('k','v'))).toBe(shadowed);
+});
+
+it.each(['O1g2+x3','O2g2+x5'])('recovers genuine iterator spellings at %s without swapping output roles',(profile)=>{
+  const result=decompile(files(`paired-iterator-${profile}.luauc`),{opcodeEncoding:'official'});
+  if(!result.ok)throw Error(result.error);
+  expect(result.validation).toEqual([]);
+  expect(result.source).toMatch(/for k, v in pairs\(/);
+  const vm=process.env.LUVEX_NATIVE_LUAU;
+  if(!vm)return;
+  const dir=mkdtempSync(join(tmpdir(),'luvex-detached-iterator-'));
+  try{
+    const run=(body:string)=>{
+      const p=join(dir,'test.luau');
+      writeFileSync(p,`local f=function(...)\n${body}\nend\nf({hello=7, hi=9})\n`);
+      return execFileSync(vm,[p],{encoding:'utf8',timeout:5000});
+    };
+    const expected=run(files('paired-iterator.luau').toString());
+    expect(expected).toBe('23\n');
+    expect(run(result.source)).toBe(expected);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+it('recovers only an unambiguous additive loop accumulator from a detached spelling',()=>{
+  const sum=(op:'+'|'-')=>chunk([
+    {kind:'local',names:['total'],values:[lit(0)]},
+    {kind:'numeric-for',name:'index',start:lit(1),stop:lit(3),
+      body:block([{kind:'compound-assign',target:ident('total'),op,value:ident('index')}])},
+    {kind:'return',values:[ident('total')]},
+  ]);
+  const ast=sum('+'), fixed=recoverDetachedLocalSpellings(ast,module('acc'));
+  const [decl,loop,exit]=fixed.body.statements;
+  expect(decl?.kind==='local'&&decl.names).toEqual(['acc']);
+  expect(loop?.kind==='numeric-for'&&loop.body.statements[0]).toMatchObject({target:ident('acc')});
+  expect(exit?.kind==='return'&&exit.values).toEqual([ident('acc')]);
+  expect(recoverDetachedLocalSpellings(ast,module('acc','sum'))).toBe(ast);
+  const different=sum('-');
+  expect(recoverDetachedLocalSpellings(different,module('acc'))).toBe(different);
+});
+
+it.each(['O1g2+x3','O2g2+x5'])('recovers the original additive binding at %s and preserves its writes',(profile)=>{
+  const result=decompile(files(`additive-accumulator-${profile}.luauc`),{opcodeEncoding:'official'});
+  if(!result.ok)throw Error(result.error);
+  expect(result.validation).toEqual([]);
+  expect(result.source).toMatch(/local acc(?:: number)? = 0/);
+  const vm=process.env.LUVEX_NATIVE_LUAU;
+  if(!vm)return;
+  const dir=mkdtempSync(join(tmpdir(),'luvex-detached-accumulator-'));
+  try{
+    const run=(body:string)=>{
+      const p=join(dir,'test.luau');
+      writeFileSync(p,`local f=function(...)\n${body}\nend\nf(6)\n`);
+      return execFileSync(vm,[p],{encoding:'utf8',timeout:5000});
+    };
+    const expected=run(files('additive-accumulator.luau').toString());
+    expect(expected).toBe('42\n');
+    expect(run(result.source)).toBe(expected);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
