@@ -23,6 +23,7 @@ import { buildSsa, type SsaFunction } from "../ssa/SsaBuilder.js";
 import { openTailsAt } from "../dataflow/OpenTails.js";
 import { computeLiveness, type Liveness } from "../dataflow/Liveness.js";
 import { NameAllocator, debugNameAt, isValidIdentifier, parameterNames } from "./Naming.js";
+import { nativeGenericIterationNames, nativeNumericInductionName } from "./NumericInductionDebug.js";
 import { repeatedArithmeticRegion } from "./RepeatedArithmetic.js";
 import { sharedPrototypeFamily } from "./SharedPrototypeFamily.js";
 import { namedClosureDeclaration } from "./ClosureNames.js";
@@ -288,7 +289,7 @@ function moduleNameAllocator(module: BytecodeModule): NameAllocator {
 }
 
 type NumericInputs = { prep: DecodedInstruction | undefined; start: Expression; stop: Expression; step: Expression };
-type GenericInputs = { step: DecodedInstruction | undefined; iterators: Expression[] };
+type GenericInputs = { prep: DecodedInstruction | undefined; step: DecodedInstruction | undefined; iterators: Expression[] };
 
 interface Binding {
   name?: string;
@@ -1626,7 +1627,9 @@ class SourceBuilder {
   private emitNumericFor(loop: NaturalLoop, header: BasicBlock, visited: Set<number>, inputs: NumericInputs): Statement {
     const { prep, start, stop, step: stepExpr } = inputs;
     const base = prep?.a ?? 0;
-    const name = this.bindLocal(base + 2, prep?.pc ?? header.startPc, "index");
+    const latch = this.ir.cfg.blocks[loop.latch]?.instructions.find(i=>i.opcode===Opcode.FORNLOOP&&i.a===base);
+    const label = nativeNumericInductionName(this.proto,prep,latch);
+    const name = this.bindLocal(base + 2, prep?.pc ?? header.startPc, "index",label);
     const step = isLiteralOne(stepExpr) ? undefined : stepExpr;
     const follow = this.loopFollow(loop);
     const body = this.emitRange(loop.header, follow, new Set(visited));
@@ -1667,15 +1670,16 @@ class SourceBuilder {
         iterators[iterators.length - 1] = singleValue(iterators[iterators.length - 1]!);
       }
     }
-    return {step: loopInsn, iterators};
+    return {prep,step: loopInsn, iterators};
   }
 
   private emitGenericFor(loop: NaturalLoop, header: BasicBlock, visited: Set<number>, inputs: GenericInputs): Statement {
-    const {step: loopInsn, iterators} = inputs;
+    const {prep,step: loopInsn, iterators} = inputs;
     const base = loopInsn?.a ?? 0;
     const count = loopInsn?.aux !== undefined ? loopInsn.aux & 0xff : 2;
     const names: string[] = [];
     const usedRegisters = this.registersReadInLoopRegion(loop);
+    const labels = nativeGenericIterationNames(this.proto,prep,loopInsn);
     for (let i = 0; i < count; i++) {
       const register = base + 3 + i;
       if (!usedRegisters.has(register)) {
@@ -1687,7 +1691,7 @@ class SourceBuilder {
         names.push(discard);
         continue;
       }
-      names.push(this.bindLocal(register, loopInsn?.pc ?? header.startPc, i === 0 ? "key" : "value"));
+      names.push(this.bindLocal(register, loopInsn?.pc ?? header.startPc, i === 0 ? "key" : "value",labels?.get(register)));
     }
     const follow = this.loopFollow(loop);
     const body: Statement[] = this.terminalGenericFollow(loop) !== undefined
@@ -5250,8 +5254,8 @@ class SourceBuilder {
     return true;
   }
 
-  private bindLocal(register: number, pc: number, role: string): string {
-    const debug = debugNameAt(this.proto, register, pc);
+  private bindLocal(register: number, pc: number, role: string, provenName?:string): string {
+    const debug = provenName ?? debugNameAt(this.proto, register, pc);
     const name = debug ? this.allocator.take(debug) : this.allocator.reserve(role);
     this.declareInScope(name);
     this.env.set(register, { name, expression: ident(name), pinned: true });
