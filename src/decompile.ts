@@ -179,7 +179,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     }) : recovered;
     const presented = options.foldSingleUseTemps === false ? rewritten : presentNamedTableClosures(rewritten);
     const contextual = options.runtimeContext === false ? presented : applyRuntimeContext(presented, options.runtimeContext);
-    const scoped = boundLocalLifetimes(releaseWeakResultScopes(styleLocalNames(recoverFunctionEvidence(contextual, options), options), reconstructionModule), options);
+    const scoped = boundLocalLifetimes(releaseWeakResultScopes(styleLocalNames(recoverFunctionEvidence(contextual, {...options,nativeLocalNames:debugNames}), options), reconstructionModule), options);
     if (options.typeAnnotations !== "off") annotateNativeFormals(scoped, reconstructionModule);
     if (!options.nameCasing || options.nameCasing === "preserve") restoreDebugShadowNames(scoped, reconstructionModule);
     const ast = recoverCommonTerminalTails(scoped);

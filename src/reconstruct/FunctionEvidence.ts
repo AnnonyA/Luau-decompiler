@@ -34,7 +34,7 @@ function union(types: Array<string | undefined>): string | undefined {
 /** Evidence from lexical identities and complete direct-call sets. This pass
  * changes names/types only: it never moves effects or substitutes expressions.
  * Escaped/reassigned functions, mutable parameters and unknown packs stay broad. */
-export function recoverFunctionEvidence(ast: Chunk, options: {typeAnnotations?: 'off'|'functions'|'useful'} = {}): Chunk {
+export function recoverFunctionEvidence(ast: Chunk, options: {typeAnnotations?: 'off'|'functions'|'useful'; nativeLocalNames?: ReadonlySet<string>} = {}): Chunk {
   const result = replaceReferences(ast, new Map());
   const {bindings, globals} = analyzeBindings(result.body);
   const owners = new Map<object, LexicalBinding>();
@@ -254,6 +254,69 @@ export function recoverFunctionEvidence(ast: Chunk, options: {typeAnnotations?: 
   const exportedName = exported?.kind === 'return' && exported.values.length === 1 ? exported.values[0] : undefined;
   const exportedBinding = exportedName?.kind === 'identifier' ? owners.get(exportedName) : undefined;
   const publicCallable = exportedBinding && localFunctions.get(exportedBinding)?.node;
+  // A module's own field can carry a qualified runtime name, e.g.
+  // Lifecycle.Status declared under a field actually named Status. Only
+  // recover a neutral exported table name, not a named local or a public
+  // API property; require that the table also owns method definitions.
+  if (exportedBinding && exportedBinding.scope === result.body &&
+      exportedBinding.declaration.kind === 'local' && exportedBinding.declaration.names.length === 1 &&
+      !exportedBinding.declaration.definition?.debugName && !exportedBinding.writes.length &&
+      !options.nativeLocalNames?.has(exportedBinding.name) &&
+      /^(?:module|tbl|data|object)\d*$/.test(exportedBinding.name) &&
+      exportedBinding.reads.some(r => r.declarationRoot && r.statement.kind === 'function-decl')) {
+    const literal = exportedBinding.declaration.values[0];
+    const prefixes = new Set<string>();
+    if (literal?.kind === 'table') for (const field of literal.fields) {
+      const fieldName = field.name ?? (field.key?.kind === 'literal' && typeof field.key.value === 'string' ? field.key.value : undefined);
+      if (!fieldName) continue;
+      const init = source(field.value);
+      if (init?.kind !== 'call' || !fixedArguments(init) || init.args.length !== 2) continue;
+      const first = init?.kind === 'call' ? init.args[0] : undefined;
+      const second = init?.kind === 'call' ? init.args[1] : undefined;
+      // A named enumeration/category with literal members is specific enough
+      // to distinguish a namespace prefix from an arbitrary message string.
+      if (first?.kind !== 'literal' || typeof first.value !== 'string' || second?.kind !== 'table' ||
+          !second.fields.length || second.fields.some(item => item.value.kind !== 'literal' || typeof item.value.value !== 'string')) continue;
+      const parts = /^([A-Z][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)$/.exec(first.value);
+      if (parts?.[2] === fieldName && parts[1]) prefixes.add(parts[1]);
+    }
+    // A direct __tostring method is a second source of a class label,
+    // but it must put the same exact, punctuation-delimited prefix on
+    // every successful exit. Raw user-visible messages are not labels.
+    function displayPrefix(expr: Expression, depth = 0):string|undefined {
+      if (depth > 20) return undefined;
+      if (expr.kind === 'paren') return displayPrefix(expr.expression,depth+1);
+      if (expr.kind === 'binary' && expr.op === '..') return displayPrefix(expr.left,depth+1);
+      if (expr.kind === 'if-expr') {
+        const options = [expr.consequent,expr.alternate,...expr.branches.map(b=>b.value)];
+        const first = displayPrefix(options[0]!,depth+1);
+        return first && options.every(value=>displayPrefix(value,depth+1)===first) ? first : undefined;
+      }
+      return expr.kind === 'literal' && typeof expr.value === 'string'
+        ? /^([A-Z][A-Za-z0-9_]*)[<({]/.exec(expr.value)?.[1] : undefined;
+    }
+    const displayMethods = exportedBinding.reads.filter(r=>r.declarationRoot && r.statement.kind==='function-decl' &&
+      r.statement.name.endsWith(':__tostring') && r.statement.params.length===0 && !r.statement.isVararg);
+    if (displayMethods.length===1) {
+      const statement = displayMethods[0]!.statement as Extract<Statement,{kind:'function-decl'}>;
+      if (terminal(statement.body)) {
+        const leaves=returnStatements(statement.body);
+        const tag=leaves[0]?.values.length===1 ? displayPrefix(leaves[0].values[0]!) : undefined;
+        if (tag && leaves.every(ret=>ret.values.length===1 && displayPrefix(ret.values[0]!)===tag)) prefixes.add(tag);
+      }
+    }
+    const [chosen] = prefixes;
+    if (prefixes.size === 1 && chosen && !globals.has(chosen) && !typeNames.has(chosen) &&
+        !bindings.some(binding => binding.name === chosen)) {
+      exportedBinding.declaration.names[0] = chosen;
+      for (const read of exportedBinding.reads) {
+        if (read.declarationRoot && read.statement.kind === 'function-decl')
+          read.statement.name = chosen + read.statement.name.slice(exportedBinding.name.length);
+        else read.node.name = chosen;
+      }
+      exportedBinding.name = chosen;
+    }
+  }
   function returnsBoolean(e: Expression, depth = 0): boolean {
     if (depth > 32) return false;
     if (e.kind === 'literal') return typeof e.value === 'boolean';

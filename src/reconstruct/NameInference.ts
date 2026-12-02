@@ -1005,7 +1005,10 @@ function collect(
           }
         }
         expression.args.forEach((arg, index) => {
-          if (arg.kind === "identifier") note(resolve(arg.name), argumentSlot(expression, index), 43);
+          if (arg.kind === "identifier" &&
+              !(expression.callee.kind === "identifier" && expression.callee.name === "ipairs" && lookup("ipairs"))) {
+            note(resolve(arg.name), argumentSlot(expression, index), 43);
+          }
         });
         const first = expression.args[0];
         if (first?.kind === "identifier") {
@@ -1285,7 +1288,13 @@ function collect(
           (source.callee.name === "pairs" || source.callee.name === "ipairs") ? source.args[0] : source;
         if (collection?.kind === "identifier") {
           const iterated = resolve(collection.name);
-          if (iterated) iterated.uses.iterated = true;
+          if (iterated) {
+            iterated.uses.iterated = true;
+            if (source?.kind === "call" && source.callee.kind === "identifier" &&
+                source.callee.name === "ipairs" && source.args.length === 1 && !source.open && !lookup("ipairs")) {
+              if (iterated.kind === "param") note(iterated, "array", 44);
+            }
+          }
         }
         const collectionName = nameFromInitializer(collection, initializerContext);
         const element = collectionName ? singular(collectionName) : undefined;

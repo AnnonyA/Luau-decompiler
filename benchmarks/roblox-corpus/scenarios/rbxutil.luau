@@ -10,6 +10,9 @@ return function(root, require, emit, runtime)
     local mapped = Option.Some(8):AndThen(function(value) return Option.Some(value * 3) end)
     assert(mapped:Contains(24) and mapped:Filter(function(x) return x < 0 end):IsNone())
     emit("option", optional:Unwrap(), mapped:Unwrap(), Option.None:UnwrapOr("fallback"))
+    local presentLabel, emptyLabel = tostring(optional), tostring(Option.None)
+    assert(presentLabel == "Option<boolean>" and emptyLabel == "Option<None>")
+    emit("option-display", presentLabel, emptyLabel)
 
     local events = {}
     local trove = Trove.new()
