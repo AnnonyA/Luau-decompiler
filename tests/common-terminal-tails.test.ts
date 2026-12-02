@@ -116,3 +116,93 @@ it("recovers a joined local when only an initializer differs and the uses are al
   });
   expect(result.body.statements.slice(-3)).toEqual([emit(ident("right")),emit(ident("right")),{kind:"return",values:[literal(1)]}]);
 });
+
+function duplicateEffect(variant:'same'|'different'|'shadowed'='same'):Chunk {
+  const fallback=emit(ident('argument'));
+  const prefix:Statement[]=[emit(literal(11)),{kind:'if',test:ident('early'),branches:[],
+    consequent:block([{kind:'return',values:[literal(3),literal(null)]}])}];
+  if(variant==='shadowed')prefix.unshift({kind:'local',names:['argument'],values:[{kind:'table',fields:[]}]});
+  return {kind:'chunk',body:block([
+    {kind:'if',test:ident('flag'),branches:[],consequent:block([...prefix,fallback]),
+      alternate:block([emit(ident(variant==='different'?'otherArgument':'argument'))])},
+    emit(literal(22)),
+    {kind:'return',values:[literal(5),literal(null)]},
+  ])};
+}
+
+it('shares a matched branch effect while preserving earlier returns and continuation',async()=>{
+  const pristine=duplicateEffect();
+  const patched=recoverCommonTerminalTails(pristine);
+  expect(patched.body.statements[0]).toMatchObject({kind:'if',alternate:undefined});
+  expect(patched.body.statements[1]).toEqual(emit(ident('argument')));
+  const vm=process.env.LUVEX_NATIVE_LUAU;if(!vm)return;
+  const {execFileSync}=await import('node:child_process');
+  const {mkdtempSync,rmSync,writeFileSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {printLuau}=await import('../src/print/LuauPrinter.js');
+  const folder=mkdtempSync(join(tmpdir(),'luvex-common-branch-effect-'));
+  try {
+    const run=(ast:Chunk)=>{
+      const path=join(folder,'witness.luau');
+      writeFileSync(path,`local function run(flag,early,argument,observe)\n${printLuau(ast)}\nend
+local function observe(x) print("effect",x); return "returns normally" end
+for _,pair in {{true,false},{false,false},{true,true}} do
+  local r=table.pack(run(pair[1],pair[2],99,observe)); print(r.n,r[1],r[2])
+end`);
+      return execFileSync(vm,[path],{encoding:'utf8',timeout:5000});
+    };
+    const expected=run(pristine);
+    expect(expected).toBe('effect\t11\neffect\t99\neffect\t22\n2\t5\tnil\neffect\t99\neffect\t22\n2\t5\tnil\neffect\t11\n2\t3\tnil\n');
+    expect(run(patched)).toBe(expected);
+  }finally{rmSync(folder,{recursive:true,force:true});}
+});
+
+it.each(['different','shadowed'] as const)('does not pull a suffix over a different binding or live local: %s',variant=>{
+  const ast=duplicateEffect(variant);
+  expect(recoverCommonTerminalTails(ast)).toBe(ast);
+});
+
+function nestedEffect(other=false):Chunk {
+  const predicate=(text:string):Expression=>({kind:'call',callee:ident('predicate'),args:[{kind:'literal',value:text}],open:false});
+  return {kind:'chunk',body:block([{
+    kind:'if',test:{kind:'binary',op:'and',left:predicate('first'),right:predicate('second')},
+    consequent:block([{kind:'if',test:predicate('third'),consequent:block([emit(literal(71))]),branches:[]}]),
+    alternate:block([emit(literal(other?72:71))]),branches:[],
+  },emit(literal(10))])};
+}
+
+it('keeps each short-circuit predicate and the returning failure callback in original order',async()=>{
+  const original=nestedEffect(), fixed=recoverCommonTerminalTails(original);
+  expect(fixed.body.statements[0]).toMatchObject({kind:'if',alternate:undefined,
+    test:{kind:'binary',op:'or',left:{kind:'binary',op:'or'}},
+    consequent:{statements:[emit(literal(71))]}});
+  const vm=process.env.LUVEX_NATIVE_LUAU;if(!vm)return;
+  const {execFileSync}=await import('node:child_process');
+  const {mkdtempSync,rmSync,writeFileSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {printLuau}=await import('../src/print/LuauPrinter.js');
+  const dir=mkdtempSync(join(tmpdir(),'luvex-nested-guard-effects-'));
+  try {
+    const run=(ast:Chunk)=>{
+      const p=join(dir,'witness.luau');
+      writeFileSync(p,`local function run(predicate,observe)
+${printLuau(ast)}
+end
+for _,config in {{first=false},{first=0,second=false},
+ {first=0,second="value",third=nil},{first=true,second=0,third="yes"}} do
+  run(function(k) print(k);return config[k] end,function(v) print("effect",v);return 42 end)
+end`);
+      return execFileSync(vm,[p],{encoding:'utf8',timeout:5000});
+    };
+    const trace=run(original);
+    expect(trace).toBe('first\neffect\t71\neffect\t10\nfirst\nsecond\neffect\t71\neffect\t10\nfirst\nsecond\nthird\neffect\t10\nfirst\nsecond\nthird\neffect\t71\neffect\t10\n');
+    expect(run(fixed)).toBe(trace);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+it('keeps separate nested effects when their arguments differ',()=>{
+  const ast=nestedEffect(true);
+  expect(recoverCommonTerminalTails(ast)).toBe(ast);
+});

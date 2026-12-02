@@ -1,4 +1,4 @@
-import {ident, type Block, type Chunk, type IfStatement, type LocalDeclaration, type Statement} from '../ast/Ast.js';
+import {ident, type Block, type Chunk, type Expression, type IfStatement, type LocalDeclaration, type Statement} from '../ast/Ast.js';
 import {rewriteRegisterCount} from './RegisterBudget.js';
 import {NameAllocator} from './Naming.js';
 import {analyzeBindings, type LexicalBinding} from '../analysis/Bindings.js';
@@ -12,7 +12,7 @@ const terminal = (body: readonly Statement[]): boolean => body.at(-1)?.kind === 
 export function recoverCommonTerminalTails(ast: Chunk): Chunk {
   // Cheap structural preflight: most functions have no duplicated multi-
   // statement continuation, so avoid cloning or another binding walk.
-  if (!tailCandidates(ast.body).length && !ladderCandidates(ast.body).length && !joinCandidates(ast.body).length) return ast;
+  if (!tailCandidates(ast.body).length && !ladderCandidates(ast.body).length && !joinCandidates(ast.body).length && !branchEffectCandidates(ast.body).length && !nestedEffectCandidates(ast.body).length) return ast;
   const root = structuredClone(ast);
   const {bindings,globals} = analyzeBindings(root.body);
   const owners = new Map<object, LexicalBinding>(), declared = new Map<object, LexicalBinding[]>();
@@ -58,6 +58,29 @@ export function recoverCommonTerminalTails(ast: Chunk): Chunk {
     if (!same(body.slice(cut),outside,new Map())) continue;
     body.splice(cut);
     changed = true;
+  }
+  for(const {outer,inner} of nestedEffectCandidates(root.body)){
+    if(fuel<=0)break;
+    if(!same(inner.consequent.statements[0],outer.alternate!.statements[0],new Map()))continue;
+    // In the failure arm B is only observed when A was true. In the
+    // success arm no effect is emitted. Inverting in condition context keeps
+    // the same left-to-right observations even for non-boolean truthy values.
+    outer.test={kind:'binary',op:'or',left:inverseTest(outer.test),right:inner.test};
+    outer.consequent=inner.consequent;
+    outer.alternate=undefined;
+    changed=true;
+  }
+  for(const {container,branch} of branchEffectCandidates(root.body)){
+    if(fuel<=0)break;
+    const arms=[branch.consequent,...branch.branches.map(arm=>arm.body),branch.alternate!];
+    const suffix=arms.at(-1)!.statements.at(-1)!;
+    if(!arms.every(arm=>same(arm.statements.at(-1),suffix,new Map())))continue;
+    const at=container.statements.indexOf(branch);
+    if(at<0)continue;
+    for(const arm of arms)arm.statements.pop();
+    if(!branch.alternate!.statements.length)branch.alternate=undefined;
+    container.statements.splice(at+1,0,suffix);
+    changed=true;
   }
   let frames:Map<Block,Block>|undefined;
   const frameBudgets=new Map<Block,number>();
@@ -170,6 +193,61 @@ export function recoverCommonTerminalTails(ast: Chunk): Chunk {
     changed=true;
   }
   return changed ? root : ast;
+}
+
+
+
+function inverseTest(value:Expression, budget=32):Expression {
+  if(budget<=0)return {kind:'unary',op:'not',argument:value};
+  if(value.kind==='paren')return inverseTest(value.expression,budget-1);
+  if(value.kind==='unary'&&value.op==='not')return value.argument;
+  if(value.kind==='binary'){
+    if(value.op==='=='||value.op==='~=')return {...value,op:value.op==='=='?'~=':'=='};
+    if(value.op==='and'||value.op==='or')return {...value,op:value.op==='and'?'or':'and',
+      left:inverseTest(value.left,budget-1),right:inverseTest(value.right,budget-1)};
+  }
+  return {kind:'unary',op:'not',argument:value};
+}
+
+function nestedEffectCandidates(root:Block):Array<{outer:IfStatement;inner:IfStatement}> {
+  const candidates:Array<{outer:IfStatement;inner:IfStatement}>=[];
+  const pending:unknown[]=[root];
+  for(let allowance=50000;pending.length&&allowance>0;allowance--){
+    const node=pending.pop();
+    if(!node||typeof node!=='object')continue;
+    pending.push(...Object.values(node));
+    const outer=node as IfStatement;
+    if(outer.kind!=='if'||outer.branches.length||outer.consequent.statements.length!==1||
+      outer.alternate?.statements.length!==1||outer.alternate.statements[0]?.kind!=='expression-stmt')continue;
+    const inner=outer.consequent.statements[0];
+    if(inner?.kind!=='if'||inner.branches.length||inner.alternate||inner.consequent.statements.length!==1||
+      inner.consequent.statements[0]?.kind!=='expression-stmt')continue;
+    candidates.push({outer,inner});
+  }
+  return candidates.reverse();
+}
+
+/** Both sides reaching an identical effect may share that statement even if
+ * the callee (including a global error) is overridden and returns normally.
+ * Do not shorten a branch-local lifetime, such as one that keeps a weakly held
+ * object alive while evaluating arguments. */
+function branchEffectCandidates(root:Block):Array<{container:Block;branch:IfStatement}> {
+  const candidates:Array<{container:Block;branch:IfStatement}>=[];
+  const pending:unknown[]=[root];
+  for(let allowance=50000;pending.length&&allowance>0;allowance--){
+    const node=pending.pop();
+    if(!node||typeof node!=='object')continue;
+    pending.push(...Object.values(node));
+    if((node as Block).kind!=='block')continue;
+    const container=node as Block;
+    for(const branch of container.statements){
+      if(branch.kind!=='if'||!branch.alternate||branch.branches.length>4)continue;
+      const arms=[branch.consequent,...branch.branches.map(arm=>arm.body),branch.alternate];
+      if(arms.some(arm=>arm.statements.length>1)&&arms.every(arm=>arm.statements.at(-1)?.kind==='expression-stmt'&&closedPrefix(arm.statements.slice(0,-1))))
+        candidates.push({container,branch});
+    }
+  }
+  return candidates.reverse();
 }
 
 function tailCandidates(root: Block): Array<{branch: IfStatement; cut: number; outside: Statement[]}> {
