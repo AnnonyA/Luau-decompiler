@@ -172,6 +172,21 @@ return function(root, require, emit, _runtime)
     assert(Sift.Array.equals(selectorReads, {"derived", "missing"}))
     emit("sift.variadic-dictionary-selection", selected[selectorIdentity], selected.derived, selectorReads)
 
+    local pairKey, pairValue = {}, {}
+    local pairOrder = {}
+    local pairKeys = {pairKey, false, "remove", "remove"}
+    local pairValues = setmetatable({}, {__index = function(_, index)
+        table.insert(pairOrder, index)
+        if index == 1 then return pairValue end
+        if index == 2 then return false end
+        if index == 3 then return true end
+        return nil
+    end})
+    local paired = Sift.Dictionary.fromArrays(pairKeys, pairValues)
+    assert(paired[pairKey] == pairValue and paired[false] == false and paired.remove == nil)
+    assert(Sift.Array.equals(pairOrder, {1, 2, 3, 4}))
+    emit("sift.paired-dictionary", paired[pairKey] == pairValue, paired[false], paired.remove, pairOrder)
+
     local untouched = {1, 3}
     local middle = Sift.Array.insert(untouched, 2, 2, 8)
     local appended = Sift.Array.insert(untouched, 3, 4, 9)

@@ -99,7 +99,7 @@ export function recoverGenericArrayContracts(
     if(d.kind==="local"&&d.names.length===1&&d.values.length===1)return element(d.values[0]!,depth+1);
   }
   type DictResult="same"|"keys"|"values"|"entries"|"inverse"|"mapped"|"membership";
-  type Projection={input:LexicalBinding;mapper?:LexicalBinding;optional?:boolean;dictionary?:boolean;dictResult?:DictResult;packKeys?:boolean};
+  type Projection={input:LexicalBinding;mapper?:LexicalBinding;optional?:boolean;dictionary?:boolean;dictResult?:DictResult;packKeys?:boolean;pairedValues?:LexicalBinding};
   function iteratorBinding(value:Expression):LexicalBinding|undefined {
     let expr=value;
     for(let depth=0;depth<8;depth++){
@@ -213,6 +213,17 @@ export function recoverGenericArrayContracts(
     return source?.declaration.kind==="local"&&source.declaration.values[0]===pack&&
       source.reads.length===1&&source.reads[0]?.node===arg;
   }
+  function pairedArrayProjection(key:Expression,value:Expression):Projection|undefined {
+    if(key.kind!=="index"||value.kind!=="index")return;
+    const index=owners.get(key.key),loop=index?.declaration;
+    if(!index||index!==owners.get(value.key)||index.captured||index.writes.length||loop?.kind!=="numeric-for")return;
+    const first=immutableValue(loop.start),last=immutableValue(loop.stop);
+    if(first?.kind!=="literal"||first.value!==1||last?.kind!=="unary"||last.op!=="#"||
+       (loop.step!==undefined&&(loop.step.kind!=="literal"||loop.step.value!==1)))return;
+    const input=formal(owners.get(key.table)), pairedValues=formal(owners.get(value.table));
+    if(!input||!pairedValues||pairedValues===input||owners.get(last.argument)!==input)return;
+    return {input,pairedValues,dictionary:true,dictResult:"same"};
+  }
   function variadicKeyProjection(key:Expression,value:Expression):Projection|undefined {
     if(!fn.isVararg||value.kind!=="index"||!varargElement(key))return;
     const selected=iteratorBinding(key),lookup=iteratorBinding(value.key);
@@ -249,18 +260,18 @@ export function recoverGenericArrayContracts(
       stores++;
       continue;
     }
-    const origin=value&&(key&&!numericKey(key,true)?dictionaryProjection(key,value)??mappedDictionary(key,value)??variadicKeyProjection(key,value):projection(value,node));
-    if(!origin||contract&&(contract.input!==origin.input||contract.mapper!==origin.mapper||
+    const origin=value&&(key&&!numericKey(key,true)?dictionaryProjection(key,value)??mappedDictionary(key,value)??variadicKeyProjection(key,value)??pairedArrayProjection(key,value):projection(value,node));
+    if(!origin||contract&&(contract.input!==origin.input||contract.mapper!==origin.mapper||contract.pairedValues!==origin.pairedValues||
       !!contract.dictionary!==!!origin.dictionary||contract.dictResult!==origin.dictResult||!!contract.packKeys!==!!origin.packKeys))return ast;
     if(!contract)contract=origin;
     else contract.optional&&=origin.optional;
     stores++;
   }
   if(!stores||!contract||fn.isVararg!==(copiesPack||!!contract.packKeys))return ast;
-  const {input,mapper,optional,dictionary,dictResult,packKeys}=contract;
+  const {input,mapper,optional,dictionary,dictResult,packKeys,pairedValues}=contract;
   if(returns.some(r=>{
     const result=owners.get(r.values[0]!);
-    if(packKeys)return result!==out;
+    if(packKeys||pairedValues)return result!==out;
     return result!==out&&(!!mapper||dictionary&&dictResult!=="same"||result!==input);
   }))return ast;
   if(copiesPack&&(dictionary||mapper))return ast;
@@ -279,7 +290,8 @@ export function recoverGenericArrayContracts(
     occupied.add(name);
     for(const {node} of [...b.reads,...b.writes]) planned.set(node,{...node,name});
   }
-  nameFormal(input,dictionary?(dictResult==="membership"?"set":"dictionary"):"array");
+  if(pairedValues){nameFormal(input,"keys");nameFormal(pairedValues,"values");}
+  else nameFormal(input,dictionary?(dictResult==="membership"?"set":"dictionary"):"array");
   if(fn.kind==="function-decl"&&/^(?:slice|splice)$/.test(fn.name)&&!dictionary&&!mapper){
     const loops=new Set<Extract<Statement,{kind:"numeric-for"}>>();
     for(const {node} of input.reads){
@@ -321,6 +333,10 @@ export function recoverGenericArrayContracts(
   }
   const paramTypes=fn.paramTypes?.slice()??[];
   paramTypes[input.declarationIndex!]=dictionary?(dictResult==="membership"?"{ [T]: any }":"{ [K]: V }"):"{ T }";
+  if(pairedValues){
+    paramTypes[input.declarationIndex!]="{ K }";
+    paramTypes[pairedValues.declarationIndex!]="{ V }";
+  }
   if(mapper)paramTypes[mapper.declarationIndex!]=dictionary
     ? "(value: V, key: K, dictionary: { [K]: V }) -> (Y?, X?)"
     : `(value: T, index: number, array: { T }) -> U${optional?"?":""}`;

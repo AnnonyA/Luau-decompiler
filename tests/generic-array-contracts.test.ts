@@ -285,3 +285,44 @@ it.each([0,1,2].flatMap(o=>[1,2].map(g=>({o,g}))))("keeps lookup effects and ign
     expect(run(r.source)).toBe(original);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+it("does not infer a paired dictionary when the value uses a different index",()=>{
+  const build=(offset:boolean)=>chunk([{
+    kind:"function-decl",local:true,name:"join",params:["keys","values"],isVararg:false,
+    body:block([{kind:"local",names:["result"],values:[{kind:"table",fields:[]}]},
+      {kind:"numeric-for",name:"i",start:lit(1),stop:{kind:"unary",op:"#",argument:ident("keys")},body:block([
+        {kind:"assign",targets:[{
+          kind:"index",table:ident("result"),key:{kind:"index",table:ident("keys"),key:ident("i")},
+        }],values:[{kind:"index",table:ident("values"),key:offset?
+          {kind:"binary",op:"+",left:ident("i"),right:lit(1)}:ident("i")}]},
+      ])},{kind:"return",values:[ident("result")]}]),
+  },{kind:"return",values:[ident("join")]}]);
+  expect(printLuau(recoverGenericArrayContracts(build(false)))).toContain("join<K, V>(keys: { K }, values: { V }): { [K]: V }");
+  expect(printLuau(recoverGenericArrayContracts(build(true)))).not.toContain("join<K, V>");
+});
+
+const pairedBytes=(name:string)=>readFileSync(new URL(`./fixtures/paired-dictionary-contract/${name}`,import.meta.url));
+it("pins all six paired dictionary inputs",()=>{
+  for(const line of pairedBytes("sha256.txt").toString().trim().split("\n")){
+    const [hash,name]=line.split("  ");
+    expect(createHash("sha256").update(pairedBytes(name!)).digest("hex")).toBe(hash);
+  }
+});
+it.each([0,1,2].flatMap(o=>[1,2].map(g=>({o,g}))))("keeps opaque keys, false, nil and ordered lookups at O$o g$g",({o,g})=>{
+  const r=decompile(pairedBytes(`O${o}g${g}.luauc`),{opcodeEncoding:"official"});
+  if(!r.ok)throw Error(r.error);
+  expect(r.validation).toEqual([]);
+  expect(r.source).toMatch(/join<K, V>\(\w+: \{ K \}, \w+: \{ V \}\): \{ \[K\]: V \}/);
+  if(!native)return;
+  const dir=mkdtempSync(join(tmpdir(),"luvex-paired-dictionary-"));
+  try{
+    writeFileSync(join(dir,"run.luau"),pairedBytes("run.luau"));
+    const run=(subject:Buffer|string)=>{
+      writeFileSync(join(dir,"subject.luau"),subject);
+      return execFileSync(native,[`-O${o}`,`-g${g}`,join(dir,"run.luau")],{encoding:"utf8",timeout:5000});
+    };
+    const original=run(pairedBytes("original.luau"));
+    expect(original).toBe("true\ttrue\ttrue\t1,2,3\n");
+    expect(run(r.source)).toBe(original);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
