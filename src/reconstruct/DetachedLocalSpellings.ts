@@ -10,7 +10,7 @@ import {isValidIdentifier} from './Naming.js';
 export function recoverDetachedLocalSpellings(ast:Chunk,module:BytecodeModule):Chunk {
   const shape=(s:string)=>s.replace(/_/g,'').toLowerCase();
   const retained=new Set<string>();
-  const pool=new Set(module.strings.filter(s=>(s.length>=4||s==="i"||s==="idx"||s==="k"||s==="v"||s==="key"||s==="acc"||s==="sum")&&s.length<=80&&isValidIdentifier(s)));
+  const pool=new Set(module.strings.filter(s=>(s.length>=4||s==="i"||s==="k"||s==="v"||s==="key"||s==="acc"||s==="sum")&&s.length<=80&&isValidIdentifier(s)));
   for(const p of module.prototypes){
     if(p.debugName)pool.delete(p.debugName);
     // Only question valid-looking labels when this prototype demonstrably
@@ -114,19 +114,10 @@ export function recoverDetachedLocalSpellings(ast:Chunk,module:BytecodeModule):C
   const eligible=new Map<string,LexicalBinding|null>();
   for(const b of bindings){
     const d=b.declaration;
-    // In the bytecode, the numeric FOR owns one immutable induction cell.
-    // Restore a conventional short spelling only when exactly one detached
-    // candidate and one eligible loop agree; do not invent counters.
-    if(d.kind==='numeric-for'){
-      if(!/^index\d*$/.test(b.name)||retained.has(b.name)||b.captured||b.writes.length||
-        !b.reads.length||b.reads.some(r=>r.declarationRoot||owners.get(r.node)!==b))continue;
-      const variants=['i','idx'].filter(name=>pool.has(name)&&!occupied.has(name));
-      if(variants.length===1&&!pool.has('index')){
-        const name=variants[0]!;
-        eligible.set(name,eligible.has(name)?null:b);
-      }
-      continue;
-    }
+    // A numeric induction slot proves loop ownership, not the ownership
+    // of a detached string. Even one prototype may contain an unrelated
+    // scalar named 'i'. Keep the normal rendering without a debug link.
+    if(d.kind==='numeric-for')continue;
     if(d.kind==='generic-for'){
       const iter=d.iterators[0],slot=b.declarationIndex;
       if(d.iterators.length!==1||iter?.kind!=='call'||iter.open||iter.args.length!==1||
@@ -194,11 +185,9 @@ export function recoverDetachedLocalSpellings(ast:Chunk,module:BytecodeModule):C
   }
   if(pending.length)return ast;
   const renamed=new Map<object,object>();
-  const loops: Array<[Extract<LexicalBinding['declaration'],{kind:'numeric-for'}>, string]>=[];
   for(const [name,b] of eligible){
     if(!b||typeWords.has(name)||typeWords.has(b.name))continue;
-    if(b.declaration.kind==='numeric-for')loops.push([b.declaration,name]);
-    else if((b.declaration.kind==='local'||b.declaration.kind==='generic-for')&&b.declarationIndex!==undefined){
+    if((b.declaration.kind==='local'||b.declaration.kind==='generic-for')&&b.declarationIndex!==undefined){
       const old=b.declaration.names;
       const next=(renamed.get(old) as string[]|undefined)??old.slice();
       next[b.declarationIndex]=name;
@@ -206,8 +195,5 @@ export function recoverDetachedLocalSpellings(ast:Chunk,module:BytecodeModule):C
     }else continue;
     for(const {node} of [...b.reads,...b.writes])renamed.set(node,{...node,name});
   }
-  // Bindings arrive in lexical preorder. Update nested loops before
-  // rewriting their parent, so an outer declaration cannot hide an edit.
-  for(const [loop,name] of loops.reverse())renamed.set(loop,{...replaceReferences(loop,renamed),name});
   return renamed.size?replaceReferences(ast,renamed):ast;
 }

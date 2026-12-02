@@ -89,16 +89,13 @@ it('does not reassign a valid debug spelling on a register that participates in 
   expect(recoverDetachedLocalSpellings(ast,raw)).toBe(ast);
 });
 
-it('recovers a uniquely supported short name for an existing induction slot',()=>{
+it('does not infer a numeric induction spelling from a detached string alone',()=>{
   const induction=():Extract<import('../src/ast/Ast.js').Statement,{kind:'numeric-for'}>=>({
     kind:'numeric-for',name:'index',start:lit(1),stop:lit(3),
     body:block([{kind:'expression-stmt',expression:{kind:'call',callee:ident('print'),args:[ident('index')],open:false}}]),
   });
   const ast=chunk([induction()]);
-  const result=recoverDetachedLocalSpellings(ast,module('i'));
-  const loop=result.body.statements[0];
-  expect(loop?.kind==='numeric-for'&&loop.name).toBe('i');
-  expect(loop?.kind==='numeric-for'&&loop.body.statements[0]).toMatchObject({expression:{args:[ident('i')]}});
+  expect(recoverDetachedLocalSpellings(ast,module('i'))).toBe(ast);
   expect(recoverDetachedLocalSpellings(ast,module('i','idx'))).toBe(ast);
   const sibling=chunk([induction(),induction()]);
   expect(recoverDetachedLocalSpellings(sibling,module('i'))).toBe(sibling);
@@ -106,11 +103,12 @@ it('recovers a uniquely supported short name for an existing induction slot',()=
   expect(recoverDetachedLocalSpellings(global,module('i'))).toBe(global);
 });
 
-it.each(['x3','x5'])('recovers a native induction name at %s with the same runtime result',(profile)=>{
+it.each(['native','x3','x5'])('keeps numeric-loop behavior at %s without guessing from detached spellings',(profile)=>{
   const r=decompile(files(`one-induction-${profile}.luauc`),{opcodeEncoding:'official'});
   if(!r.ok)throw Error(r.error);
   expect(r.validation).toEqual([]);
-  expect(r.source).toMatch(/for i =/);
+  if(profile==='native')expect(r.module.prototypes.some(p=>p.locals.some(l=>l.name==='i'))).toBe(true);
+  else expect(r.source).toMatch(/for index =/);
   const vm=process.env.LUVEX_NATIVE_LUAU;
   if(!vm)return;
   const dir=mkdtempSync(join(tmpdir(),'luvex-detached-induction-'));
@@ -232,4 +230,39 @@ it.each(['O1g2+x3','O2g2+x5'])('keeps the native qualified alias and return arit
     expect(expected).toBe('3\tinitial\tnil\tnext\n');
     expect(run(r.source)).toBe(expected);
   }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+it.each(['O1g2+x3','O2g2+x5'])('does not lend an orphan scalar name to an unrelated loop at %s',profile=>{
+  const r=decompile(files('induction-cross-owner-'+profile+'.luauc'),{opcodeEncoding:'official'});
+  if(!r.ok)throw Error(r.error);
+  expect(r.validation).toEqual([]);
+  expect(r.source).toMatch(/for index\s*=/);
+  if(profile==='O1g2+x3'){
+    expect(r.module.strings).toEqual(expect.arrayContaining(['i','step']));
+    expect(r.module.prototypes.every(p=>p.locals.length===0)).toBe(true);
+  }
+  const vm=process.env.LUVEX_NATIVE_LUAU;
+  if(!vm)return;
+  const dir=mkdtempSync(join(tmpdir(),'luvex-detached-cross-owner-'));
+  try{
+    const run=(body:string)=>{
+      const file=join(dir,'test.luau');
+      writeFileSync(file,`local function f(...)\n${body}\nend
+local scalar=f(3)
+print("scalar", scalar(-4))`);
+      return execFileSync(vm,[file],{encoding:'utf8',timeout:5000});
+    };
+    const expected=run(files('induction-cross-owner.luau').toString());
+    expect(expected).toBe('18\n4\nscalar\t4\n');
+    expect(run(r.source)).toBe(expected);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+it.each(['O1g2+x3','O2g2+x5'])('rejects a detached scalar label from the same prototype at %s',profile=>{
+  const input=files('induction-same-proto-'+profile+'.luauc');
+  const r=decompile(input,{opcodeEncoding:'official'});
+  if(!r.ok)throw Error(r.error);
+  expect(r.module.prototypes).toHaveLength(1);
+  expect(r.module.strings).toEqual(expect.arrayContaining(['i','step']));
+  expect(r.source).toMatch(/for index\s*=/);
 });
