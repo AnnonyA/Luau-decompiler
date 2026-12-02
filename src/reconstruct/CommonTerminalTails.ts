@@ -59,6 +59,7 @@ export function recoverCommonTerminalTails(ast: Chunk): Chunk {
     body.splice(cut);
     changed = true;
   }
+  const recoveredGuards=new Set<IfStatement>();
   for(const {outer,inner} of nestedEffectCandidates(root.body)){
     if(fuel<=0)break;
     if(!same(inner.consequent.statements[0],outer.alternate!.statements[0],new Map()))continue;
@@ -68,8 +69,10 @@ export function recoverCommonTerminalTails(ast: Chunk): Chunk {
     outer.test={kind:'binary',op:'or',left:inverseTest(outer.test),right:inner.test};
     outer.consequent=inner.consequent;
     outer.alternate=undefined;
+    recoveredGuards.add(outer);
     changed=true;
   }
+  if(recoveredGuards.size)joinRecoveredGuards(root.body,recoveredGuards);
   for(const {container,branch} of branchEffectCandidates(root.body)){
     if(fuel<=0)break;
     const arms=[branch.consequent,...branch.branches.map(arm=>arm.body),branch.alternate!];
@@ -196,6 +199,27 @@ export function recoverCommonTerminalTails(ast: Chunk): Chunk {
 }
 
 
+
+/** A surrounding guard with no other statements has no intermediate binding
+ * or effect. Combine only current proofs, not unrelated authored nesting. */
+function joinRecoveredGuards(root:Block,recovered:Set<IfStatement>):void {
+  const pending:unknown[]=[root],guards:IfStatement[]=[];
+  for(let budget=50000;pending.length&&budget>0;budget--){
+    const node=pending.pop();
+    if(!node||typeof node!=='object')continue;
+    if((node as IfStatement).kind==='if')guards.push(node as IfStatement);
+    pending.push(...Object.values(node));
+  }
+  if(pending.length)return;
+  for(const outer of guards.reverse()){
+    if(outer.alternate||outer.branches.length||outer.consequent.statements.length!==1)continue;
+    const inner=outer.consequent.statements[0];
+    if(inner?.kind!=='if'||inner.alternate||inner.branches.length||!recovered.has(inner))continue;
+    outer.test={kind:'binary',op:'and',left:outer.test,right:inner.test};
+    outer.consequent=inner.consequent;
+    recovered.add(outer);
+  }
+}
 
 function inverseTest(value:Expression, budget=32):Expression {
   if(budget<=0)return {kind:'unary',op:'not',argument:value};

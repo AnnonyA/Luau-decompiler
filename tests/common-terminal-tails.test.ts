@@ -206,3 +206,16 @@ it('keeps separate nested effects when their arguments differ',()=>{
   const ast=nestedEffect(true);
   expect(recoverCommonTerminalTails(ast)).toBe(ast);
 });
+
+it('joins only an unbroken parent of a newly recovered effect guard',()=>{
+  const inner=nestedEffect().body.statements[0]!;
+  const parent=(before:Statement[]):Statement=>({kind:'if',test:ident('enabled'),branches:[],consequent:block([...before,inner])});
+  const ast:Chunk={kind:'chunk',body:block([parent([])])};
+  const r=recoverCommonTerminalTails(ast);
+  expect(r.body.statements[0]).toMatchObject({kind:'if',test:{kind:'binary',op:'and',left:ident('enabled'),
+    right:{kind:'binary',op:'or'}},consequent:{statements:[emit(literal(71))]}});
+  const effect=emit(literal(7));
+  const barrier=recoverCommonTerminalTails({kind:'chunk',body:block([parent([effect])])});
+  expect(barrier.body.statements[0]).toMatchObject({kind:'if',test:ident('enabled'),consequent:{statements:[effect,
+    {kind:'if',test:{kind:'binary',op:'or'}}]}});
+});

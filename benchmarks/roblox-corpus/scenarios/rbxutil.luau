@@ -36,6 +36,40 @@ return function(root, require, emit, runtime)
     assert(events[2] == "cleaned" and events[3] == "nested")
     emit("cleanup", events)
 
+    -- Invalid objects must stop at the first failing predicate. Returning a
+    -- fake member through __index makes an eager validation observable.
+    local invalid = Trove.new()
+    local reads = {}
+    local proxy = setmetatable({}, {__index = function(_, key)
+        table.insert(reads, key)
+        return if key == "getStatus" then function() return "Started" end else nil
+    end})
+    local ok, diagnostic = pcall(function() invalid:AddPromise(proxy) end)
+    assert(not ok and string.find(tostring(diagnostic), "did not receive a promise as an argument", 1, true))
+    local promiseReads = table.concat(reads, ",")
+    assert(promiseReads == "getStatus,finally")
+
+    table.clear(reads)
+    local fakeSignal = setmetatable({}, {__index = function(_, key)
+        table.insert(reads, key)
+        return nil
+    end})
+    ok, diagnostic = pcall(function() invalid:Connect(fakeSignal, function() error("unexpected callback") end) end)
+    assert(not ok and string.find(tostring(diagnostic), "did not receive a signal as an argument", 1, true))
+    local signalReads = table.concat(reads, ",")
+    assert(signalReads == "Connect")
+
+    table.clear(reads)
+    local noCleanup = setmetatable({}, {__index = function(_, key)
+        table.insert(reads, key)
+        return nil
+    end})
+    ok, diagnostic = pcall(function() invalid:Add(noCleanup) end)
+    assert(not ok and string.find(tostring(diagnostic), "failed to get cleanup function", 1, true))
+    local cleanupReads = table.concat(reads, ",")
+    assert(cleanupReads == "Destroy,Disconnect,destroy,disconnect")
+    emit("trove.invalid-guards", promiseReads, signalReads, cleanupReads)
+
     local original = {outer = {v = 13}, list = {false, 7}}
     local copy = TableUtil.Copy(original, true)
     assert(copy ~= original and copy.outer ~= original.outer)
