@@ -330,6 +330,7 @@ export interface UseSummary {
   indexedByNumber: boolean;
   measured: boolean;
   iterated: boolean;
+  associativeIteration: boolean;
   defaultsToTable: boolean;
   disconnects: boolean;
 }
@@ -337,7 +338,7 @@ export interface UseSummary {
 export function emptyUseSummary(): UseSummary {
   return {
     fields: new Set(), fieldWrites: 0, instanceMethod: false, stringMethod: false, otherMethod: false, called: false,
-    indexedByNumber: false, measured: false, iterated: false, defaultsToTable: false, disconnects: false,
+    indexedByNumber: false, measured: false, iterated: false, associativeIteration: false, defaultsToTable: false, disconnects: false,
   };
 }
 

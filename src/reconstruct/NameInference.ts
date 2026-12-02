@@ -1294,6 +1294,14 @@ function collect(
                 source.callee.name === "ipairs" && source.args.length === 1 && !source.open && !lookup("ipairs")) {
               if (iterated.kind === "param") note(iterated, "array", 44);
             }
+            // Entering the standard unordered two-slot iterator is evidence
+            // of keyed traversal, but only while both result slots are used
+            // and without stronger array-length or numeric indexing evidence.
+            if (source?.kind === "call" && source.callee.kind === "identifier" &&
+                source.callee.name === "pairs" && source.args.length === 1 && !source.open && !lookup("pairs") &&
+                statement.names.length >= 2 && statement.names[0] !== "_" && statement.names[1] !== "_") {
+              iterated.uses.associativeIteration = true;
+            }
           }
         }
         const collectionName = nameFromInitializer(collection, initializerContext);
@@ -1473,7 +1481,9 @@ function pickHint(binding: Binding): string | undefined {
   const role = nameFromUses(binding.uses);
   // Field reads describe a parameter's shape; a local already has an initializer to speak for it.
   const shape = role === "data" || role === "state" || role === "object" || role === "options";
-  if (role && !(shape && binding.kind !== "param")) return role;
+  if (role && !(shape && binding.kind !== "param")) {
+    return role === "items" && binding.kind === "param" && binding.uses.associativeIteration ? "dictionary" : role;
+  }
   if (binding.tableKind === "empty" && binding.keyedWrites > 0) return "map";
   if (binding.kind === "local" && binding.compoundAdds > 0) {
     return binding.incrementOnes === binding.compoundAdds ? "count" : "total";
