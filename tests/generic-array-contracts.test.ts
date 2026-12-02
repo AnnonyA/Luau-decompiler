@@ -326,3 +326,46 @@ it.each([0,1,2].flatMap(o=>[1,2].map(g=>({o,g}))))("keeps opaque keys, false, ni
     expect(run(r.source)).toBe(original);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+it("recognizes only a nil-gated projected membership write",()=>{
+  const program=(guarded:boolean,stored:Expression)=>chunk([{
+    kind:"function-decl",local:true,name:"mapMembers",params:["set","mapper"],isVararg:false,
+    body:block([{kind:"local",names:["result"],values:[{kind:"table",fields:[]}]},
+      {kind:"generic-for",names:["key","_"],iterators:[{
+        kind:"call",callee:ident("pairs"),args:[ident("set")],open:false,
+      }],body:block([
+        {kind:"local",names:["mappedKey"],values:[{kind:"call",callee:ident("mapper"),args:[ident("key"),ident("set")],open:false}]},
+        {kind:"if",test:guarded?{kind:"binary",op:"~=",left:ident("mappedKey"),right:lit(null)}:ident("mappedKey"),branches:[],
+          consequent:block([{kind:"assign",targets:[{kind:"index",table:ident("result"),key:ident("mappedKey")}],values:[stored]}])},
+      ])},{kind:"return",values:[ident("result")]}]),
+  },{kind:"return",values:[ident("mapMembers")]}]);
+  expect(printLuau(recoverGenericArrayContracts(program(true,lit(true))))).toContain("mapMembers<T, U>");
+  expect(printLuau(recoverGenericArrayContracts(program(false,lit(true))))).not.toContain("mapMembers<T, U>");
+  expect(printLuau(recoverGenericArrayContracts(program(true,lit(false))))).not.toContain("mapMembers<T, U>");
+});
+
+const membershipBytes=(name:string)=>readFileSync(new URL(`./fixtures/membership-mapping/${name}`,import.meta.url));
+it("pins all six native member-mapping inputs",()=>{
+  for(const line of membershipBytes("sha256.txt").toString().trim().split("\n")){
+    const [hash,name]=line.split("  ");
+    expect(createHash("sha256").update(membershipBytes(name!)).digest("hex")).toBe(hash);
+  }
+});
+it.each([0,1,2].flatMap(o=>[1,2].map(g=>({o,g}))))("keeps false, nil, identity and fixed scalar mapping at O$o g$g",({o,g})=>{
+  const r=decompile(membershipBytes(`O${o}g${g}.luauc`),{opcodeEncoding:"official"});
+  if(!r.ok)throw Error(r.error);
+  expect(r.validation).toEqual([]);
+  expect(r.source).toMatch(/mapMembers<T, U>\([^\n]+\): \{ \[U\]: boolean \}/);
+  if(!native)return;
+  const dir=mkdtempSync(join(tmpdir(),"luvex-member-map-"));
+  try{
+    writeFileSync(join(dir,"run.luau"),membershipBytes("run.luau"));
+    const run=(subject:Buffer|string)=>{
+      writeFileSync(join(dir,"subject.luau"),subject);
+      return execFileSync(native,[`-O${o}`,`-g${g}`,join(dir,"run.luau")],{encoding:"utf8",timeout:5000});
+    };
+    const original=run(membershipBytes("original.luau"));
+    expect(original).toBe("true\ttrue\ttrue\ttrue\ttrue\ttrue\ttrue\n");
+    expect(run(r.source)).toBe(original);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});

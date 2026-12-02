@@ -98,7 +98,7 @@ export function recoverGenericArrayContracts(
     const d=b.declaration;
     if(d.kind==="local"&&d.names.length===1&&d.values.length===1)return element(d.values[0]!,depth+1);
   }
-  type DictResult="same"|"keys"|"values"|"entries"|"inverse"|"mapped"|"membership";
+  type DictResult="same"|"keys"|"values"|"entries"|"inverse"|"mapped"|"membership"|"mapped-membership";
   type Projection={input:LexicalBinding;mapper?:LexicalBinding;optional?:boolean;dictionary?:boolean;dictResult?:DictResult;packKeys?:boolean;pairedValues?:LexicalBinding};
   function iteratorBinding(value:Expression):LexicalBinding|undefined {
     let expr=value;
@@ -165,6 +165,18 @@ export function recoverGenericArrayContracts(
       child=parent;
     }
     return false;
+  }
+  function mappedMembership(key:Expression,value:Expression):Projection|undefined {
+    if(key.kind!=="identifier"||value.kind!=="literal"||value.value!==true)return;
+    const b=owners.get(key),decl=b?.declaration;
+    if(!b||b.captured||b.writes.length||decl?.kind!=="local"||decl.names.length!==1||decl.values.length!==1)return;
+    const call=decl.values[0]!;
+    if(call.kind!=="call"||call.open||call.args.length!==2)return;
+    const k=iteratorBinding(call.args[0]!);
+    const input=k?.declarationIndex===0?iteratorSource(k,"pairs"):undefined;
+    const mapper=formal(owners.get(call.callee));
+    if(!input||!mapper||mapper===input||owners.get(call.args[1]!)!==input||!guarded(b,key))return;
+    return {input,mapper,dictionary:true,dictResult:"mapped-membership",optional:true};
   }
   function projection(value:Expression,site:Expression):Projection|undefined {
     const copied=element(value);
@@ -260,7 +272,7 @@ export function recoverGenericArrayContracts(
       stores++;
       continue;
     }
-    const origin=value&&(key&&!numericKey(key,true)?dictionaryProjection(key,value)??mappedDictionary(key,value)??variadicKeyProjection(key,value)??pairedArrayProjection(key,value):projection(value,node));
+    const origin=value&&(key&&!numericKey(key,true)?dictionaryProjection(key,value)??mappedDictionary(key,value)??mappedMembership(key,value)??variadicKeyProjection(key,value)??pairedArrayProjection(key,value):projection(value,node));
     if(!origin||contract&&(contract.input!==origin.input||contract.mapper!==origin.mapper||contract.pairedValues!==origin.pairedValues||
       !!contract.dictionary!==!!origin.dictionary||contract.dictResult!==origin.dictResult||!!contract.packKeys!==!!origin.packKeys))return ast;
     if(!contract)contract=origin;
@@ -275,7 +287,7 @@ export function recoverGenericArrayContracts(
     return result!==out&&(!!mapper||dictionary&&dictResult!=="same"||result!==input);
   }))return ast;
   if(copiesPack&&(dictionary||mapper))return ast;
-  if(mapper&&!dictionary&&hasTypeConflict(fn,"U")||
+  if(mapper&&(!dictionary||dictResult==="mapped-membership")&&hasTypeConflict(fn,"U")||
      dictionary&&(hasTypeConflict(fn,"K")||hasTypeConflict(fn,"V"))||
      dictResult==="mapped"&&(hasTypeConflict(fn,"X")||hasTypeConflict(fn,"Y")))return ast;
   const planned=new Map<object,object>(), occupied=new Set([...globals,...bindings.map(b=>b.name)]);
@@ -291,7 +303,7 @@ export function recoverGenericArrayContracts(
     for(const {node} of [...b.reads,...b.writes]) planned.set(node,{...node,name});
   }
   if(pairedValues){nameFormal(input,"keys");nameFormal(pairedValues,"values");}
-  else nameFormal(input,dictionary?(dictResult==="membership"?"set":"dictionary"):"array");
+  else nameFormal(input,dictionary?(dictResult==="membership"||dictResult==="mapped-membership"?"set":"dictionary"):"array");
   if(fn.kind==="function-decl"&&/^(?:slice|splice)$/.test(fn.name)&&!dictionary&&!mapper){
     const loops=new Set<Extract<Statement,{kind:"numeric-for"}>>();
     for(const {node} of input.reads){
@@ -323,7 +335,7 @@ export function recoverGenericArrayContracts(
   if(planned.size)planned.set(fn.params,params);
   // The collector is fresh, noncaptured, and every use above was proved to
   // construct or return this collection. Rename only its exact lexical uses.
-  const collectorName=mapper?"mapped":"result";
+  const collectorName=mapper&&dictResult!=="mapped-membership"?"mapped":"result";
   if(preserveCasing&&!occupied.has(collectorName)&&!nativeNames.has(out.name)&&!globals.has(out.name)&&
      !hasTypeConflict(fn,out.name)&&!hasTypeConflict(fn,collectorName)&&
      /^(?:list|map|items|data|value|output)\d*$/.test(out.name)&&
@@ -332,20 +344,20 @@ export function recoverGenericArrayContracts(
     for(const {node} of out.reads)planned.set(node,{...node,name:collectorName});
   }
   const paramTypes=fn.paramTypes?.slice()??[];
-  paramTypes[input.declarationIndex!]=dictionary?(dictResult==="membership"?"{ [T]: any }":"{ [K]: V }"):"{ T }";
+  paramTypes[input.declarationIndex!]=dictionary?(dictResult==="membership"||dictResult==="mapped-membership"?"{ [T]: any }":"{ [K]: V }"):"{ T }";
   if(pairedValues){
     paramTypes[input.declarationIndex!]="{ K }";
     paramTypes[pairedValues.declarationIndex!]="{ V }";
   }
   if(mapper)paramTypes[mapper.declarationIndex!]=dictionary
-    ? "(value: V, key: K, dictionary: { [K]: V }) -> (Y?, X?)"
+    ? dictResult==="mapped-membership"?"(T, { [T]: any }) -> U?":"(value: V, key: K, dictionary: { [K]: V }) -> (Y?, X?)"
     : `(value: T, index: number, array: { T }) -> U${optional?"?":""}`;
-  fn.genericParams=dictionary?(dictResult==="membership"?["T"]:dictResult==="mapped"?["K","V","X","Y"]:["K","V"]):mapper?["T","U"]:["T"];
+  fn.genericParams=dictionary?(dictResult==="membership"?["T"]:dictResult==="mapped-membership"?["T","U"]:dictResult==="mapped"?["K","V","X","Y"]:["K","V"]):mapper?["T","U"]:["T"];
   fn.paramTypes=paramTypes;
   if(copiesPack||packKeys)fn.varargType=packKeys?"K":"T";
   fn.returnType=dictionary
     ? dictResult==="keys"?"{ K }":dictResult==="values"?"{ V }"
-      :dictResult==="membership"?"{ [T]: boolean }":dictResult==="mapped"?"{ [K | X]: Y }":dictResult==="entries"?"{ [number]: { [number]: K | V } }":dictResult==="inverse"?"{ [V]: K }":"{ [K]: V }"
+      :dictResult==="membership"?"{ [T]: boolean }":dictResult==="mapped-membership"?"{ [U]: boolean }":dictResult==="mapped"?"{ [K | X]: Y }":dictResult==="entries"?"{ [number]: { [number]: K | V } }":dictResult==="inverse"?"{ [V]: K }":"{ [K]: V }"
     :mapper?"{ U }":"{ T }";
   return planned.size?replaceReferences(ast,planned):ast;
 }
