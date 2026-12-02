@@ -385,10 +385,14 @@ class Printer {
 
   private nested(fn: PrintedFunction): string {
     const nested = new Printer(this.options, this.bindings, this.callBoundaries);
-    nested.indentLevel = this.indentLevel + 1;
+    // Function fields begin at their record's field depth, not at the
+    // surrounding statement. Keep both body and end aligned to that field.
+    const expressionLevel = this.indentLevel + this.exprDepth;
+    nested.indentLevel = expressionLevel + 1;
     nested.functionComments(fn);
     nested.printBlock(fn.body, false);
-    return nested.lines.length === 0 ? "" : `${nested.lines.join("\n")}\n${this.unit.repeat(this.indentLevel)}`;
+    const body = nested.lines.length === 0 ? "" : nested.lines.join("\n") + "\n";
+    return body + this.unit.repeat(expressionLevel);
   }
 }
 

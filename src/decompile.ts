@@ -1,3 +1,4 @@
+import {recoverCallArgumentScratch} from "./reconstruct/CallArgumentScratch.js";
 import {removeImpossibleLoopGuards} from "./reconstruct/ImpossibleLoopGuards.js";
 import { annotateNativeFormals } from "./reconstruct/NativeFormalTypes.js";
 import { restoreDebugShadowNames } from "./reconstruct/DebugShadowNames.js";
@@ -200,7 +201,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     const scratch = options.foldSingleUseTemps === false ? scoped : recoverComparisonScratch(scoped, reconstructionModule);
     // Late role proofs do not override an explicit identifier style.
     const preserveCasing = !options.nameCasing || options.nameCasing === "preserve";
-    let roles = scratch;
+    let roles = options.foldSingleUseTemps === false ? scratch : recoverCallArgumentScratch(scratch, reconstructionModule);
     if (preserveCasing) {
       roles = recoverPackageRootNames(roles, debugNames);
       roles = recoverNumericArrayRoles(roles, debugNames);
