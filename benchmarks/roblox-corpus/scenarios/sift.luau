@@ -93,6 +93,34 @@ return function(root, require, emit, _runtime)
     assert(Sift.Array.equals(everything, truthInputs) and any == true and Sift.Array.equals(truthCalls, {1, 2}))
     emit("sift.generic-predicate", everything, any, truthCalls)
 
+    local entryKey, entryValue = {}, {}
+    local toProject = {[entryKey] = entryValue, [false] = false, label = 8}
+    local entries = Sift.Dictionary.entries(toProject)
+    local keys, values = Sift.Dictionary.keys(toProject), Sift.Dictionary.values(toProject)
+    local rebuiltDictionary = {}
+    for _, pair in ipairs(entries) do rebuiltDictionary[pair[1]] = pair[2] end
+    assert(#entries == 3 and #keys == 3 and #values == 3)
+    assert(table.find(keys, entryKey) and table.find(keys, false))
+    assert(table.find(values, entryValue) and table.find(values, false))
+    assert(rebuiltDictionary[entryKey] == entryValue and rebuiltDictionary[false] == false and rebuiltDictionary.label == 8)
+    emit("sift.dictionary-projection", #entries, #keys, #values, rebuiltDictionary[false], rebuiltDictionary.label)
+
+    local mapKey, mapIdentity = {}, {}
+    local dictionaryToMap = {[false] = "fallback", [mapKey] = "identity", old = "move", removed = "drop"}
+    local seenKeys = {}
+    local mappedDictionary = Sift.Dictionary.map(dictionaryToMap, function(v, key, owner)
+        assert(owner == dictionaryToMap and owner[key] == v and seenKeys[key] == nil)
+        seenKeys[key] = true
+        if key == false then return 0, false, "ignored" end
+        if key == mapKey then return mapIdentity, nil, "ignored" end
+        if key == "old" then return "moved", "newKey" end
+        return nil, "discarded"
+    end)
+    assert(seenKeys[false] and seenKeys[mapKey] and seenKeys.old and seenKeys.removed)
+    assert(mappedDictionary[false] == 0 and mappedDictionary[mapKey] == mapIdentity and mappedDictionary.newKey == "moved")
+    assert(mappedDictionary.old == nil and mappedDictionary.discarded == nil)
+    emit("sift.generic-dictionary-map", mappedDictionary[false], mappedDictionary[mapKey] == mapIdentity, mappedDictionary.newKey)
+
     local untouched = {1, 3}
     local middle = Sift.Array.insert(untouched, 2, 2, 8)
     local appended = Sift.Array.insert(untouched, 3, 4, 9)

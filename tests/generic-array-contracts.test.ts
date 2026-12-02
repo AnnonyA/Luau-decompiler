@@ -92,7 +92,7 @@ it("retains dictionary key and value types only when their own iterator slots st
   expect(printLuau(recoverGenericArrayContracts(makeDictionary("pairs"))))
     .toContain("pick<K, V>(dict: { [K]: V }): { [K]: V }");
   expect(printLuau(recoverGenericArrayContracts(makeDictionary("pairs",true))))
-    .not.toContain("pick<K, V>");
+    .toContain(": { [V]: K }");
   expect(printLuau(recoverGenericArrayContracts(makeDictionary("custom"))))
     .not.toContain("pick<K, V>");
 });
@@ -183,4 +183,40 @@ it("gives a proved slice its collection and limit roles while retaining native o
     .toContain("slice<T>(list: { T }, index, total): { T }");
   expect(printLuau(recoverGenericArrayContracts(makeRange(),new Set(),false)))
     .toContain("slice<T>(list: { T }, index, total): { T }");
+});
+
+it("tracks key-only and paired entry projections without manufacturing element relations",()=>{
+  const makeProjection=(value:Expression)=>chunk([{
+    kind:"function-decl",local:true,name:"project",params:["dictionary"],isVararg:false,body:block([
+      {kind:"local",names:["output"],values:[{kind:"table",fields:[]}]},
+      {kind:"generic-for",names:["key","value"],iterators:[{kind:"call",callee:ident("pairs"),args:[ident("dictionary")],open:false}],
+        body:block([append(value)])},
+      {kind:"return",values:[ident("output")]},
+    ]),
+  },{kind:"return",values:[ident("project")]}]);
+  expect(printLuau(recoverGenericArrayContracts(makeProjection(ident("key")))))
+    .toContain("project<K, V>(dictionary: { [K]: V }): { K }");
+  expect(printLuau(recoverGenericArrayContracts(makeProjection({kind:"table",fields:[{value:ident("key")},{value:ident("value")}]}))))
+    .toContain("project<K, V>(dictionary: { [K]: V }): { [number]: { [number]: K | V } }");
+  expect(printLuau(recoverGenericArrayContracts(makeProjection({kind:"table",fields:[{value:ident("key")},{value:lit(4)}]}))))
+    .not.toContain("project<K");
+});
+
+it("infers both mapper result slots but keeps the original key in the fallback union",()=>{
+  const makeMapped=(reversed=false)=>chunk([{
+    kind:"function-decl",local:true,name:"map",params:["dictionary","mapper"],isVararg:false,body:block([
+      {kind:"local",names:["output"],values:[{kind:"table",fields:[]}]},
+      {kind:"generic-for",names:["key","value"],iterators:[{kind:"call",callee:ident("pairs"),args:[ident("dictionary")],open:false}],
+        body:block([
+          {kind:"local",names:["first","second"],values:[{kind:"call",callee:ident("mapper"),args:[ident("value"),ident("key"),ident("dictionary")],open:false}]},
+          {kind:"assign",targets:[{kind:"index",table:ident("output"),
+            key:{kind:"binary",op:"or",left:ident(reversed?"first":"second"),right:ident("key")}}],
+            values:[ident(reversed?"second":"first")]},
+        ])},
+      {kind:"return",values:[ident("output")]},
+    ]),
+  },{kind:"return",values:[ident("map")]}]);
+  expect(printLuau(recoverGenericArrayContracts(makeMapped())))
+    .toContain("map<K, V, X, Y>(dictionary: { [K]: V }, mapper: (value: V, key: K, dictionary: { [K]: V }) -> (Y?, X?)): { [K | X]: Y }");
+  expect(printLuau(recoverGenericArrayContracts(makeMapped(true)))).not.toContain("map<K");
 });

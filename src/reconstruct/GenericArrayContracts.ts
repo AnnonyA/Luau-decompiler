@@ -98,7 +98,8 @@ export function recoverGenericArrayContracts(
     const d=b.declaration;
     if(d.kind==="local"&&d.names.length===1&&d.values.length===1)return element(d.values[0]!,depth+1);
   }
-  type Projection={input:LexicalBinding;mapper?:LexicalBinding;optional?:boolean;dictionary?:boolean};
+  type DictResult="same"|"keys"|"values"|"entries"|"inverse"|"mapped";
+  type Projection={input:LexicalBinding;mapper?:LexicalBinding;optional?:boolean;dictionary?:boolean;dictResult?:DictResult};
   function iteratorBinding(value:Expression):LexicalBinding|undefined {
     let expr=value;
     for(let depth=0;depth<8;depth++){
@@ -113,9 +114,38 @@ export function recoverGenericArrayContracts(
   }
   function dictionaryProjection(key:Expression,value:Expression):Projection|undefined {
     const k=iteratorBinding(key),v=iteratorBinding(value);
-    if(!k||!v||k.declarationIndex!==0||v.declarationIndex!==1||k.declaration!==v.declaration)return;
+    if(!k||!v||k.declaration===undefined||k.declaration!==v.declaration)return;
+    const original=k.declarationIndex===0&&v.declarationIndex===1;
+    const inverted=k.declarationIndex===1&&v.declarationIndex===0;
+    if(!original&&!inverted)return;
     const input=iteratorSource(k,"pairs");
-    return input?{input,dictionary:true}:undefined;
+    return input?{input,dictionary:true,dictResult:original?"same":"inverse"}:undefined;
+  }
+  function mappedDictionary(key:Expression,value:Expression):Projection|undefined {
+    if(value.kind!=="identifier"||key.kind!=="binary"||key.op!=="or"||key.left.kind!=="identifier")return;
+    const mappedValue=owners.get(value),mappedKey=owners.get(key.left);
+    const d=mappedValue?.declaration;
+    if(!mappedValue||!mappedKey||mappedValue.declarationIndex!==0||mappedKey.declarationIndex!==1||
+       mappedValue.writes.length||mappedKey.writes.length||mappedValue.captured||mappedKey.captured||
+       mappedKey.declaration!==d||d?.kind!=="local"||d.names.length!==2||d.values.length!==1)return;
+    const call=d.values[0]!;
+    if(call.kind!=="call"||call.open||call.args.length!==3||call.callee.kind!=="identifier")return;
+    const [argValue,argKey,argDictionary]=call.args;
+    const same=dictionaryProjection(argKey!,argValue!);
+    const mapper=formal(owners.get(call.callee)),input=same?.input;
+    if(same?.dictResult!=="same"||!input||!mapper||mapper===input||owners.get(argDictionary!)!==input||
+       iteratorBinding(key.right)!==iteratorBinding(argKey!))return;
+    return {input,mapper,dictionary:true,dictResult:"mapped"};
+  }
+  function dictionaryElement(value:Expression):Projection|undefined {
+    const b=iteratorBinding(value);
+    if(b&&(b.declarationIndex===0||b.declarationIndex===1)){
+      const input=iteratorSource(b,"pairs");
+      if(input)return {input,dictionary:true,dictResult:b.declarationIndex===0?"keys":"values"};
+    }
+    if(value.kind!=="table"||value.fields.length!==2||value.fields.some(f=>f.name||f.key))return;
+    const identity=dictionaryProjection(value.fields[0]!.value,value.fields[1]!.value);
+    if(identity?.dictResult==="same")return {...identity,dictResult:"entries"};
   }
 
   function guarded(source:LexicalBinding,site:Expression):boolean {
@@ -135,6 +165,8 @@ export function recoverGenericArrayContracts(
   function projection(value:Expression,site:Expression):Projection|undefined {
     const copied=element(value);
     if(copied)return {input:copied};
+    const fromDictionary=dictionaryElement(value);
+    if(fromDictionary)return fromDictionary;
     let e=value;
     const local=e.kind==="identifier"?owners.get(e):undefined;
     for(let depth=0;depth<8;depth++){
@@ -189,21 +221,23 @@ export function recoverGenericArrayContracts(
       stores++;
       continue;
     }
-    const origin=value&&(key&&!numericKey(key,true)?dictionaryProjection(key,value):projection(value,node));
+    const origin=value&&(key&&!numericKey(key,true)?dictionaryProjection(key,value)??mappedDictionary(key,value):projection(value,node));
     if(!origin||contract&&(contract.input!==origin.input||contract.mapper!==origin.mapper||
-      !!contract.dictionary!==!!origin.dictionary))return ast;
+      !!contract.dictionary!==!!origin.dictionary||contract.dictResult!==origin.dictResult))return ast;
     if(!contract)contract=origin;
     else contract.optional&&=origin.optional;
     stores++;
   }
   if(!stores||!contract||fn.isVararg!==copiesPack)return ast;
-  const {input,mapper,optional,dictionary}=contract;
+  const {input,mapper,optional,dictionary,dictResult}=contract;
   if(returns.some(r=>{
     const result=owners.get(r.values[0]!);
-    return result!==out&&(!!mapper||result!==input);
+    return result!==out&&(!!mapper||dictionary&&dictResult!=="same"||result!==input);
   }))return ast;
   if(copiesPack&&(dictionary||mapper))return ast;
-  if(mapper&&hasTypeConflict(fn,"U")||dictionary&&(hasTypeConflict(fn,"K")||hasTypeConflict(fn,"V")))return ast;
+  if(mapper&&!dictionary&&hasTypeConflict(fn,"U")||
+     dictionary&&(hasTypeConflict(fn,"K")||hasTypeConflict(fn,"V"))||
+     dictResult==="mapped"&&(hasTypeConflict(fn,"X")||hasTypeConflict(fn,"Y")))return ast;
   const planned=new Map<object,object>(), occupied=new Set([...globals,...bindings.map(b=>b.name)]);
   const params=fn.params.slice();
   function nameFormal(b:LexicalBinding,name:string):void{
@@ -248,10 +282,15 @@ export function recoverGenericArrayContracts(
   if(planned.size)planned.set(fn.params,params);
   const paramTypes=fn.paramTypes?.slice()??[];
   paramTypes[input.declarationIndex!]=dictionary?"{ [K]: V }":"{ T }";
-  if(mapper)paramTypes[mapper.declarationIndex!]=`(value: T, index: number, array: { T }) -> U${optional?"?":""}`;
-  fn.genericParams=dictionary?["K","V"]:mapper?["T","U"]:["T"];
+  if(mapper)paramTypes[mapper.declarationIndex!]=dictionary
+    ? "(value: V, key: K, dictionary: { [K]: V }) -> (Y?, X?)"
+    : `(value: T, index: number, array: { T }) -> U${optional?"?":""}`;
+  fn.genericParams=dictionary?(dictResult==="mapped"?["K","V","X","Y"]:["K","V"]):mapper?["T","U"]:["T"];
   fn.paramTypes=paramTypes;
   if(copiesPack)fn.varargType="T";
-  fn.returnType=dictionary?"{ [K]: V }":mapper?"{ U }":"{ T }";
+  fn.returnType=dictionary
+    ? dictResult==="keys"?"{ K }":dictResult==="values"?"{ V }"
+      :dictResult==="mapped"?"{ [K | X]: Y }":dictResult==="entries"?"{ [number]: { [number]: K | V } }":dictResult==="inverse"?"{ [V]: K }":"{ [K]: V }"
+    :mapper?"{ U }":"{ T }";
   return planned.size?replaceReferences(ast,planned):ast;
 }
