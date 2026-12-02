@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { Worker } from "node:worker_threads";
+import { createHash } from "node:crypto";
 
 const site = new URL("../_site/", import.meta.url);
 
@@ -53,4 +54,24 @@ test("the worker rejects malformed requests without crashing", async () => {
   const result = await decompileInWorker(null);
   assert.equal(result.ok, false);
   assert.match(result.error, /bytecode/i);
+});
+
+
+test("comparison assets pin the advertised input and keep recorded stdout separate", async () => {
+  const location = new URL("assets/comparison/", site);
+  const provenance = JSON.parse(await readFile(new URL("samples.json", location), "utf8"));
+  assert.match(provenance.compilerRevision, /^[0-9a-f]{40}$/);
+  assert.match(provenance.tovekRevision, /^[0-9a-f]{40}$/);
+  assert.equal(provenance.profile, "O1 / g2");
+  for (const [id, sample] of Object.entries(provenance.samples)) {
+    const bytes = await readFile(new URL(id + ".luauc", location));
+    assert.equal(createHash("sha256").update(bytes).digest("hex"), sample.sha256);
+    assert.equal(await readFile(new URL(id + ".luau", location), "utf8"), sample.original);
+    for (const engine of ["luvex", "tovek"]) {
+      assert.ok(sample[engine].trim());
+      assert.equal(sample.observedStdout[engine], sample.expectedStdout);
+    }
+    const decoded = await decompileInWorker(bytes);
+    assert.equal(decoded.ok, true);
+  }
 });
