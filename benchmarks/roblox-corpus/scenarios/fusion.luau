@@ -107,6 +107,15 @@ return function(root, require, emit, runtime)
     assert(#attributeReads == 3 and attributeReads[1] == "Name" and attributeReads[2] == "name" and attributeReads[3] == "name")
     emit("fusion.formatter", attr, param, attributeReads)
 
+    local lerpType = require(root.src.Animation.lerpType)
+    local endpoint = {}
+    local ratioCases = {lerpType(2, 10, 0.25), lerpType(2, 10, -0.5), lerpType(2, 10, 1.5)}
+    assert(ratioCases[1] == 4 and ratioCases[2] == -2 and ratioCases[3] == 14)
+    local lower = lerpType(false, endpoint, 0.49)
+    local higher = lerpType(false, endpoint, 0.5)
+    assert(lower == false and higher == endpoint and lerpType(nil, "end", 0.25) == nil)
+    emit("fusion.interpolation-endpoints", ratioCases, lower, higher == endpoint)
+
     local cleanup = {}
     table.insert(scope, function() table.insert(cleanup, "outer") end)
     local child = Fusion.innerScope(scope)

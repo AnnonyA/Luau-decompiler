@@ -1,5 +1,5 @@
 import { analyzeBindings, type LexicalBinding } from "../analysis/Bindings.js";
-import type { Block, CallExpression, Expression } from "../ast/Ast.js";
+import type { Block, CallExpression, Expression, Statement } from "../ast/Ast.js";
 
 export interface CallBoundaryPresentation {
   grouped: ReadonlySet<CallExpression>;
@@ -19,6 +19,8 @@ export interface CallBoundaryPresentation {
  */
 export function analyzeCallBoundaries(body: Block): CallBoundaryPresentation {
   const calls: CallExpression[] = [];
+  const returns = new Set<CallExpression>();
+  const occurrences = new Map<CallExpression,number>();
   const pending: unknown[] = [body];
   while (pending.length) {
     const value = pending.pop();
@@ -26,7 +28,13 @@ export function analyzeCallBoundaries(body: Block): CallBoundaryPresentation {
     const node = value as {kind?: string};
     if (node.kind === "call") {
       const call = value as CallExpression;
-      if (call.preserveBoundary && !call.inlineForIdentity) calls.push(call);
+      if (call.preserveBoundary && !call.inlineForIdentity) {
+        calls.push(call);
+        occurrences.set(call,(occurrences.get(call)??0)+1);
+      }
+    } else if (node.kind === "return") {
+      const tail=(value as Extract<Statement,{kind:"return"}>).values.at(-1);
+      if(tail?.kind==="call")returns.add(tail);
     }
     pending.push(...Object.values(value));
   }
@@ -113,6 +121,40 @@ export function analyzeCallBoundaries(body: Block): CallBoundaryPresentation {
     return !!value && nonInlineableLiteral(value, new Set(seen).add(binding));
   };
   const direct = new Set(calls.filter(call => ungroup(call.callee).kind === "identifier" && nonInlineableLiteral(call.callee, new Set())));
+  // Both pinned compilers refuse to inline an open return. The compiler
+  // only narrows a direct local callee to one result after proving all its
+  // returns scalar. An explicit non-scalar return defeats that proof.
+  const packets=new Map<Block,boolean>();
+  function hasExplicitPacket(body:Block):boolean {
+    const cached=packets.get(body);
+    if(cached!==undefined)return cached;
+    const pending:unknown[]=[body];
+    let budget=20_000;
+    while(pending.length&&budget-->0){
+      const value=pending.pop();
+      if(!value||typeof value!=="object")continue;
+      const n=value as Statement|Expression;
+      if(n.kind==="function-decl"||n.kind==="function-expr")continue;
+      if(n.kind==="return"&&n.values.length!==1){packets.set(body,true);return true;}
+      pending.push(...Object.values(value));
+    }
+    packets.set(body,false);
+    return false;
+  }
+  function localLiteralPacket(expression:Expression,seen:Set<LexicalBinding>):boolean {
+    const e=ungroup(expression);
+    if(e.kind==="function-expr")return hasExplicitPacket(e.body);
+    if(e.kind!=="identifier")return false;
+    const binding=references.get(e);
+    if(!binding||binding.writes.length||seen.has(binding)||seen.size>=32)return false;
+    const decl=binding.declaration;
+    if(decl.kind==="function-decl")
+      return decl.local&&binding.scope!==decl.body&&hasExplicitPacket(decl.body);
+    const value=initializer(binding);
+    return !!value&&localLiteralPacket(value,new Set(seen).add(binding));
+  }
+  for(const call of calls)if(returns.has(call)&&occurrences.get(call)===1&&
+    ungroup(call.callee).kind==="identifier"&&localLiteralPacket(call.callee,new Set()))direct.add(call);
   // Both compiler resolvers stop at computed indexes and call results. They
   // also reject written locals. Immutable aliases may reach those values,
   // but fixed-arity parameters are deliberately not runtime proofs: when the
