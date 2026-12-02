@@ -15,7 +15,7 @@ export function recoverDirectModuleReturn(ast:Chunk,module:BytecodeModule,raw:By
     returned?.kind!=='return'||returned.values.length!==1||
     returned.values[0]?.kind!=='identifier'||returned.values[0].name!==record.names[0])return ast;
   const table=record.values[0];
-  if(table?.kind!=='table'||table.fields.length<2||table.fields.length>16)return ast;
+  if(table?.kind!=='table'||table.fields.length<1||table.fields.length>16)return ast;
   // The returned native register is the materialized table itself. A real
   // debug local there belongs to the source and should not be eliminated.
   const site=returned.nativeReturn;
@@ -41,7 +41,7 @@ export function recoverDirectModuleReturn(ast:Chunk,module:BytecodeModule,raw:By
   // field arity, closure allocation and errors at the same evaluation point.
   if(!member){
     const direct=()=>({...ast,body:{...ast.body,statements:[...list.slice(0,-2),{...returned,values:[table]}]}});
-    if(lexicalClosures)return direct();
+    if(lexicalClosures&&table.fields.length>1)return direct();
     const exitIndex=proto.instructions.indexOf(exit);
     const finish=proto.instructions[exitIndex-1];
     // A stripped named table also has no local debug record. A distinct

@@ -106,3 +106,38 @@ exercise("tail")
     expect(run(r.source)).toBe(original);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+it.each(['single-field-O0g1','single-field-O2g2','single-field-named-O0g1','single-field-named-O2g2'])(
+  'reconstructs a single native export without changing its field read for %s',stem=>{
+    const named=stem.includes('-named-');
+    const r=decompile(read(stem+'.luauc'),{opcodeEncoding:'official'});
+    if(!r.ok)throw Error(r.error);
+    expect(r.validation).toEqual([]);
+    if(named)expect(r.source).toMatch(/local (\w+) = \{ selected = \w+\.entry \}\nreturn \1\b/);
+    else expect(r.source).toMatch(/return \{ selected = \w+\.entry \}/);
+    const vm=process.env.LUVEX_NATIVE_LUAU;if(!vm)return;
+    const dir=mkdtempSync(join(tmpdir(),'luvex-return-single-'));
+    try{
+      const run=(body:string)=>{
+        const path=join(dir,'witness.luau');
+        writeFileSync(path,`local function load(...)
+${body}
+end
+local seen, answer, sentinel = 0, {}, {}
+local probe = setmetatable({}, { __index = function(_, key)
+  seen += 1
+  assert(key == "entry")
+  if seen == 3 then error(sentinel) end
+  return if seen == 1 then answer else nil
+end })
+local first = load(probe)
+local second = load(probe)
+local ok, err = pcall(load, probe)
+print(first ~= second, first.selected == answer, next(second) == nil, ok, err == sentinel, seen)`);
+        return execFileSync(vm,['-O2',path],{encoding:'utf8',timeout:5000});
+      };
+      const original=run(read(named?'single-field-named.luau':'single-field.luau').toString());
+      expect(original.trim()).toBe('true\ttrue\ttrue\tfalse\ttrue\t3');
+      expect(run(r.source)).toBe(original);
+    }finally{rmSync(dir,{recursive:true,force:true});}
+  });
