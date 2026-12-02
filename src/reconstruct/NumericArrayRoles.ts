@@ -48,7 +48,7 @@ export function recoverNumericArrayRoles(ast:Chunk,nativeNames:ReadonlySet<strin
     for(let depth=0;expr.kind==="paren"&&depth<8;depth++)expr=expr.expression;
     if(expr.kind!=="unary"||expr.op!=="#"||expr.argument.kind!=="identifier")continue;
     const b=owners.get(expr.argument);
-    if(!b||globals.has(b.name)||b.captured||b.writes.length||!sources.get(loop)?.has(b)||
+    if(!b||globals.has(b.name)||b.captured||b.writes.length||b.reads.some(r=>r.declarationRoot)||!sources.get(loop)?.has(b)||
        !/^(?:list|items|p|arg)\d*$/.test(b.name)||nativeNames.has(b.name))continue;
     const fn=b.declaration;
     if(fn!==publicFunction||fn.body!==b.scope||

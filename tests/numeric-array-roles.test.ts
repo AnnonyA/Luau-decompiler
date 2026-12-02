@@ -22,3 +22,11 @@ it("requires the same length-bearing formal and the same numerical loop index",(
   for(const no of [make("other"),make("list",true),make("list",false,false)])expect(recoverNumericArrayRoles(no,new Set())).toBe(no);
   expect(recoverNumericArrayRoles(ast,new Set(["list"]))).toBe(ast);
 });
+
+it("does not partially rename a formal also printed in a named member declaration",()=>{
+  const ast=make("list");
+  const fn=ast.body.statements[0];
+  if(fn?.kind!=="function-decl")throw Error("fixture");
+  fn.body.statements.push({kind:"function-decl",name:"list.decorate",local:false,params:[],isVararg:false,body:block([])});
+  expect(recoverNumericArrayRoles(ast,new Set())).toBe(ast);
+});
