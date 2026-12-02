@@ -1,4 +1,4 @@
-import type {Chunk, FunctionDeclaration} from '../ast/Ast.js';
+import type {Chunk, Expression, FunctionDeclaration, TableField} from '../ast/Ast.js';
 import {analyzeBindings,type Reference} from '../analysis/Bindings.js';
 import {Opcode} from '../decode/Opcode.js';
 import type {BytecodeModule,Prototype} from '../decode/Prototype.js';
@@ -26,23 +26,41 @@ export function restoreLinkedClosureNames(ast:Chunk,module:BytecodeModule):Chunk
     }
     return map.get(site.pc);
   }
+  // A field can supply the exact same native prototype label as a lexical
+  // declaration. Do not turn a materialized export or record expression into
+  // an asserted source-local name when its true authored binding is absent.
+  const publishedValues=new Set<Expression>();
+  const ungroup=(value:Expression):Expression=>{
+    while(value.kind==='paren')value=value.expression;
+    return value;
+  };
   const pending:unknown[]=[ast.body];
   let possible=false,budget=50000;
   while(pending.length&&budget-->0){
     const value=pending.pop();
     if(!value||typeof value!=='object')continue;
     const n=value as FunctionDeclaration;
-    if(n.kind==='function-decl'&&n.local&&/\d$/.test(n.name)&&n.creationSite){possible=true;break;}
+    if(n.kind==='function-decl'&&n.local&&/\d$/.test(n.name)&&n.creationSite)possible=true;
+    const current=value as {kind?:string;fields?:TableField[];values?:Expression[];targets?:Expression[]};
+    if(current.kind==='table'){
+      for(const f of current.fields??[])if(f.key||f.name!==undefined)publishedValues.add(ungroup(f.value));
+    }
+    if(current.kind==='assign'&&current.values?.length===current.targets?.length){
+      for(let i=0;i<current.values!.length;i++){
+        const target=current.targets![i]!;
+        if(target.kind==='property'||target.kind==='index')publishedValues.add(ungroup(current.values![i]!));
+      }
+    }
     for(const child of Object.values(value))pending.push(child);
   }
-  if(!possible)return ast;
+  if(!possible||pending.length)return ast;
   const baseline=analyzeBindings(ast.body);
   if(baseline.bindings.length>1500)return ast;
   const key=(ref:Reference):object=>ref.declarationRoot?ref.statement:ref.node;
   let attempts=24;
   for(const binding of baseline.bindings){
     const decl=binding.declaration;
-    if(decl.kind!=='function-decl'||!decl.local||binding.declarationIndex!==undefined||binding.scope===decl.body)continue;
+    if(decl.kind!=='function-decl'||!decl.local||binding.declarationIndex!==undefined||binding.scope===decl.body||binding.reads.some(ref=>publishedValues.has(ref.node)))continue;
     const proto=childOf(decl), name=proto?.debugName;
     if(!name||!proto?.lineInfo||proto.locals.length||!isValidIdentifier(name)||
        !binding.name.startsWith(name)||!(/^(?:[2-9]\d*|1\d+)$/.test(binding.name.slice(name.length))))continue;
