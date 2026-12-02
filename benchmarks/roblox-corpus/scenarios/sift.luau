@@ -25,6 +25,19 @@ return function(root, require, emit, _runtime)
     assert(nonTable == false and firstFalse == false and matchesArray == true and lengthCalls == 3)
     emit("sift.array-guard", nonTable, firstFalse, matchesArray, lengthCalls)
 
+    local leaf = {3, 4}
+    local nested = {2, leaf}
+    local toFlatten = {1, nested, false}
+    local all = Sift.Array.flatten(toFlatten)
+    local invalid = Sift.Array.flatten(toFlatten, "not a numeric depth")
+    local once = Sift.Array.flatten(toFlatten, 1)
+    local zero = Sift.Array.flatten(toFlatten, 0)
+    local nan = Sift.Array.flatten(toFlatten, 0 / 0)
+    assert(Sift.Array.equals(all, {1, 2, 3, 4, false}) and Sift.Array.equals(invalid, all))
+    assert(Sift.Array.equals(once, {1, 2, leaf, false}) and once[3] == leaf)
+    assert(Sift.Array.equals(zero, toFlatten) and zero[2] == nested and Sift.Array.equals(nan, zero))
+    emit("sift.flatten-defaults", all, invalid, once, zero, nan)
+
     local untouched = {1, 3}
     local middle = Sift.Array.insert(untouched, 2, 2, 8)
     local appended = Sift.Array.insert(untouched, 3, 4, 9)

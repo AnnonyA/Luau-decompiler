@@ -1,5 +1,7 @@
 import { annotateNativeFormals } from "./reconstruct/NativeFormalTypes.js";
 import { restoreDebugShadowNames } from "./reconstruct/DebugShadowNames.js";
+import { recoverScalarDefaultValues } from "./reconstruct/ScalarDefaultValues.js";
+import { recoverComparisonScratch } from "./reconstruct/ComparisonScratch.js";
 import { recoverCommonTerminalTails } from "./reconstruct/CommonTerminalTails.js";
 import { normalizeControlFlow } from "./decode/NormalizeControlFlow.js";
 import { applyOptionalRewrites } from "./reconstruct/OptionalRewrites.js";
@@ -182,7 +184,9 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     const scoped = boundLocalLifetimes(releaseWeakResultScopes(styleLocalNames(recoverFunctionEvidence(contextual, {...options,nativeLocalNames:debugNames}), options), reconstructionModule), options);
     if (options.typeAnnotations !== "off") annotateNativeFormals(scoped, reconstructionModule);
     if (!options.nameCasing || options.nameCasing === "preserve") restoreDebugShadowNames(scoped, reconstructionModule);
-    const ast = recoverCommonTerminalTails(scoped);
+    const scratch = options.foldSingleUseTemps === false ? scoped : recoverComparisonScratch(scoped, reconstructionModule);
+    const defaults = options.ifExpressions === false ? scratch : recoverScalarDefaultValues(scratch);
+    const ast = recoverCommonTerminalTails(defaults);
     const validation = validateAst(ast);
     for (const failure of validation) {
       diagnostics.error(failure.code, failure.message);
