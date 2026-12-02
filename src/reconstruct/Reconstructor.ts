@@ -3044,6 +3044,58 @@ class SourceBuilder {
     return basic === guard || arms.includes(basic);
   }
 
+  /** A named table's recorded local begins after its initializer. Some
+   * constructors fill fields before that boundary. Only walk an adjacent
+   * same-block packet in which the table slot is neither reused nor read
+   * except as the destination of its own field writes. */
+  private tableDebugBoundary(allocation: DecodedInstruction): number {
+    const locals = this.proto.locals.filter(local => local.register === allocation.a &&
+      local.startPc >= allocation.pc + allocation.width && local.endPc > local.startPc);
+    if (!locals.length) return allocation.pc;
+    const entry = locals.reduce((first, current) => current.startPc < first.startPc ? current : first).startPc;
+    if (entry === allocation.pc + allocation.width) return entry;
+    const id = this.ir.cfg.blockOfPc.get(allocation.pc);
+    const lane = id === undefined ? undefined : this.ir.cfg.blocks[id]?.instructions;
+    if (!lane || entry - allocation.pc > 40) return allocation.pc;
+    let lastStoreEnd = -1;
+    let hasRecordField = false;
+    for (let n = firstInstructionAtOrAfter(lane, allocation.pc + allocation.width); n < lane.length; n++) {
+      const i = lane[n]!;
+      if (i.pc >= entry) break;
+      if (i.jumpTarget !== undefined || i.defs.includes(allocation.a) || i.call ||
+          i.opcode === Opcode.NATIVECALL || i.opcode === Opcode.BREAK ||
+          (i.capture && i.capture.type !== CaptureType.UPVAL && i.capture.source === allocation.a) ||
+          (i.opcode === Opcode.GETVARARGS && i.b === 0 && i.a <= allocation.a)) return allocation.pc;
+      const recordField = ((i.opcode === Opcode.SETTABLEKS || i.opcode === Opcode.SETTABLEN) &&
+          i.b === allocation.a && i.a !== allocation.a) ||
+        (i.opcode === Opcode.SETTABLE && i.b === allocation.a && i.a !== allocation.a && i.c !== allocation.a);
+      const listField = i.opcode === Opcode.SETLIST && i.a === allocation.a && i.b > allocation.a && i.c > 0;
+      if (i.uses.includes(allocation.a) && !recordField && !listField) return allocation.pc;
+      if (recordField || listField) lastStoreEnd = i.pc + i.width;
+      hasRecordField ||= recordField;
+    }
+    if (lastStoreEnd !== entry) return allocation.pc;
+    if (!hasRecordField) {
+      // Inlining also supplies a debug local for a table-valued parameter.
+      // A short iterator setup is not proof of a source declaration: leave
+      // that shape available for whole-helper recovery rather than pinning
+      // it to a local named after the inlined function's parameter.
+      const aliases = new Set([allocation.a]);
+      for (let n = firstInstructionAtOrAfter(lane, entry); n < lane.length; n++) {
+        const i = lane[n]!;
+        if (i.pc > entry + 8 || i.call) break;
+        if (i.opcode === Opcode.FORGPREP || i.opcode === Opcode.FORGPREP_NEXT || i.opcode === Opcode.FORGPREP_INEXT) {
+          if ([i.a, i.a + 1, i.a + 2].some(reg => aliases.has(reg))) return allocation.pc;
+        }
+        if (i.jumpTarget !== undefined) break;
+        const aliasing = i.opcode === Opcode.MOVE && aliases.has(i.b);
+        for (const def of i.defs) aliases.delete(def);
+        if (aliasing) aliases.add(i.a);
+      }
+    }
+    return entry;
+  }
+
   private flushPending(pending: PendingTable): Statement[] {
     pending.flushed = true;
     const prefix: Statement[] = [];
@@ -3052,14 +3104,8 @@ class SourceBuilder {
     // must assign the join binding, rather than disappear in a branch local.
     const definition = this.proto.instructions.find(insn => insn.pc === pending.startPc);
     const phi = definition ? this.phiBinding(pending.register, definition) : undefined;
-    // NEWTABLE/DUPTABLE precedes the debug lifetime of a just-declared
-    // local. Look at its exact post-allocation boundary, not a later
-    // register reuse or an unrelated constructor-field instruction.
-    const afterAllocation = definition && definition.pc + definition.width;
-    const declarationStarts = afterAllocation !== undefined && this.proto.locals.some(local =>
-      local.register === pending.register && local.startPc === afterAllocation && local.endPc > afterAllocation);
     const name = pending.name ?? phi ?? this.bindLocal(pending.register,
-      declarationStarts ? afterAllocation! : pending.startPc, pending.role);
+      definition ? this.tableDebugBoundary(definition) : pending.startPc, pending.role);
     const assignment = phi === name && this.isDeclaredInScope(name);
     const aliases = assignment ? this.snapshotRegisterAliases(pending.register, name) : [];
     this.declareInScope(name);

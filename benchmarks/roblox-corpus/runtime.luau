@@ -229,6 +229,7 @@ return function(files, scenario, rootName, aliases)
         if type(value) == "table" and getmetatable(value) == nodeMeta then return "Instance" end
         return typeof(value)
     end
+    local fixtureGlobals = {}
     local function requireModule(module)
         assert(type(module) == "table" and module.Chunk, "expected a loaded module")
         local caches, loading = byRealm[realm], loadingByRealm[realm]
@@ -252,6 +253,7 @@ return function(files, scenario, rootName, aliases)
             tick = function() return 0 end,
             workspace = newNode("Folder", "Workspace"),
         }, {__index = shared})
+        for key, value in pairs(fixtureGlobals) do env[key] = value end
         visited[module.Chunk] = true
         local values = table.pack(loadFixture(module.Chunk, env)())
         caches[module] = values
@@ -261,7 +263,7 @@ return function(files, scenario, rootName, aliases)
     scenario(nodeAt({rootName}), requireModule, emit, {
         game = game, task = task, flush = flush, drain = drain, signal = signal, services = services,
         newInstance = newNode, typeof = robloxTypeof, setRealm = setRealm, encode = encode,
-        link = link, observeScriptPrint = observeScriptPrint,
+        link = link, observeScriptPrint = observeScriptPrint, fixtureGlobals = fixtureGlobals,
     })
     local names = {}
     for name in pairs(visited) do table.insert(names, name) end

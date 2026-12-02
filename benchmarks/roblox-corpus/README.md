@@ -2,7 +2,7 @@
 
 Pinned open-source corpus separate from Rosetta: all tracked Luau/Lua under Rodux
 `src/`, all tracked Luau/Lua in Knit (including its test/example scripts),
-all Promise `lib/`, GoodSignal `src/`, Sift `src/`, Roact `src/`, and selected RbxUtil
+all Promise `lib/`, GoodSignal `src/`, Sift `src/`, Fusion `src/`, Roact `src/`, and selected RbxUtil
 modules including Comm, Signal and Option. The Action compiles every selected
 file at O0/O1/O2 × g1/g2, saves its exact bytecode and SHA-256, decompiles
 with LUVEX, and recompiles with the same compiler/profile. The workflow does
@@ -30,8 +30,9 @@ not run Obfuscated or modify Rosetta.
   delays, physics, rendering and other engine-dependent behavior are outside
   the scope of these assertions. Nine upstream Rodux specs also execute under a small adapter that implements
   only the matchers they use. The two upstream Knit play scripts execute in
-  the simulated server/client realms with real Comm and Promise. This is not
-  a full TestEZ or Studio run. Other
+  the simulated server/client realms with real Comm and Promise. Fusion covers
+  dynamic dependencies, observer callbacks, keyed updates and nested cleanup,
+  not rendering or engine timing. This is not a full TestEZ or Studio run. Other
   specs are round-tripped only; some files have no runtime coverage at all.
 
 ## Run
@@ -53,4 +54,5 @@ Use `--profiles O2g2` for fast reproduction, and use all six profiles to publish
 results. Keep `results.json` and the failing original `.luac`, then reduce the
 engine bug rather than modifying the upstream source. Original upstream files
 retain their respective projects' licenses and can be checked out from
-`corpus.json`; the driver records their checksums.
+`corpus.json`; the driver records their checksums and copies tracked top-level
+license and notice files into each report artifact.

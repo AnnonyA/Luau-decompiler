@@ -101,6 +101,20 @@ def main():
     if not profiles or (args.profiles is not None and set(args.profiles) != {f"O{o}g{g}" for o,g in profiles}):
         cli.error("unknown or empty compiler profile selection")
     files = inventory(up)
+    licenses = {}
+    for project in LOCK["projects"]:
+        project_id = project["id"]
+        repo = up / project_id
+        tracked = checked(["git", "ls-files", "-z", "--", "LICENSE*", "NOTICE*", "COPYING*"], cwd=repo).decode().split("\0")
+        for name in sorted(p for p in tracked if p and "/" not in p):
+            origin = repo / name
+            if origin.is_symlink() or not origin.is_file():
+                raise RuntimeError(f"Invalid license or notice for {project_id}: {name}")
+            license_path = out / "licenses" / project_id / name
+            license_path.parent.mkdir(parents=True, exist_ok=True)
+            contents = origin.read_bytes()
+            license_path.write_bytes(contents)
+            licenses[license_path.relative_to(out).as_posix()] = sha(contents)
     token_cache = {p: tokens(host, p) for _, p, _ in files}
     compiler_sha = sha(compiler.read_bytes())
     engine_rev = checked(["git","rev-parse","HEAD"],cwd=engine).decode().strip()
@@ -196,7 +210,7 @@ def main():
     report = {"schema":1,"engine_base_commit":engine_rev,"engine_dirty":engine_dirty,
               "engine_cli_sha256":sha((engine/"dist/cli.js").read_bytes()),"compiler_commit":LOCK["compiler"],
               "harness_commit":harness_rev,"harness_sha256":harness_sha,
-              "compiler_sha256":compiler_sha,"upstream":LOCK["projects"],
+              "compiler_sha256":compiler_sha,"upstream":LOCK["projects"],"license_files":licenses,
               "similarity_definition":"Luau compiler lexer; comments and whitespace excluded. 2 × exact longest common token subsequence divided by total token count; shape normalizes identifiers and simple literals. Scores cover syntactic round trips only.",
               "summary":summarize(rows),"by_project":{p["id"]:summarize([r for r in rows if r["project"]==p["id"]]) for p in LOCK["projects"]},
               "rows":rows,"scenarios":scenarios}
