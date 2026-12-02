@@ -121,6 +121,24 @@ return function(root, require, emit, _runtime)
     assert(mappedDictionary.old == nil and mappedDictionary.discarded == nil)
     emit("sift.generic-dictionary-map", mappedDictionary[false], mappedDictionary[mapKey] == mapIdentity, mappedDictionary.newKey)
 
+    local countSource, countCalls = {false, 1, "x"}, {}
+    local numericCount = Sift.Array.count(countSource, function(v, index, owner)
+        assert(owner == countSource and owner[index] == v)
+        table.insert(countCalls, index)
+        if index == 2 then return 0 end
+        return false
+    end)
+    local membershipKey = {}
+    local membershipInput = {[membershipKey] = "not a boolean", [false] = false}
+    local membershipOutput = Sift.Set.filter(membershipInput)
+    local memberCount = Sift.Set.count(membershipInput, function(key, owner)
+        assert(owner == membershipInput)
+        return key == membershipKey
+    end)
+    assert(numericCount == 1 and Sift.Array.equals(countCalls, {1, 2, 3}) and memberCount == 1)
+    assert(membershipOutput[membershipKey] == true and membershipOutput[false] == true)
+    emit("sift.generic-count-membership", numericCount, countCalls, memberCount, membershipOutput[false])
+
     local untouched = {1, 3}
     local middle = Sift.Array.insert(untouched, 2, 2, 8)
     local appended = Sift.Array.insert(untouched, 3, 4, 9)

@@ -61,3 +61,33 @@ it.each([0,1,2].flatMap(o=>[1,2].map(g=>({o,g}))))("retains dynamic truthiness, 
     expect(run(r.source)).toBe(baseline);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+it("infers a count only from initialized numeric state and exact updates",()=>{
+  const count=(value:Expression)=>chunk([{
+    kind:"function-decl",local:true,name:"count",params:["items","callback"],isVararg:false,body:block([
+      {kind:"local",names:["result"],values:[lit(0)]},
+      {kind:"generic-for",names:["index","value"],iterators:[call("ipairs",[ident("items")])],
+        body:block([{kind:"if",test:call("callback",[ident("value"),ident("index"),ident("items")]),
+          consequent:block([{kind:"compound-assign",op:"+",target:ident("result"),value}]),branches:[]}])},
+      {kind:"return",values:[ident("result")]},
+    ]),
+  },{kind:"return",values:[ident("count")]}]);
+  expect(printLuau(recoverCollectionPredicateContracts(count(lit(1)))))
+    .toContain("count<T>(items: { T }, callback: (value: T, index: number, array: { T }) -> any): number");
+  expect(printLuau(recoverCollectionPredicateContracts(count(ident("dynamic")))))
+    .not.toContain("count<T>");
+});
+
+it("recovers only key types for membership callbacks, not the ignored input values",()=>{
+  const ast=chunk([{
+    kind:"function-decl",local:true,name:"hasMatch",params:["items","predicate"],isVararg:false,returnType:"boolean",body:block([
+      {kind:"generic-for",names:["key","_"],iterators:[call("pairs",[ident("items")])],
+        body:block([{kind:"if",test:call("predicate",[ident("key"),ident("items")]),consequent:block([
+          {kind:"return",values:[lit(true)]},
+        ]),branches:[]}])},
+      {kind:"return",values:[lit(false)]},
+    ]),
+  },{kind:"return",values:[ident("hasMatch")]}]);
+  expect(printLuau(recoverCollectionPredicateContracts(ast)))
+    .toContain("hasMatch<T>(items: { [T]: any }, predicate: (item: T, set: { [T]: any }) -> any): boolean");
+});

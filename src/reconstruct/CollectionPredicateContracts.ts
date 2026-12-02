@@ -3,7 +3,7 @@ import type {Chunk,Expression,Statement} from "../ast/Ast.js";
 
 type Node=Expression|Statement;
 type Call=Extract<Expression,{kind:"call"}>;
-type Use={source:LexicalBinding;dictionary:boolean};
+type Use={source:LexicalBinding;dictionary:boolean;keyOnly?:boolean};
 
 /** Recover the element/key arguments of a test over a standard collection.
  * Its return is only tested for truthiness, so it remains any, never boolean. */
@@ -20,8 +20,39 @@ export function recoverCollectionPredicateContracts(ast:Chunk):Chunk {
   const top=tail.values[0]!;
   const exportBinding=top.kind==="identifier"?owners.get(top):undefined;
   const candidate=top.kind==="function-expr"?top:exportBinding&&!exportBinding.writes.length?exportBinding.declaration:undefined;
-  if(!candidate||(candidate.kind!=="function-decl"&&candidate.kind!=="function-expr")||!candidate.returnType||candidate.isVararg)return ast;
+  if(!candidate||(candidate.kind!=="function-decl"&&candidate.kind!=="function-expr")||candidate.isVararg)return ast;
   const fn=candidate;
+  function provedCounter():boolean {
+    const terminal=fn.body.statements.at(-1);
+    if(terminal?.kind!=="return"||terminal.values.length!==1)return false;
+    const counter=owners.get(terminal.values[0]!),decl=counter?.declaration;
+    if(!counter||counter.scope!==fn.body||counter.captured||decl?.kind!=="local"||
+       decl.names.length!==1||decl.values.length!==1||decl.values[0]?.kind!=="literal"||
+       typeof decl.values[0].value!=="number"||!counter.writes.length)return false;
+    if(!counter.writes.every(({node,statement})=>{
+      if(owners.get(node)!==counter)return false;
+      if(statement.kind==="compound-assign")
+        return (statement.op==="+"||statement.op==="-")&&statement.target===node&&
+          statement.value.kind==="literal"&&typeof statement.value.value==="number";
+      if(statement.kind!=="assign"||statement.targets.length!==1||statement.targets[0]!==node||statement.values.length!==1)return false;
+      const v=statement.values[0]!;
+      return v.kind==="binary"&&(v.op==="+"||v.op==="-")&&owners.get(v.left)===counter&&
+        v.right.kind==="literal"&&typeof v.right.value==="number";
+    }))return false;
+    const todo:unknown[]=[fn.body];
+    while(todo.length){
+      const child=todo.pop();
+      if(!child||typeof child!=="object")continue;
+      const n=child as Node;
+      if(n.kind==="function-decl"||n.kind==="function-expr")continue;
+      if(n.kind==="return"&&(n.values.length!==1||owners.get(n.values[0]!)!==counter))return false;
+      todo.push(...Object.values(child));
+    }
+    return true;
+  }
+  const returnType=fn.returnType??(provedCounter()?"number":undefined);
+  if(!returnType)return ast;
+
   const parents=new Map<object,Node>(), ambiguous=new Set<object>();
   const usedTypes=new Set<string>();
   function visit(value:unknown,parent?:Node):void{
@@ -53,7 +84,19 @@ export function recoverCollectionPredicateContracts(ast:Chunk):Chunk {
     return false;
   }
   function usedAsPredicate(call:Call):Use|undefined{
-    if(call.open||call.args.length!==3||!isTest(call))return;
+    if(call.open||!isTest(call))return;
+    if(call.args.length===2){
+      const [item,collection]=call.args;
+      const k=owners.get(item!),source=owners.get(collection!);
+      if(!k||!source||k.declarationIndex!==0||k.captured||k.writes.length||k.declaration.kind!=="generic-for"||
+         source.declaration!==fn||source.scope!==fn.body||source.writes.length||source.declarationIndex===undefined)return;
+      const iter=k.declaration.iterators[0];
+      if(k.declaration.iterators.length!==1||iter?.kind!=="call"||iter.open||iter.callee.kind!=="identifier"||
+         iter.callee.name!=="pairs"||owners.has(iter.callee)||globalWrites.has("pairs")||
+         iter.args.length!==1||owners.get(iter.args[0]!)!==source)return;
+      return {source,dictionary:true,keyOnly:true};
+    }
+    if(call.args.length!==3)return;
     const [value,key,array]=call.args;
     const v=owners.get(value!),k=owners.get(key!),a=owners.get(array!);
     if(!v||!k||!a||v.captured||k.captured||v.writes.length||k.writes.length||
@@ -91,23 +134,25 @@ export function recoverCollectionPredicateContracts(ast:Chunk):Chunk {
       const parent=parents.get(node);
       if(parent?.kind!=="call"||parent.callee!==node)return false;
       const next=usedAsPredicate(parent);
-      if(!next||use&&(use.source!==next.source||use.dictionary!==next.dictionary))return false;
+      if(!next||use&&(use.source!==next.source||use.dictionary!==next.dictionary||!!use.keyOnly!==!!next.keyOnly))return false;
       use=next;calls++;
       return true;
     });
     if(!consistent||!use||!calls||use.source===b)continue;
-    const {source,dictionary}=use;
-    const generics=dictionary?["K","V"]:["T"], aggregate=dictionary?"{ [K]: V }":"{ T }";
+    const {source,dictionary,keyOnly}=use;
+    const generics=dictionary&&!keyOnly?["K","V"]:["T"];
+    const aggregate=keyOnly?"{ [T]: any }":dictionary?"{ [K]: V }":"{ T }";
     const sourceIndex=source.declarationIndex!;
     if(fn.genericParams){
       if(fn.genericParams.join(",")!==generics.join(",")||fn.paramTypes?.[sourceIndex]!==aggregate)continue;
-    }else if(generics.some(n=>usedTypes.has(n))||fn.paramTypes?.[sourceIndex]||fn.returnType!=="boolean")continue;
-    const signature=dictionary?"(value: V, key: K, dictionary: { [K]: V }) -> any":"(value: T, index: number, array: { T }) -> any";
+    }else if(generics.some(n=>usedTypes.has(n))||fn.paramTypes?.[sourceIndex]||returnType!=="boolean"&&returnType!=="number")continue;
+    const signature=keyOnly?"(item: T, set: { [T]: any }) -> any":dictionary?"(value: V, key: K, dictionary: { [K]: V }) -> any":"(value: T, index: number, array: { T }) -> any";
     const params=fn.paramTypes?.slice()??[];
     params[sourceIndex]=aggregate;
     params[b.declarationIndex]=optional?`(${signature})?`:signature;
     fn.genericParams=generics;
     fn.paramTypes=params;
+    fn.returnType=returnType;
     break;
   }
   return ast;

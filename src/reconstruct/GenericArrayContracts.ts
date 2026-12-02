@@ -98,7 +98,7 @@ export function recoverGenericArrayContracts(
     const d=b.declaration;
     if(d.kind==="local"&&d.names.length===1&&d.values.length===1)return element(d.values[0]!,depth+1);
   }
-  type DictResult="same"|"keys"|"values"|"entries"|"inverse"|"mapped";
+  type DictResult="same"|"keys"|"values"|"entries"|"inverse"|"mapped"|"membership";
   type Projection={input:LexicalBinding;mapper?:LexicalBinding;optional?:boolean;dictionary?:boolean;dictResult?:DictResult};
   function iteratorBinding(value:Expression):LexicalBinding|undefined {
     let expr=value;
@@ -114,6 +114,10 @@ export function recoverGenericArrayContracts(
   }
   function dictionaryProjection(key:Expression,value:Expression):Projection|undefined {
     const k=iteratorBinding(key),v=iteratorBinding(value);
+    if(k?.declarationIndex===0&&value.kind==="literal"&&value.value===true){
+      const input=iteratorSource(k,"pairs");
+      if(input)return {input,dictionary:true,dictResult:"membership"};
+    }
     if(!k||!v||k.declaration===undefined||k.declaration!==v.declaration)return;
     const original=k.declarationIndex===0&&v.declarationIndex===1;
     const inverted=k.declarationIndex===1&&v.declarationIndex===0;
@@ -250,7 +254,7 @@ export function recoverGenericArrayContracts(
     occupied.add(name);
     for(const {node} of [...b.reads,...b.writes]) planned.set(node,{...node,name});
   }
-  nameFormal(input,dictionary?"dictionary":"array");
+  nameFormal(input,dictionary?(dictResult==="membership"?"set":"dictionary"):"array");
   if(fn.kind==="function-decl"&&/^(?:slice|splice)$/.test(fn.name)&&!dictionary&&!mapper){
     const loops=new Set<Extract<Statement,{kind:"numeric-for"}>>();
     for(const {node} of input.reads){
@@ -281,16 +285,16 @@ export function recoverGenericArrayContracts(
   }
   if(planned.size)planned.set(fn.params,params);
   const paramTypes=fn.paramTypes?.slice()??[];
-  paramTypes[input.declarationIndex!]=dictionary?"{ [K]: V }":"{ T }";
+  paramTypes[input.declarationIndex!]=dictionary?(dictResult==="membership"?"{ [T]: any }":"{ [K]: V }"):"{ T }";
   if(mapper)paramTypes[mapper.declarationIndex!]=dictionary
     ? "(value: V, key: K, dictionary: { [K]: V }) -> (Y?, X?)"
     : `(value: T, index: number, array: { T }) -> U${optional?"?":""}`;
-  fn.genericParams=dictionary?(dictResult==="mapped"?["K","V","X","Y"]:["K","V"]):mapper?["T","U"]:["T"];
+  fn.genericParams=dictionary?(dictResult==="membership"?["T"]:dictResult==="mapped"?["K","V","X","Y"]:["K","V"]):mapper?["T","U"]:["T"];
   fn.paramTypes=paramTypes;
   if(copiesPack)fn.varargType="T";
   fn.returnType=dictionary
     ? dictResult==="keys"?"{ K }":dictResult==="values"?"{ V }"
-      :dictResult==="mapped"?"{ [K | X]: Y }":dictResult==="entries"?"{ [number]: { [number]: K | V } }":dictResult==="inverse"?"{ [V]: K }":"{ [K]: V }"
+      :dictResult==="membership"?"{ [T]: boolean }":dictResult==="mapped"?"{ [K | X]: Y }":dictResult==="entries"?"{ [number]: { [number]: K | V } }":dictResult==="inverse"?"{ [V]: K }":"{ [K]: V }"
     :mapper?"{ U }":"{ T }";
   return planned.size?replaceReferences(ast,planned):ast;
 }
