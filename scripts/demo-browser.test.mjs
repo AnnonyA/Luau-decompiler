@@ -105,24 +105,44 @@ test("static demo works under a repository subpath in Chromium", { timeout: 60_0
   await pressKey("ArrowRight");
   assert.equal(await evaluate('document.getElementById("sample-after").getAttribute("aria-selected")'), "true");
 
-  // Public pass counts and source similarity are separate measured claims.
-  const published = JSON.parse(await readFile(new URL("../benchmarks/results/rosetta-source-similarity-2026-11-27/comparison.json", import.meta.url), "utf8"));
+  // Current project scores and the independently tested engine are separate.
+  const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
   const benchmark = await evaluate(`({
-    headers: [...document.querySelectorAll('#benchmarks table thead th')].map(cell => cell.textContent.trim()),
-    rows: [...document.querySelectorAll('#benchmarks table tbody tr')].map(row => [...row.cells].map(cell => cell.textContent.trim()))
+    headers: [...document.querySelectorAll('#project-benchmarks thead th')].map(cell => cell.textContent.trim()),
+    rows: [...document.querySelectorAll('#project-benchmarks tbody tr')].map(row => [...row.cells].map(cell => cell.textContent.trim()))
   })`);
-  const passColumn = benchmark.headers.findIndex(label => /pass|behavior/i.test(label));
-  const similarityColumn = benchmark.headers.findIndex(label => /similarity/i.test(label));
-  assert.ok(passColumn >= 0 && similarityColumn >= 0 && passColumn !== similarityColumn);
-  assert.equal(benchmark.rows.length, 4);
-  for (const [tier, measured] of Object.entries(published.tiers)) {
-    const row = benchmark.rows.find(cells => cells[0].toLowerCase().replace(/[^a-z]/g, "") === tier.replace(/[^a-z]/g, ""));
-    assert.ok(row, `missing benchmark tier ${tier}`);
-    assert.ok(row[passColumn].replace(/[,\s]/g, "").includes(`${measured.score.passed}/${measured.score.total}`), tier);
-    assert.ok(row[similarityColumn].includes(`${measured.quality.similarity.toFixed(2)}%`), tier);
+  assert.deepEqual(benchmark.headers, ["Suite", "Behavior", "Source similarity"]);
+  assert.equal(benchmark.rows.length, 5);
+  const projectRows = [...readme.matchAll(/^\| (Quick|Full|Hard Quick|Hard Full|Obfuscated) \| \*\*([\d,]+\/[\d,]+) \([\d.]+%\)\*\* \| ([\d.]+%)/gm)];
+  assert.equal(projectRows.length, 5);
+  for (const [, name, count, similarity] of projectRows) {
+    const row = benchmark.rows.find(cells => cells[0].startsWith(name));
+    assert.ok(row, `missing benchmark tier ${name}`);
+    assert.ok(row[1].replace(/\s/g, "").includes(count), name);
+    assert.equal(row[2], similarity);
   }
+  assert.match(await evaluate('document.querySelector("#benchmarks").textContent'), /8209bed/);
+  assert.match(await evaluate('document.querySelector("#benchmarks a").href'), /rosetta\.wtf/);
+
+  const comparison = JSON.parse(await readFile(new URL("../web/assets/comparison/samples.json", import.meta.url), "utf8"));
+  await waitFor('!document.querySelector("#comparison-example").disabled');
+  const output = (engine) => evaluate(`document.getElementById("comparison-${engine}").textContent`);
+  const select = (id) => evaluate(`(()=>{const select = document.querySelector("#comparison-example");select.value = "${id}";select.dispatchEvent(new Event("change"));})()`);
+  const entries = Object.entries(comparison.samples);
+  assert.equal(entries.length, 2);
+  for (const [id, example] of entries) {
+    await select(id);
+    for (const engine of ["luvex", "tovek", "original"]) {
+      assert.equal((await output(engine)).trim(), example[engine].trim(), engine);
+    }
+    assert.match(await evaluate('document.querySelector("#comparison-bytecode").href'), new RegExp(id+"\\.luauc$"));
+  }
+  assert.equal(await evaluate('getComputedStyle(document.querySelector(".comparison-grid")).gridTemplateColumns.split(" ").length'), 2);
+  assert.equal(await evaluate(`[...document.querySelectorAll(".comparison-grid .comparison-code")].every(panel =>
+    panel.getBoundingClientRect().bottom <= document.querySelector(".comparison-evidence").getBoundingClientRect().top)`), true);
   await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+  assert.equal(await evaluate('getComputedStyle(document.querySelector(".comparison-grid")).gridTemplateColumns.split(" ").length'), 1);
   if (process.env.DEMO_SCREENSHOT) {
     const shot = await page("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
     await writeFile(process.env.DEMO_SCREENSHOT.replace(/\.png$/, "-landing-mobile.png"), Buffer.from(shot.data, "base64"));

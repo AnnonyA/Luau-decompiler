@@ -1,0 +1,36 @@
+{
+  "profile": "O1 / g2",
+  "compilerRevision": "9d7748a4f324213a18cb8283fa2a77c330225fa0",
+  "engineRevision": "87def7ccc9340faa9e94a0e1998e3906ea616d3c",
+  "tovekRevision": "6b03d8abf91ebb8d50cb0ae79573fee0f075ad80",
+  "compilerSha256": "9faae333b070d4034b4e281047bb0561a095a0b2c1d93f3ad5d086c108bd2c67",
+  "nativeVmSha256": "5408007431888f724f4acab8c6da4196e185bc785584ddf510f7429a0b24c19a",
+  "tovekBinarySha256": "4afc194eecbc0bd0ef65608dc376c4faaca4ef58b48e08c9bd0104ed3947cec4",
+  "note": "The same official bytecode was sent to both CLIs. Only the LUVEX timestamp header was removed. This is a demonstration, not a ranking or a performance benchmark.",
+  "samples": {
+    "player-labels": {
+      "sha256": "9efe4ac95ca2ab5f818878d6ccd9ab4f4069cdcf3cf09eee3264e449ba6f3318",
+      "original": "local function playerLabel(name: string, displayName: string): string\n    if displayName == name then\n        return name\n    end\n\n    return `{displayName} (@{name})`\nend\n\nlocal roster = {\n    { name = \"ada\", displayName = \"Ada\" },\n    { name = \"lin\", displayName = \"lin\" },\n}\n\nlocal labels = {}\nfor index, player in ipairs(roster) do\n    labels[index] = playerLabel(player.name, player.displayName)\nend\n\nprint(table.concat(labels, \" | \"))\n",
+      "luvex": "-- Luau bytecode version: 14 | Luau type version: 3\n\nlocal function playerLabel(name, displayName)\n    return if displayName == name then name else (\"%* (@%*)\"):format(displayName, name)\nend\n\nlocal list = {}\nfor key, value in ipairs({ { name = \"ada\", displayName = \"Ada\" }, { name = \"lin\", displayName = \"lin\" } }) do\n    list[key] = (true and playerLabel)(value.name, value.displayName)\nend\nprint(table.concat(list, \" | \"))\n",
+      "tovek": "local function playerLabel(name, displayName)\n\tif displayName == name then\n\t\treturn name\n\tend\n\n\treturn `{displayName} (@{name})`\nend\n\nlocal roster = {\n\t{ name = \"ada\", displayName = \"Ada\" },\n\t{ name = \"lin\", displayName = \"lin\" }\n}\n\nlocal labels = {}\n\nfor index, player in ipairs(roster) do\n\tlabels[index] = playerLabel(player.name, player.displayName)\nend\n\nprint(table.concat(labels, \" | \"))\n",
+      "expectedStdout": "Ada (@ada) | lin\n",
+      "observedStdout": {
+        "luvex": "Ada (@ada) | lin\n",
+        "tovek": "Ada (@ada) | lin\n"
+      },
+      "observation": "Both outputs match the original stdout"
+    },
+    "optional-return": {
+      "sha256": "7b190987e36481005a80c0eb8881d89741b3b18d5d6cfe6d59d62596d2782234",
+      "original": "local function forward(sample: string, ...)\n    local values = table.pack(...)\n    if sample == \"raw\" then\n        return table.unpack(values, 1, values.n)\n    end\n\n    return sample, table.unpack(values, 1, values.n)\nend\n\nlocal direct = table.pack(forward(\"raw\", false, nil, 17, nil))\nlocal labeled = table.pack(forward(\"tag\", false, nil, 17, nil))\nprint(direct.n, direct[1], direct[2], direct[3], direct[4])\nprint(labeled.n, labeled[1], labeled[2], labeled[3], labeled[4], labeled[5])\n",
+      "luvex": "-- Luau bytecode version: 14 | Luau type version: 3\n\nlocal function forward(p, ...)\n    local values = table.pack(...)\n    if p == \"raw\" then\n        return table.unpack(values, 1, values.n)\n    end\n    return p, table.unpack(values, 1, values.n)\nend\n\nlocal direct = table.pack(forward(\"raw\", false, nil, 17, nil))\nlocal labeled = table.pack(forward(\"tag\", false, nil, 17, nil))\nprint(direct.n, direct[1], direct[2], direct[3], direct[4])\nprint(labeled.n, labeled[1], labeled[2], labeled[3], labeled[4], labeled[5])\n",
+      "tovek": "local function forward(sample, ...)\n\tlocal values = table.pack(...)\n\n\tif sample == \"raw\" then\n\t\treturn table.unpack(values, 1, values.n)\n\tend\n\n\treturn sample, table.unpack(values, 1, values.n)\nend\n\nlocal direct = table.pack(forward(\"raw\", false, nil, 17, nil))\nlocal labeled = table.pack(forward(\"tag\", false, nil, 17, nil))\nprint(direct.n, direct[1], direct[2], direct[3], direct[4])\nprint(labeled.n, labeled[1], labeled[2], labeled[3], labeled[4], labeled[5])\n",
+      "expectedStdout": "4\tfalse\tnil\t17\tnil\n5\ttag\tfalse\tnil\t17\tnil\n",
+      "observedStdout": {
+        "luvex": "4\tfalse\tnil\t17\tnil\n5\ttag\tfalse\tnil\t17\tnil\n",
+        "tovek": "4\tfalse\tnil\t17\tnil\n5\ttag\tfalse\tnil\t17\tnil\n"
+      },
+      "observation": "Both outputs match the original stdout"
+    }
+  }
+}

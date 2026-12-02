@@ -489,3 +489,26 @@ code { font: inherit; }
   html { scroll-behavior: auto; }
   *, *::before, *::after { transition: none !important; }
 }
+
+/* Pinned decompiler comparison. Keep long source lines inside their panels. */
+.benchmark-intro > .benchmark-secondary { display: block; width: fit-content; margin-top: 12px; }
+.comparison-preview .preview-top { justify-content: flex-start; flex-wrap: wrap; gap: 12px; }
+.comparison-preview .sample-label { margin-left: auto; }
+.comparison-preview select { background: var(--surface, #15101e); color: inherit; border: 1px solid #57466a; border-radius: 8px; padding: 7px 10px; font: inherit; }
+.comparison-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.comparison-grid article { min-width: 0; }
+.comparison-grid article + article { border-left: 1px solid var(--line-soft); }
+.comparison-grid h3 { padding: 14px 18px; margin: 0; border-bottom: 1px solid var(--line-soft); display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 1rem; }
+.comparison-grid h3 a { font: .8rem var(--mono, monospace); }
+.comparison-code { min-width: 0; min-height: 0; max-height: 24rem; overflow: auto; }
+.comparison-grid .comparison-code { height: 21rem; }
+.comparison-evidence { padding: 16px 18px; border-top: 1px solid var(--line-soft); }
+.comparison-evidence p { margin: 0 0 12px; font-size: .875rem; overflow-wrap: anywhere; }
+.comparison-links { display: flex; flex-wrap: wrap; gap: 8px 22px; }
+.comparison-evidence .comparison-links { margin: 12px 0 0; }
+@media (max-width: 680px) {
+  .comparison-grid { grid-template-columns: minmax(0, 1fr); }
+  .comparison-grid article + article { border-left: 0; border-top: 1px solid var(--line-soft); }
+  .comparison-grid .comparison-code { height: 16rem; }
+  .comparison-preview .sample-label { margin-left: 0; }
+}

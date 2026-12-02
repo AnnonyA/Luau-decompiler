@@ -45,3 +45,28 @@ function select(name) {
 }
 buttons.forEach(button=>{button.addEventListener('click',()=>select(button.id.slice(7)));button.addEventListener('keydown',event=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){event.preventDefault();const target=event.key==='Home'?buttons[0]:event.key==='End'?buttons[1]:buttons.find(b=>b!==button);select(target.id.slice(7));target.focus();}});});
 select('after');
+
+const comparison = document.getElementById('comparison-example');
+const status = document.getElementById('comparison-status');
+async function loadComparison() {
+  try {
+    const response = await fetch(new URL('./comparison/samples.json', import.meta.url));
+    if (!response.ok) throw new Error('Comparison data is unavailable');
+    const {profile, samples} = await response.json();
+    function show() {
+      const sample = samples[comparison.value];
+      const outputs = {luvex: sample.luvex, tovek: sample.tovek, original: sample.original};
+      for (const [engine, output] of Object.entries(outputs)) {
+        renderCode(document.getElementById('comparison-'+engine), document.getElementById('comparison-'+engine+'-lines'), output);
+      }
+      document.getElementById('comparison-bytecode').href = new URL('./comparison/'+comparison.value+'.luauc', import.meta.url);
+      status.textContent = `Luau ${profile} · ${sample.observation} · SHA-256 ${sample.sha256.slice(0, 12)}…`;
+    }
+    comparison.addEventListener('change', show);
+    comparison.disabled = false;
+    show();
+  } catch {
+    status.textContent = 'The comparison could not load. Open the reproduction details for the recorded outputs.';
+  }
+}
+if (comparison) void loadComparison();
