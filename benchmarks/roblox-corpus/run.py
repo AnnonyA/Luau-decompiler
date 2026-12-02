@@ -105,6 +105,11 @@ def main():
     compiler_sha = sha(compiler.read_bytes())
     engine_rev = checked(["git","rev-parse","HEAD"],cwd=engine).decode().strip()
     engine_dirty = bool(checked(["git","status","--porcelain","--untracked-files=no"],cwd=engine))
+    harness_rev = checked(["git", "rev-parse", "HEAD"], cwd=REPO).decode().strip()
+    harness_files = [HERE / "corpus.json", HERE / "host.cpp", HERE / "run.py", HERE / "runtime.luau",
+                     *(HERE / "scenarios").glob("*.luau")]
+    harness_sha = sha(json.dumps([(p.relative_to(HERE).as_posix(), sha(p.read_bytes()))
+                                  for p in sorted(harness_files)], separators=(",", ":")).encode())
     runtime = (HERE / "runtime.luau").read_text()
     scenario_dir = HERE / "scenarios"
     def one(payload):
@@ -151,10 +156,8 @@ def main():
         name = f"O{o}g{g}"
         subset = [r for r in rows if r["profile"] == name]
         names = [f"{r['project']}/{r['file']}" for r in subset if r.get("bytecode_sha256")]
-        for project in LOCK["projects"]:
-            scenario_name = project.get("scenario")
-            if not scenario_name:
-                continue
+        for project, scenario_name in ((p, s) for p in LOCK["projects"] for s in
+                                       (p.get("scenarios") or ([p["scenario"]] if p.get("scenario") else []))):
             picked = scenario_dir / f"{scenario_name}.luau"
             if not picked.is_file():
                 scenarios.append({"scenario":scenario_name,"profile":name,"status":"not_tested","detail":"no scenario file"})
@@ -192,6 +195,7 @@ def main():
                 "exact_token_matches":sum(r["source_similarity"] == 100 for r in compiled)}
     report = {"schema":1,"engine_base_commit":engine_rev,"engine_dirty":engine_dirty,
               "engine_cli_sha256":sha((engine/"dist/cli.js").read_bytes()),"compiler_commit":LOCK["compiler"],
+              "harness_commit":harness_rev,"harness_sha256":harness_sha,
               "compiler_sha256":compiler_sha,"upstream":LOCK["projects"],
               "similarity_definition":"Luau compiler lexer; comments and whitespace excluded. 2 × exact longest common token subsequence divided by total token count; shape normalizes identifiers and simple literals. Scores cover syntactic round trips only.",
               "summary":summarize(rows),"by_project":{p["id"]:summarize([r for r in rows if r["project"]==p["id"]]) for p in LOCK["projects"]},

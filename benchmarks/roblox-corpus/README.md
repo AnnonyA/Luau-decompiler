@@ -22,11 +22,15 @@ not run Obfuscated or modify Rosetta.
   Luau lexer, ignoring whitespace and comments. Shape is measured separately
   with identifiers and simple literals normalized; neither is Rosetta's
   score. The report includes exact token matches and averages only successful
-  round trips. Optimization can erase source distinctions entirely.
+  round trips. Optimization can erase source distinctions entirely. With this
+  pinned compiler at O2g2, `return 7`, `return 1 + 6`, and
+  `local unused = 2; return 7` produce identical bytes. No engine can recover
+  all three different token streams from those bytes alone.
 - The lightweight host is **not Roblox Studio**. Replication, scheduling
   delays, physics, rendering and other engine-dependent behavior are outside
-  the scope of these assertions. Upstream TestEZ specs are round-tripped, not
-  counted as TestEZ execution. Some files have no runtime coverage at all.
+  the scope of these assertions. Nine upstream Rodux specs also execute under a small adapter that implements
+  only the matchers they use. This is not a full TestEZ or Studio run. Other
+  specs are round-tripped only; some files have no runtime coverage at all.
 
 ## Run
 

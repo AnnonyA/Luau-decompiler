@@ -122,6 +122,22 @@ return function(files, scenario, rootName, aliases)
     services.Players.LocalPlayer = localPlayer
     services.Players.PlayerRemoving = signal()
     function services.Players:GetPlayers() return {localPlayer} end
+    -- TableUtil imports these at load; JSON is outside the covered scenario.
+    services.HttpService = {}
+    local Random = {}
+    function Random.new(seed)
+        local n = math.floor(seed or 1) % 2147483647
+        if n == 0 then n = 1 end
+        local rng = {}
+        function rng:NextNumber(low, high)
+            n = n * 48271 % 2147483647
+            return (low or 0) + ((high or 1) - (low or 0)) * (n / 2147483647)
+        end
+        function rng:NextInteger(low, high)
+            return math.floor(self:NextNumber(low, high + 1))
+        end
+        return rng
+    end
     local game = {}
     function game:GetService(name) return assert(services[name], "unsupported Roblox service " .. name) end
     local function drain()
@@ -216,6 +232,7 @@ return function(files, scenario, rootName, aliases)
             game = game,
             task = task,
             debug = robloxDebug,
+            Random = Random,
             spawn = task.defer,
             wait = task.wait,
             delay = task.delay,

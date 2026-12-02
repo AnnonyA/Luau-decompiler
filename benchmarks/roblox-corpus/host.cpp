@@ -28,6 +28,19 @@ static int module(lua_State* L)
     if (!load(L, root + "/" + path + ".luac", "@" + path, 2)) lua_error(L);
     return 1;
 }
+// Match the standalone Luau REPL's bounded GC API for upstream weak tests.
+static int collect(lua_State* L)
+{
+    const std::string mode = luaL_optstring(L, 1, "collect");
+    if (mode == "count")
+    {
+        lua_pushinteger(L, lua_gc(L, LUA_GCCOUNT, 0));
+        return 1;
+    }
+    if (mode != "collect") luaL_error(L, "unsupported garbage collector operation");
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    return 0;
+}
 static int tokens(const char* filename)
 {
     std::ifstream file(filename, std::ios::binary);
@@ -70,6 +83,8 @@ int main(int argc, char** argv)
     luaL_openlibs(L);
     lua_pushcfunction(L, module, "loadFixture");
     lua_setglobal(L, "loadFixture");
+    lua_pushcfunction(L, collect, "collectgarbage");
+    lua_setglobal(L, "collectgarbage");
     luaL_sandbox(L);
     luaL_sandboxthread(L);
     const bool ok = load(L, argv[1], "@corpus", 0) && lua_pcall(L, 0, 0, 0) == 0;
