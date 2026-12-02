@@ -207,6 +207,15 @@ return function(files, scenario, rootName, aliases)
         -- Use the real module node for script.Parent and shared module identity.
         parent._children[alias[2]] = target
     end
+    local fixturePrint = print
+    local function observeScriptPrint(callback)
+        assert(type(callback) == "function", "expected a print witness")
+        fixturePrint = callback
+    end
+    local function link(parent, alias, target)
+        assert(target.Chunk, "alias does not name a corpus module")
+        parent._children[alias] = target
+    end
     local byRealm, loadingByRealm = {server = {}, client = {}}, {server = {}, client = {}}
     local visited, realm, shared = {}, "server", getfenv()
     local function setRealm(which)
@@ -239,6 +248,7 @@ return function(files, scenario, rootName, aliases)
             typeof = robloxTypeof,
             Instance = {new = function(className, parent) return newNode(className, className, parent) end},
             warn = function(...) emit("warn", ...) end,
+            print = function(...) fixturePrint(...) end,
             tick = function() return 0 end,
             workspace = newNode("Folder", "Workspace"),
         }, {__index = shared})
@@ -251,6 +261,7 @@ return function(files, scenario, rootName, aliases)
     scenario(nodeAt({rootName}), requireModule, emit, {
         game = game, task = task, flush = flush, drain = drain, signal = signal, services = services,
         newInstance = newNode, typeof = robloxTypeof, setRealm = setRealm, encode = encode,
+        link = link, observeScriptPrint = observeScriptPrint,
     })
     local names = {}
     for name in pairs(visited) do table.insert(names, name) end

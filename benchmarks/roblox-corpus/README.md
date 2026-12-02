@@ -29,7 +29,9 @@ not run Obfuscated or modify Rosetta.
 - The lightweight host is **not Roblox Studio**. Replication, scheduling
   delays, physics, rendering and other engine-dependent behavior are outside
   the scope of these assertions. Nine upstream Rodux specs also execute under a small adapter that implements
-  only the matchers they use. This is not a full TestEZ or Studio run. Other
+  only the matchers they use. The two upstream Knit play scripts execute in
+  the simulated server/client realms with real Comm and Promise. This is not
+  a full TestEZ or Studio run. Other
   specs are round-tripped only; some files have no runtime coverage at all.
 
 ## Run

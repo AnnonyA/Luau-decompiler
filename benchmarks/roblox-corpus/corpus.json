@@ -3,7 +3,7 @@
   "profiles": [[0,1],[0,2],[1,1],[1,2],[2,1],[2,2]],
   "projects": [
     {"id":"rodux","repo":"Roblox/rodux","revision":"734fcc6ae0969d3ac736e7c37851cc237b38c7a1","roots":["src"],"scenarios":["rodux","rodux-specs"]},
-    {"id":"knit","repo":"Sleitnick/Knit","revision":"ea8781abcbfba22dd14d34ca0cec6717708c6e62","roots":["."],"scenario":"knit"},
+    {"id":"knit","repo":"Sleitnick/Knit","revision":"ea8781abcbfba22dd14d34ca0cec6717708c6e62","roots":["."],"scenarios":["knit","knit-upstream"]},
     {"id":"promise","repo":"evaera/roblox-lua-promise","revision":"2c6f433903275e689ba1d48402d4a9d6fdc605a5","roots":["lib"],"scenario":"promise"},
     {"id":"goodsignal","repo":"stravant/goodsignal","revision":"99497c8cd6e5b50c5f4f12796d4ebc3e7dbf9d1f","roots":["src"],"scenario":"goodsignal"},
     {"id":"roact","repo":"Roblox/roact","revision":"1676d95c4886d51ee2b21bfcd55c6e50ece799e5","roots":["src"],"scenario":"roact"},

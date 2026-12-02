@@ -3052,7 +3052,14 @@ class SourceBuilder {
     // must assign the join binding, rather than disappear in a branch local.
     const definition = this.proto.instructions.find(insn => insn.pc === pending.startPc);
     const phi = definition ? this.phiBinding(pending.register, definition) : undefined;
-    const name = pending.name ?? phi ?? this.bindLocal(pending.register, pending.startPc, pending.role);
+    // NEWTABLE/DUPTABLE precedes the debug lifetime of a just-declared
+    // local. Look at its exact post-allocation boundary, not a later
+    // register reuse or an unrelated constructor-field instruction.
+    const afterAllocation = definition && definition.pc + definition.width;
+    const declarationStarts = afterAllocation !== undefined && this.proto.locals.some(local =>
+      local.register === pending.register && local.startPc === afterAllocation && local.endPc > afterAllocation);
+    const name = pending.name ?? phi ?? this.bindLocal(pending.register,
+      declarationStarts ? afterAllocation! : pending.startPc, pending.role);
     const assignment = phi === name && this.isDeclaredInScope(name);
     const aliases = assignment ? this.snapshotRegisterAliases(pending.register, name) : [];
     this.declareInScope(name);
