@@ -44,6 +44,7 @@ function visitStatement(statement: Statement, scopes: string[][], loopDepth: num
       visitExpr(statement.value, scopes, failures);
       break;
     case "function-decl":
+      validateGenerics(statement.genericParams, failures);
       if (statement.local) {
         declare(statement.name, scopes, failures);
       }
@@ -168,6 +169,7 @@ function visitExpr(expression: Expression, scopes: string[][], failures: Validat
       }
       break;
     case "function-expr":
+      validateGenerics(expression.genericParams, failures);
       scopes.push([]);
       for (const param of expression.params) {
         declare(param, scopes, failures);
@@ -207,4 +209,15 @@ function declare(name: string, scopes: string[][], failures: ValidationFailure[]
 
 function isValidName(name: string): boolean {
   return isValidIdentifier(name);
+}
+
+function validateGenerics(names: readonly string[] | undefined, failures: ValidationFailure[]): void {
+  if (!names) return;
+  const seen = new Set<string>();
+  for (const name of names) {
+    if (!isValidIdentifier(name) || seen.has(name)) {
+      failures.push({ code: "ast-generic-identifier", message: `Invalid or duplicate generic type parameter: ${name}` });
+    }
+    seen.add(name);
+  }
 }

@@ -1,0 +1,68 @@
+import {createHash} from "node:crypto";
+import {execFileSync} from "node:child_process";
+import {mkdtempSync,readFileSync,rmSync,writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {decompile} from "../src/decompile.ts";
+import {expect,it} from "vitest";
+import {block,chunk,ident,lit,type Expression,type Statement} from "../src/ast/Ast.ts";
+import {validateAst} from "../src/ast/AstValidator.ts";
+import {printLuau} from "../src/print/LuauPrinter.ts";
+import {recoverGenericArrayContracts} from "../src/reconstruct/GenericArrayContracts.ts";
+
+const element=(array="array"):Expression=>({kind:"index",table:ident(array),key:ident("i")});
+const length:Expression={kind:"unary",op:"#",argument:ident("array")};
+const invocation=(object:string,member:string,args:Expression[]):Statement=>({
+  kind:"expression-stmt",expression:{kind:"call",callee:{kind:"property",object:ident(object),name:member},args,open:false},
+});
+const append=(value:Expression)=>invocation("table","insert",[ident("output"),value]);
+const make=(stores:Statement[]=[append(element())],extra:Statement[]=[])=>chunk([{
+  kind:"function-decl",local:true,name:"copySlice",params:["array","other"],isVararg:false,body:block([
+    {kind:"local",names:["output"],values:[{kind:"table",fields:[]}]},
+    {kind:"numeric-for",name:"i",start:lit(1),stop:length,body:block(stores)},
+    ...extra,{kind:"return",values:[ident("output")]},
+  ]),
+},{kind:"return",values:[ident("copySlice")]}]);
+it("presents one preserved generic element type across a fresh returned array",()=>{
+  const result=recoverGenericArrayContracts(make());
+  expect(validateAst(result)).toEqual([]);
+  expect(printLuau(result)).toContain("copySlice<T>(array: { T }, other): { T }");
+});
+it("does not invent a type relation for injected, mixed or escaped values",()=>{
+  for(const ast of [
+    make([append(lit(1))]),
+    make([append(element()),append(element("other"))]),
+    make(undefined,[invocation("unknown","pack",[ident("output")])]),
+    make(undefined,[{kind:"local",names:["inner"],values:[lit(2)],types:["T"]}]),
+  ])expect(printLuau(recoverGenericArrayContracts(ast))).not.toContain("copySlice<T>");
+});
+
+const bytes=(name:string)=>readFileSync(new URL(`./fixtures/generic-array-contract/${name}`,import.meta.url));
+const native=process.env.LUVEX_NATIVE_LUAU;
+it("pins the exact six compiler inputs for the generic array contract",()=>{
+  for(const line of bytes("sha256.txt").toString().trim().split("\n")){
+    const [hash,name]=line.split("  ");
+    expect(createHash("sha256").update(bytes(name!)).digest("hex")).toBe(hash);
+  }
+});
+it.each([0,1,2].flatMap(o=>[1,2].map(g=>({o,g}))))("preserves projection order, identity and nil holes at O$o g$g",({o,g})=>{
+  const input=bytes(`O${o}g${g}.luauc`);
+  const r=decompile(input,{opcodeEncoding:"official"});
+  const off=decompile(input,{opcodeEncoding:"official",typeAnnotations:"off"});
+  if(!r.ok||!off.ok)throw Error("fixture");
+  expect(r.validation).toEqual([]);
+  expect(r.source).toMatch(/copySlots<T>\(\w+: \{ T \}\): \{ T \}/);
+  expect(off.source).not.toContain("copySlots<T>");
+  if(!native)return;
+  const dir=mkdtempSync(join(tmpdir(),"luvex-array-contract-"));
+  try{
+    writeFileSync(join(dir,"run.luau"),bytes("run.luau"));
+    const run=(subject:Buffer|string)=>{
+      writeFileSync(join(dir,"subject.luau"),subject);
+      return execFileSync(native,[`-O${o}`,`-g${g}`,join(dir,"run.luau")],{encoding:"utf8",timeout:5000});
+    };
+    const original=run(bytes("original.luau"));
+    expect(original).toBe("length,1,2,3\ttrue\ttrue\tend\n");
+    expect(run(r.source)).toBe(original);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});

@@ -1,5 +1,6 @@
 import { annotateNativeFormals } from "./reconstruct/NativeFormalTypes.js";
 import { restoreDebugShadowNames } from "./reconstruct/DebugShadowNames.js";
+import { recoverGenericArrayContracts } from "./reconstruct/GenericArrayContracts.js";
 import { recoverQualifiedModuleNames } from "./reconstruct/QualifiedModuleNames.js";
 import { recoverInterpolationParameterNames } from "./reconstruct/InterpolationParameterNames.js";
 import { recoverTestContextNames } from "./reconstruct/TestContextNames.js";
@@ -207,7 +208,8 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       roles = recoverQualifiedModuleNames(roles, debugNames);
     }
     const defaults = options.ifExpressions === false ? roles : recoverScalarDefaultValues(roles);
-    const ast = recoverCommonTerminalTails(defaults);
+    const structured = recoverCommonTerminalTails(defaults);
+    const ast = options.typeAnnotations === "off" ? structured : recoverGenericArrayContracts(structured);
     const validation = validateAst(ast);
     for (const failure of validation) {
       diagnostics.error(failure.code, failure.message);

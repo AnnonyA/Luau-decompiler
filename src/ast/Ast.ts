@@ -68,6 +68,7 @@ export interface FunctionDeclaration {
   params: string[];
   /** Original slot-zero formal name at prototype entry, before uniquing. */
   firstParameterDebugName?: string;
+  genericParams?: string[];
   paramTypes?: Array<string | undefined>;
   returnType?: string;
   isVararg: boolean;
@@ -252,6 +253,7 @@ export interface FunctionExpression {
   params: string[];
   /** Original slot-zero formal name at prototype entry, before uniquing. */
   firstParameterDebugName?: string;
+  genericParams?: string[];
   paramTypes?: Array<string | undefined>;
   returnType?: string;
   isVararg: boolean;

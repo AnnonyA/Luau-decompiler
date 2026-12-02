@@ -1,0 +1,132 @@
+import {analyzeBindings,type LexicalBinding} from "../analysis/Bindings.js";
+import type {Chunk,Expression,Statement} from "../ast/Ast.js";
+
+type Node=Expression|Statement;
+type Call=Extract<Expression,{kind:"call"}>;
+
+/** Present a generic input/output relation only when every member of a fresh
+ * returned array comes from one formal's numeric traversal. This runs after
+ * all runtime recovery. Type names never become optimizer evidence. */
+export function recoverGenericArrayContracts(ast:Chunk):Chunk {
+  const top=ast.body.statements.at(-1);
+  if(top?.kind!=="return"||top.values.length!==1)return ast;
+  const {bindings,globals,globalWrites}=analyzeBindings(ast.body);
+  if(globalWrites.has("table")||globalWrites.has("ipairs")||
+    ["getfenv","setfenv","_G","rawset"].some(n=>globals.has(n)))return ast;
+  const owners=new Map<object,LexicalBinding|null>();
+  for(const b of bindings)for(const {node} of [...b.reads,...b.writes]){
+    if(!owners.has(node))owners.set(node,b);
+    else if(owners.get(node)!==b)owners.set(node,null);
+  }
+  const returned=top.values[0]!;
+  const exported=returned.kind==="identifier"?owners.get(returned):undefined;
+  const candidate=returned.kind==="function-expr"?returned:exported&&!exported.writes.length?exported.declaration:undefined;
+  if(!candidate||(candidate.kind!=="function-expr"&&candidate.kind!=="function-decl")||candidate.isVararg||
+    candidate.returnType||candidate.genericParams?.length)return ast;
+  const fn=candidate;
+  const last=fn.body.statements.at(-1);
+  if(last?.kind!=="return"||last.values.length!==1)return ast;
+  const out=owners.get(last.values[0]!),d=out?.declaration;
+  if(!out||out.scope!==fn.body||out.captured||out.writes.length||d?.kind!=="local"||
+    d.names.length!==1||d.values.length!==1||d.values[0]?.kind!=="table"||
+    d.values[0].fields.length)return ast;
+  const parents=new Map<object,Node>(), ambiguous=new Set<object>();
+  const returns:Extract<Statement,{kind:"return"}>[]=[];
+  let tableWrites=false;
+  function hasTypeConflict(value:unknown):boolean {
+    if(!value||typeof value!=="object")return false;
+    for(const [key,child] of Object.entries(value)){
+      if(key==="types"||key==="paramTypes"||key==="returnType"||key==="genericParams"){
+        const list=Array.isArray(child)?child:[child];
+        if(list.some(t=>typeof t==="string"&&/\bT\b/.test(t)))return true;
+      }else if(hasTypeConflict(child))return true;
+    }
+    return false;
+  }
+  if(hasTypeConflict(fn))return ast;
+  function isTableField(e:Expression):boolean {
+    const base=e.kind==="index"?e.table:e.kind==="property"?e.object:undefined;
+    return base?.kind==="identifier"&&base.name==="table"&&!owners.has(base);
+  }
+  function visit(value:unknown,parent?:Node):void{
+    if(!value||typeof value!=="object")return;
+    if(Array.isArray(value)){value.forEach(child=>visit(child,parent));return;}
+    if(parent){
+      if(parents.has(value)&&parents.get(value)!==parent)ambiguous.add(value);
+      else parents.set(value,parent);
+    }
+    const n=value as Node;
+    if((n.kind==="function-decl"||n.kind==="function-expr")&&n!==fn)return;
+    if(n.kind==="return")returns.push(n);
+    if(n.kind==="assign"&&n.targets.some(isTableField)||n.kind==="compound-assign"&&isTableField(n.target))tableWrites=true;
+    for(const child of Object.values(value))visit(child,typeof n.kind==="string"?n:parent);
+  }
+  visit(fn);
+  if(tableWrites||returns.some(r=>r.values.length!==1||owners.get(r.values[0]!)!==out))return ast;
+  function formal(b:LexicalBinding|null|undefined):LexicalBinding|undefined{
+    if(b&&b.declaration===fn&&b.scope===fn.body&&b.declarationIndex!==undefined&&
+      !b.writes.length&&!b.captured&&!fn.paramTypes?.[b.declarationIndex])return b;
+  }
+  function iteratorSource(b:LexicalBinding):LexicalBinding|undefined{
+    const loop=b.declaration;
+    if(loop.kind!=="generic-for"||loop.iterators.length!==1)return;
+    const iter=loop.iterators[0]!;
+    if(iter.kind!=="call"||iter.open||iter.args.length!==1||iter.callee.kind!=="identifier"||
+      iter.callee.name!=="ipairs"||owners.has(iter.callee))return;
+    return formal(owners.get(iter.args[0]!));
+  }
+  function numericKey(e:Expression,output=false):boolean{
+    if(e.kind==="literal")return typeof e.value==="number"&&Number.isInteger(e.value)&&e.value>=1;
+    if(e.kind==="identifier"){
+      const b=owners.get(e);
+      return !!b&&!b.writes.length&&(b.declaration.kind==="numeric-for"||
+        b.declarationIndex===0&&!!iteratorSource(b));
+    }
+    const length=(v:Expression)=>v.kind==="unary"&&v.op==="#"&&owners.get(v.argument)===out;
+    return output&&e.kind==="binary"&&e.op==="+"&&length(e.left)&&e.right.kind==="literal"&&e.right.value===1;
+  }
+  function element(e:Expression,depth=0):LexicalBinding|undefined{
+    if(depth>8)return;
+    if(e.kind==="paren")return element(e.expression,depth+1);
+    if(e.kind==="index"&&numericKey(e.key))return formal(owners.get(e.table));
+    if(e.kind!=="identifier")return;
+    const b=owners.get(e);
+    if(!b||b.writes.length||b.captured)return;
+    if(b.declarationIndex===1)return iteratorSource(b);
+    const d=b.declaration;
+    if(d.kind==="local"&&d.names.length===1&&d.values.length===1)return element(d.values[0]!,depth+1);
+  }
+  let input:LexicalBinding|undefined;
+  let stores=0;
+  const insert=(call:Call,node:Expression):Expression|undefined=>{
+    const c=call.callee;
+    if(call.open||call.args.length!==2||call.args[0]!==node||c.kind!=="property"||
+      c.name!=="insert"||c.object.kind!=="identifier"||c.object.name!=="table"||owners.has(c.object))return;
+    if(parents.get(call)?.kind!=="expression-stmt")return;
+    return call.args[1];
+  };
+  for(const ref of out.reads){
+    const {node}=ref,p=parents.get(node);
+    if(!p||ambiguous.has(node)||owners.get(node)!==out)return ast;
+    if(p.kind==="return"&&p.values[0]===node)continue;
+    if(p.kind==="unary"&&p.op==="#"&&p.argument===node)continue;
+    let value:Expression|undefined;
+    if(p.kind==="call")value=insert(p,node);
+    else if(p.kind==="index"&&p.table===node&&numericKey(p.key,true)){
+      const write=parents.get(p);
+      if(write?.kind==="assign"&&write.targets.length===1&&write.targets[0]===p&&write.values.length===1)
+        value=write.values[0];
+    }
+    const origin=value&&element(value);
+    if(!origin||input&&input!==origin)return ast;
+    input=origin;
+    stores++;
+  }
+  if(!stores||!input)return ast;
+  const paramTypes=fn.paramTypes?.slice()??[];
+  paramTypes[input.declarationIndex!]="{ T }";
+  fn.genericParams=["T"];
+  fn.paramTypes=paramTypes;
+  fn.returnType="{ T }";
+  return ast;
+}
