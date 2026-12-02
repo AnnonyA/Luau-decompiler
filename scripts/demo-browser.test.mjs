@@ -138,6 +138,8 @@ test("static demo works under a repository subpath in Chromium", { timeout: 60_0
     assert.match(await evaluate('document.querySelector("#comparison-bytecode").href'), new RegExp(id+"\\.luauc$"));
   }
   assert.equal(await evaluate('getComputedStyle(document.querySelector(".comparison-grid")).gridTemplateColumns.split(" ").length'), 2);
+  assert.equal(await evaluate(`[...document.querySelectorAll(".comparison-grid .comparison-code")].every(panel =>
+    panel.getBoundingClientRect().bottom <= document.querySelector(".comparison-evidence").getBoundingClientRect().top)`), true);
   await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
   assert.equal(await evaluate('getComputedStyle(document.querySelector(".comparison-grid")).gridTemplateColumns.split(" ").length'), 1);
