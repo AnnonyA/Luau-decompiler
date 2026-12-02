@@ -1,4 +1,4 @@
-import type {Block,Chunk,Expression} from '../ast/Ast.js';
+import type {Chunk,Expression} from '../ast/Ast.js';
 import {analyzeBindings,replaceReferences,type LexicalBinding} from '../analysis/Bindings.js';
 import {Opcode} from '../decode/Opcode.js';
 import type {BytecodeModule} from '../decode/Prototype.js';
@@ -10,7 +10,7 @@ import {isValidIdentifier} from './Naming.js';
 export function recoverDetachedLocalSpellings(ast:Chunk,module:BytecodeModule):Chunk {
   const shape=(s:string)=>s.replace(/_/g,'').toLowerCase();
   const retained=new Set<string>();
-  const pool=new Set(module.strings.filter(s=>(s.length>=4||s==="i"||s==="k"||s==="v"||s==="key"||s==="acc"||s==="sum")&&s.length<=80&&isValidIdentifier(s)));
+  const pool=new Set(module.strings.filter(s=>s.length>=4&&s.length<=80&&isValidIdentifier(s)));
   for(const p of module.prototypes){
     if(p.debugName)pool.delete(p.debugName);
     // Only question valid-looking labels when this prototype demonstrably
@@ -93,60 +93,11 @@ export function recoverDetachedLocalSpellings(ast:Chunk,module:BytecodeModule):C
       !['table','string','math','buffer','utf8','bit32','coroutine','task','Vector3','CFrame','Instance'].includes(e.name))return;
     return e.name+'_'+parts.join('_');
   }
-  const loopBlocks=new Set<Block>();
-  const work:unknown[]=[ast.body];
-  for(let fuel=160_000;work.length&&fuel>0;--fuel){
-    const node=work.pop();
-    if(!node||typeof node!=='object')continue;
-    const record=node as {kind?:string;body?:Block};
-    if(record.body&&['numeric-for','generic-for','while','repeat'].includes(record.kind??''))loopBlocks.add(record.body);
-    work.push(...Object.values(node));
-  }
-  if(work.length)return ast;
-  function isAdditiveWrite(b:LexicalBinding, ref:LexicalBinding['writes'][number]):boolean{
-    const {node,statement}=ref;
-    if(ref.declarationRoot||owners.get(node)!==b)return false;
-    if(statement.kind==='compound-assign')return statement.op==='+'&&statement.target===node;
-    if(statement.kind!=='assign'||statement.targets.length!==1||statement.targets[0]!==node||statement.values.length!==1)return false;
-    const value=statement.values[0]!;
-    return value.kind==='binary'&&value.op==='+'&&owners.get(value.left)===b;
-  }
   const eligible=new Map<string,LexicalBinding|null>();
   for(const b of bindings){
     const d=b.declaration;
-    // A numeric induction slot proves loop ownership, not the ownership
-    // of a detached string. Even one prototype may contain an unrelated
-    // scalar named 'i'. Keep the normal rendering without a debug link.
-    if(d.kind==='numeric-for')continue;
-    if(d.kind==='generic-for'){
-      const iter=d.iterators[0],slot=b.declarationIndex;
-      if(d.iterators.length!==1||iter?.kind!=='call'||iter.open||iter.args.length!==1||
-        iter.callee.kind!=='identifier'||owners.has(iter.callee)||globalWrites.has(iter.callee.name)||
-        !['pairs','ipairs'].includes(iter.callee.name)||slot===undefined||slot>1||
-        retained.has(b.name)||b.captured||b.writes.length||!b.reads.length||
-        b.reads.some(r=>r.declarationRoot||owners.get(r.node)!==b))continue;
-      const isIndex=slot===0&&iter.callee.name==='ipairs';
-      const long=slot===1?'value':isIndex?'index':'key';
-      const short=slot===1?'v':isIndex?'i':'k';
-      const fallback=slot===1?/^(?:value|item|entry)\d*$/:isIndex?/^index\d*$/:/^(?:key|list|item|entry)\d*$/;
-      if(!fallback.test(b.name)||pool.has(long)||!pool.has(short)||occupied.has(short))continue;
-      eligible.set(short,eligible.has(short)?null:b);
-      continue;
-    }
-    if(d.kind==='local'&&d.names.length===1&&d.values.length===1&&
-      d.values[0]?.kind==='literal'&&d.values[0].value===0&&
-      /^(?:value|result|total|sum|count|accumulator)\d*$/.test(b.name)&&!retained.has(b.name)&&
-      !pool.has(b.name)&&!b.captured&&b.writes.length&&b.reads.length&&
-      b.reads.every(r=>!r.declarationRoot&&owners.get(r.node)===b)&&
-      b.writes.every(r=>isAdditiveWrite(b,r))&&b.writes.some(r=>loopBlocks.has(r.scope))&&
-      b.reads.some(r=>r.scope===b.scope&&(r.statement.kind==='return'||r.statement.kind==='expression-stmt'))){
-      const possible=['acc','sum','total','accumulator'].filter(name=>pool.has(name)&&!occupied.has(name));
-      if(possible.length===1){
-        const name=possible[0]!;
-        eligible.set(name,eligible.has(name)?null:b);
-        continue;
-      }
-    }
+    // An iterator or update pattern identifies a data-flow role, not the
+    // owner of a detached name. Only corroborated initializer roles apply.
     const slot=b.declarationIndex;
     if(d.kind!=='local'||d.names.length!==d.values.length||slot===undefined||
       d.names[slot]!==b.name||!d.values[slot]||b.writes.length||
@@ -187,7 +138,7 @@ export function recoverDetachedLocalSpellings(ast:Chunk,module:BytecodeModule):C
   const renamed=new Map<object,object>();
   for(const [name,b] of eligible){
     if(!b||typeWords.has(name)||typeWords.has(b.name))continue;
-    if((b.declaration.kind==='local'||b.declaration.kind==='generic-for')&&b.declarationIndex!==undefined){
+    if(b.declaration.kind==='local'&&b.declarationIndex!==undefined){
       const old=b.declaration.names;
       const next=(renamed.get(old) as string[]|undefined)??old.slice();
       next[b.declarationIndex]=name;
