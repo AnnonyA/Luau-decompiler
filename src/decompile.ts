@@ -1,3 +1,4 @@
+import { restoreLinkedClosureNames } from "./reconstruct/LinkedClosureNames.js";
 import { recoverDetachedLocalSpellings } from "./reconstruct/DetachedLocalSpellings.js";
 import { normalizeControlFlow } from "./decode/NormalizeControlFlow.js";
 import { applyOptionalRewrites } from "./reconstruct/OptionalRewrites.js";
@@ -179,6 +180,13 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     const evidenced=recoverFunctionEvidence(contextual,options);
     const named=(!options.nameCasing||options.nameCasing==="preserve")?recoverDetachedLocalSpellings(evidenced,decoded.module):evidenced;
     const ast = boundLocalLifetimes(styleLocalNames(named, options), options);
+    // Stripped local ranges can still leave named prototypes, but when the
+    // raw module carries conflicting/fabricated ranges, abstain rather than
+    // treating normalized labels as confirmed names after discarded ranges.
+    if ((!options.nameCasing || options.nameCasing === "preserve") &&
+        decoded.module.prototypes.every(p => p.locals.length === 0 && p.upvalueNames.length === 0)) {
+      restoreLinkedClosureNames(ast, reconstructionModule);
+    }
     const validation = validateAst(ast);
     for (const failure of validation) {
       diagnostics.error(failure.code, failure.message);
