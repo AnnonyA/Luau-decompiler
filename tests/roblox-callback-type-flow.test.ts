@@ -116,3 +116,26 @@ for (const typeAnnotations of ['functions', 'useful', 'off'] as const) {
     if (!typed) expect(source).not.toMatch(/:\s*(?:Players?|string)\b/);
   });
 }
+
+it.each(["unoccupied", "local collision", "captured name"] as const)(
+  "keeps callback argument identities when suggesting a conventional name (%s)", variant => {
+    const callbackStart: Statement[] = variant === "unoccupied" ? [] : [
+      ...(variant === "local collision" ? [{kind: 'local' as const, names: ['player'], values: [call('makeHandler')]}] : []),
+      statement(call('consume', ident('player'))),
+    ];
+    const ast = registration({receiver: ident('customEmitter'), callbackParam: 'value', callbackStart});
+    const output = printLuau(cleanupAst(ast, {typeAnnotations: 'off', ifExpressions: false, earlyReturn: false,
+      interpolatedStrings: false, mathConstants: false, foldSingleUseTemps: false}));
+    const param = output.match(/PlayerAdded:Connect\(function\((\w+)\)/)?.[1];
+    expect(param).toBeDefined();
+    expect(output).toContain(`formatName(${param})`);
+    if (variant === "unoccupied") expect(param).toBe("player");
+    else {
+      expect(param).not.toBe("player");
+      const other = variant === "local collision" ? output.match(/local (\w+) = makeHandler\(\)/)?.[1] : "player";
+      expect(other).toBeDefined();
+      expect(other).not.toBe(param);
+      expect(output).toContain(`consume(${other})`);
+    }
+  },
+);

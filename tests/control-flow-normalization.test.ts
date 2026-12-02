@@ -256,3 +256,79 @@ describe("reconstruction control-flow normalization", () => {
     expect(normalized.prototypes[0]!.instructions.find(i => i.opcode === Opcode.LOADN)?.d).toBe(37);
   });
 });
+
+it.each(["known numbers", "unknown divisor", "unordered"] as const)(
+  "uses division facts only for primitive operands and retains the live result (%s)", variant => {
+    const { normalized } = normalize([
+      variant !== "unknown divisor" ? ad(Opcode.LOADN, 0, variant === "unordered" ? 0 : 2) : abc(Opcode.NOP, 0),
+      ad(Opcode.LOADN, 1, 0),
+      abc(Opcode.DIV, 2, 1, 0),
+      ad(Opcode.JUMPIFNOT, 2, 1),
+      abc(Opcode.RETURN, 2, 2),
+      abc(Opcode.RETURN, 0, 1),
+    ], {numParams: 1});
+    const p = normalized.prototypes[normalized.mainProtoId]!;
+    expect(p.instructions.some(i => i.opcode === Opcode.DIV)).toBe(true);
+    expect(p.instructions.some(i => i.opcode === Opcode.JUMPIFNOT)).toBe(variant !== "known numbers");
+  },
+);
+
+it.each(["same", "different literal", "different polarity"] as const)(
+  "joins a constant numeric-loop exit test only when both routes compare identically (%s)", variant => {
+    const { normalized } = normalize([
+      ad(Opcode.LOADN, 2, 1), ad(Opcode.LOADN, 0, 4), ad(Opcode.LOADN, 1, 1),
+      ad(Opcode.FORNPREP, 0, 5), abc(Opcode.MOVE, 5, 2), ad(Opcode.FORNLOOP, 0, -2),
+      ad(Opcode.JUMPXEQKN, 4, 6), 0, ad(Opcode.JUMP, 0, 3),
+      ad(Opcode.JUMPXEQKN, 4, 3),
+      variant === "different literal" ? 1 : variant === "different polarity" ? 0x80000000 : 0,
+      ad(Opcode.JUMP, 0, 0), abc(Opcode.RETURN, 5, 2), abc(Opcode.RETURN, 4, 2),
+    ], { numParams: 5, constants: [{ kind: "number", value: 3 }, { kind: "number", value: 7 }] });
+    expect(normalized.prototypes[normalized.mainProtoId]!.instructions.filter(
+      op => op.opcode === Opcode.JUMPXEQKN)).toHaveLength(variant === "same" ? 1 : 2);
+  },
+);
+
+it.each(["fresh through an adapter", "alternate table", "intervening write"] as const)(
+  "uses a table length fact only before the fresh table can be populated or substituted (%s)", variant => {
+    const { normalized } = normalize([
+      variant === "alternate table" ? ad(Opcode.JUMPIF, 0, 4) : abc(Opcode.NOP, 0),
+      abc(Opcode.NEWTABLE, 1), 0,
+      variant === "intervening write" ? abc(Opcode.SETTABLEN, 0, 1, 0) : ad(Opcode.JUMP, 0, 1),
+      variant === "intervening write" ? abc(Opcode.NOP, 0) : abc(Opcode.RETURN, 0, 1),
+      abc(Opcode.LENGTH, 2, 1), ad(Opcode.JUMPXEQKN, 2, 2), 0,
+      abc(Opcode.RETURN, 0, 2), abc(Opcode.RETURN, 1, 2),
+    ], {numParams: 2, constants: [{kind: "number", value: 0}]});
+    const p = normalized.prototypes[normalized.mainProtoId]!;
+    expect(p.instructions.some(i => i.opcode === Opcode.JUMPXEQKN)).toBe(variant !== "fresh through an adapter");
+  },
+);
+
+it.each(["same", "different scratch", "different comparison"] as const)(
+  "shares a copied loop exit that prepares the same nil comparison (%s)", variant => {
+    const other = variant === "different scratch" ? 7 : 6;
+    const { normalized } = normalize([
+      ad(Opcode.LOADN, 2, 1), ad(Opcode.LOADN, 0, 4), ad(Opcode.LOADN, 1, 1),
+      ad(Opcode.FORNPREP, 0, 6), abc(Opcode.MOVE, 5, 2), ad(Opcode.FORNLOOP, 0, -2),
+      abc(Opcode.LOADNIL, 6), ad(Opcode.JUMPIFEQ, 4, 7), 6, ad(Opcode.JUMP, 0, 4),
+      abc(Opcode.LOADNIL, other),
+      ad(variant === "different comparison" ? Opcode.JUMPIFNOTEQ : Opcode.JUMPIFEQ, 4, 3), other,
+      ad(Opcode.JUMP, 0, 0), abc(Opcode.RETURN, 5, 2), abc(Opcode.RETURN, 4, 2),
+    ], {numParams: 5});
+    const p = normalized.prototypes[normalized.mainProtoId]!;
+    expect(p.instructions.filter(i => i.opcode === Opcode.JUMPIFEQ ||
+      i.opcode === Opcode.JUMPIFNOTEQ)).toHaveLength(variant === "same" ? 1 : 2);
+  },
+);
+
+it.each(["same primitive values", "unknown operand"] as const)(
+  "uses unordered truth only when both joined numeric lanes prove the quotient (%s)", variant => {
+    const { normalized } = normalize([
+      ad(Opcode.JUMPIFNOT, 0, 3), ad(Opcode.LOADN, 2, 0), ad(Opcode.LOADN, 3, 0), ad(Opcode.JUMP, 0, 2),
+      ad(Opcode.LOADN, 2, 0), variant === "unknown operand" ? abc(Opcode.MOVE, 3, 1) : ad(Opcode.LOADN, 3, 0),
+      abc(Opcode.DIV, 4, 2, 3), ad(Opcode.JUMPIFNOT, 4, 1), abc(Opcode.RETURN, 4, 2), abc(Opcode.RETURN, 0, 1),
+    ], {numParams: 2});
+    const p = normalized.prototypes[normalized.mainProtoId]!;
+    expect(p.instructions.some(i => i.opcode === Opcode.JUMPIFNOT && i.a === 4)).toBe(variant === "unknown operand");
+    expect(p.instructions.some(i => i.opcode === Opcode.DIV)).toBe(true);
+  },
+);

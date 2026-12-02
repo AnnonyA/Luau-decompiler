@@ -20,6 +20,7 @@ import { CaptureType, Opcode, isFastCall } from "../decode/Opcode.js";
 import type { BytecodeModule, Prototype } from "../decode/Prototype.js";
 import type { Diagnostic } from "../diagnostics.js";
 import { buildSsa, type SsaFunction } from "../ssa/SsaBuilder.js";
+import { openTailsAt } from "../dataflow/OpenTails.js";
 import { computeLiveness, type Liveness } from "../dataflow/Liveness.js";
 import { NameAllocator, debugNameAt, isValidIdentifier, parameterNames } from "./Naming.js";
 import { repeatedArithmeticRegion } from "./RepeatedArithmetic.js";
@@ -278,6 +279,9 @@ function moduleNameAllocator(module: BytecodeModule): NameAllocator {
     }
     for (const constant of prototype.constants) {
       if (constant.kind === "import" && constant.path[0]) globals.add(constant.path[0]);
+      // Native vector literals are reconstructed as calls even when the
+      // namespace is absent from the original module's global inventory.
+      if (constant.kind === "vector") globals.add("vector");
     }
   }
   return new NameAllocator(globals, functionNames, new NameAllocator());
@@ -793,6 +797,13 @@ class SourceBuilder {
         visited.add(this.loopVisitKeys.get(loop)!);
         statements.push(...this.emitLoop(loop, visited));
         current = this.loopFollow(loop);
+        if (activeLoop && loop !== activeLoop && current === activeLoop.header &&
+            current !== requestedStop && current !== stop) {
+          // A completed inner loop can return directly to the outer test.
+          // Keep that continue in this arm; other arms can own a shared tail.
+          statements.push({kind: "continue"});
+          break;
+        }
         directTransfer = true;
         continue;
       }
@@ -802,6 +813,13 @@ class SourceBuilder {
         visited.add(this.loopVisitKeys.get(preparedLoop)!);
         statements.push(...this.emitLoop(preparedLoop, visited));
         current = this.loopFollow(preparedLoop);
+        if (activeLoop && preparedLoop !== activeLoop && current === activeLoop.header &&
+            current !== requestedStop && current !== stop) {
+          // A completed inner loop can return directly to the outer test.
+          // Keep that continue in this arm; other arms can own a shared tail.
+          statements.push({kind: "continue"});
+          break;
+        }
         directTransfer = true;
         continue;
       }
@@ -944,7 +962,8 @@ class SourceBuilder {
       : loop.kind === "while" ? this.ir.cfg.blocks[loop.header]?.successors.find(id => !loop.blocks.includes(id))
       : loop.kind === "repeat" ? this.ir.cfg.blocks[loop.testBlock ?? loop.latch]?.successors.find(id => !loop.blocks.includes(id))
       : undefined;
-    const normal = normalEdge === undefined ? undefined : followPureJumps(this.ir.cfg, normalEdge);
+    const normal = this.terminalGenericFollow(loop) ??
+      (normalEdge === undefined ? undefined : followPureJumps(this.ir.cfg, normalEdge));
     const declarations: Statement[] = [];
     if (normal !== undefined && follow !== undefined && normal !== follow) {
       const flag = this.allocator.reserve("runTail");
@@ -1052,7 +1071,7 @@ class SourceBuilder {
     const statements = this.emitLoopStatements(loop, visited, numericInputs, genericInputs);
     const hoists = this.loopHoists.get(loop);
     this.loopHoists.delete(loop);
-    return hoists?.length ? this.hoistLoopLocals(statements, hoists) : statements;
+    return hoists?.length ? this.hoistLoopLocals(loop, statements, hoists) : statements;
   }
 
   /** A value defined in a loop body and read after the loop needs a binding
@@ -1060,7 +1079,7 @@ class SourceBuilder {
    * exit, so no phi exists to carry it: declare the local before the loop and
    * assign it inside. A local captured inside the body stays fresh for each
    * iteration and is copied to an outer binding instead. */
-  private hoistLoopLocals(statements: Statement[], hoists: Array<{ register: number; binding: Binding }>): Statement[] {
+  private hoistLoopLocals(loop: NaturalLoop, statements: Statement[], hoists: Array<{ register: number; binding: Binding }>): Statement[] {
     const wanted = new Set(hoists.map(hoist => hoist.binding.name!));
     const captured = new Set(analyzeBindings(block(statements)).bindings
       .filter(binding => binding.depth === 0 && binding.captured && wanted.has(binding.name) && binding.declaration.kind === "local")
@@ -1089,6 +1108,31 @@ class SourceBuilder {
       }
     }) });
     const rewritten = rewrite(block(statements)).statements;
+    // The declaration-time copy is the fallback for exits that do not
+    // share a latch. In a single-block numeric loop, a final write that
+    // still owns the open REF cell reaches the normal exit on every trip.
+    // Export it at the latch without hoisting the captured cell itself:
+    // closures must retain their existing scope and allocation.
+    const numeric = rewritten.at(-1);
+    if (loop.kind === "numeric-for" && loop.header === loop.latch && loop.blocks.length === 1 &&
+        numeric?.kind === "numeric-for") {
+      const lane = this.ir.cfg.blocks[loop.latch]!.instructions;
+      const step = lane.at(-1), finalWrite = lane.at(-2);
+      const body = numeric.body.statements;
+      const index = body.length - (body.at(-1)?.kind === "continue" ? 2 : 1);
+      const emittedWrite = body[index];
+      if (step?.opcode === Opcode.FORNLOOP && finalWrite?.defs.length === 1 &&
+          emittedWrite?.kind === "assign" && emittedWrite.targets.length === 1) {
+        const register = finalWrite.defs[0]!;
+        const { binding } = hoists.find(hoist => hoist.register === register) ?? {};
+        const target = emittedWrite.targets[0];
+        const outer = binding?.name && outerNames.get(binding.name);
+        if (register < step.a && binding?.forwardRef && outer &&
+            target?.kind === "identifier" && target.name === binding.name) {
+          body.splice(index + 1, 0, { kind: "assign", targets: [ident(outer)], values: [ident(target.name)] });
+        }
+      }
+    }
     for (const name of declared) this.declareInScope(name);
     for (const { register, binding } of hoists) {
       const name = outerNames.get(binding.name!) ?? binding.name!;
@@ -1690,7 +1734,17 @@ class SourceBuilder {
     const latch = this.ir.cfg.blocks[loop.latch];
     if (latch?.branch === undefined || latch.fallthrough === undefined) return undefined;
     const body = followPureJumps(this.ir.cfg, latch.branch);
-    return body === followPureJumps(this.ir.cfg, latch.fallthrough) ? body : undefined;
+    const exhausted = followPureJumps(this.ir.cfg, latch.fallthrough);
+    if (body === latch.id) return undefined;
+    if (body === exhausted) return body;
+    // A terminal iterator nested in another loop can exhaust through a
+    // polling stub before resuming the same surrounding test as its break.
+    // Recognize that source boundary without rewriting the polling opcode.
+    const adapter = this.ir.cfg.blocks[exhausted]!;
+    return adapter.successors.length === 1 &&
+      adapter.instructions.at(-1)?.opcode === Opcode.JUMPBACK &&
+      adapter.instructions.slice(0, -1).every(i => i.opcode === Opcode.NOP) &&
+      followPureJumps(this.ir.cfg, adapter.successors[0]!) === body ? body : undefined;
   }
 
   private currentLoop(): NaturalLoop | undefined {
@@ -2857,9 +2911,11 @@ class SourceBuilder {
     const cfg=this.ir.cfg, home=cfg.blockOfPc.get(sink.pc);
     const id=home===undefined?undefined:this.ir.ssa.useAt.get(`${home}:${sink.pc}:${sink.a}`);
     const value=id===undefined?undefined:this.ir.ssa.values[id];
-    const alloc=value?.instruction;
-    if (!value || alloc?.opcode!==Opcode.NEWTABLE || alloc.a!==sink.a ||
-        this.referenceCaptureCanReach(sink.a,sink.pc)) return undefined;
+    // A prior closure in a reused register is harmless only if the
+    // original CLOSEUPVALS has already detached every reaching cell.
+    if (!value || home === undefined || (this.referenceCaptureCanReach(sink.a, sink.pc) &&
+        !this.noOpenCellsAtPrep(home, sink.pc, sink.a))) return undefined;
+    const alloc=value.instruction;
     const guard=cfg.blocks[value.block]!;
     if (guard.successors.length!==2 || !guard.successors.includes(home!)) return undefined;
     const observes=(i:DecodedInstruction)=>i.uses.includes(sink.a)||i.defs.includes(sink.a)||
@@ -2867,15 +2923,37 @@ class SourceBuilder {
       (i.call?.resultCount==="multret" && i.a<=sink.a) ||
       (i.opcode===Opcode.GETVARARGS && i.b===0 && i.a<=sink.a) ||
       (i.opcode===Opcode.SETLIST && i.c===0 && i.b<=sink.a);
-    if(guard.instructions.some(i=>i.pc>alloc.pc && observes(i)))return undefined;
+    if (alloc) {
+      if (alloc.opcode !== Opcode.NEWTABLE || alloc.a !== sink.a ||
+          guard.instructions.some(i => i.pc > alloc.pc && observes(i))) return undefined;
+    } else {
+      // At an earlier diamond either lane may allocate the same private
+      // empty table. Walk the actual reaching definitions rather than
+      // assuming the phi's existing rendered name owns arbitrary tables.
+      const phi = this.ir.ssa.phis.get(guard.id)?.find(p => p.value === id && p.register === sink.a);
+      if (phi?.operands.length !== 2 || guard.predecessors.length !== 2 ||
+          guard.instructions.some(observes)) return undefined;
+      let first: DecodedInstruction | undefined;
+      for (const arm of phi.operands) {
+        const lane = cfg.blocks[arm.pred]!, incoming = this.ir.ssa.values[arm.value];
+        const make = incoming?.instruction;
+        if (lane.unreachable || lane.successors.length !== 1 || lane.successors[0] !== guard.id ||
+            incoming?.block !== lane.id || make?.opcode !== Opcode.NEWTABLE || make.a !== sink.a ||
+            (first && (make.rawWord !== first.rawWord || make.aux !== first.aux)) ||
+            lane.instructions.some(i => i.pc > make.pc && observes(i))) return undefined;
+        first = make;
+      }
+    }
     const arms=guard.successors.map(id=>cfg.blocks[id]!);
     if(arms.some(b=>b.unreachable || b.predecessors.length!==1 || b.predecessors[0]!==guard.id ||
         b.successors.length!==1 || b.successors[0]!==arms[0]!.successors[0]))return undefined;
     for(const b of arms){
       const found=b.instructions.findIndex(observes), consumer=b.instructions[found];
+      // Unrelated writes can follow the completed constructor on its own
+      // route. A subsequent observation of this table is not part of this proof.
       if(consumer?.opcode!==Opcode.SETLIST || consumer.a!==sink.a || consumer.c!==0 ||
          consumer.aux!==1 || consumer.b<=sink.a ||
-         b.instructions.slice(found+1).some(i=>i.opcode!==Opcode.JUMP && i.opcode!==Opcode.NOP))return undefined;
+         b.instructions.slice(found+1).some(observes))return undefined;
       if(b.id===home && consumer!==sink)return undefined;
     }
     return owner.name;
@@ -4920,6 +4998,16 @@ class SourceBuilder {
     return used;
   }
 
+  private openTails?: ReadonlyMap<number, number>;
+
+  private atFixedOpenArgument(insn: DecodedInstruction, register: number): boolean {
+    if (insn.call?.argumentCount !== "multret" || register <= insn.a) return false;
+    const tail = (this.openTails ??= openTailsAt(this.proto.instructions)).get(insn.pc);
+    // Even with no results in the pack, the scalar arguments below its
+    // proved base are present. The decoded operand list only knows A and A+1.
+    return tail !== undefined && register < tail;
+  }
+
   private useCount(register: number, fromPc: number): number {
     return this.definitionUseInfo(register, fromPc).count;
   }
@@ -4951,6 +5039,7 @@ class SourceBuilder {
           // A known open CALL already records its prefix and tail. Unknown
           // dynamic tops retain the existing conservative register fallback.
           const reads = (insn.uses.includes(register) && !isFakeUse(insn.opcode)) ||
+            this.atFixedOpenArgument(insn, register) ||
             ((insn.opcode === Opcode.CALL || insn.opcode === Opcode.CALLFB) &&
               insn.b === 0 && !insn.uses.some(slot => slot > insn.a) && register >= insn.a + 1);
           if (reads) {

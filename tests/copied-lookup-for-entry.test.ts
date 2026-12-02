@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { buildControlFlowGraph } from "../src/cfg/ControlFlowGraph.ts";
-import { normalizeControlFlow } from "../src/decode/NormalizeControlFlow.ts";
+import { linkNumericStepEntries, normalizeControlFlow } from "../src/decode/NormalizeControlFlow.ts";
 import { abc, ad, decode, Opcode, proto, strings } from "./helpers.ts";
 
 it.each(["same", "different field", "different argument", "interruptible adapter"] as const)(
@@ -29,5 +29,31 @@ it.each(["same", "different field", "different argument", "interruptible adapter
     expect(instructions.filter(i => i.opcode === Opcode.GETTABLEKS)).toHaveLength(variant === "same" ? 1 : 2);
     expect(instructions.filter(i => i.opcode === Opcode.CALL)).toHaveLength(1);
     expect(instructions.some(i => i.opcode === Opcode.JUMPBACK)).toBe(variant === "interruptible adapter");
+  },
+);
+
+it.each(["same", "different result", "different iterator", "interruptible adapter"] as const)(
+  "relinks separate calls only when their complete effects reach the same numeric step (%s)", variant => {
+    const packet = (copy: boolean) => [
+      abc(Opcode.GETGLOBAL, 5), 0, abc(Opcode.GETTABLEKS, 5, 5), 1,
+      abc(Opcode.MOVE, 6, 0), abc(Opcode.GETTABLE, 7, 1,
+        copy && variant === "different iterator" ? 3 : 4),
+      abc(Opcode.CALL, 5, 3, copy && variant === "different result" ? 2 : 1),
+    ];
+    const { module } = decode(proto({
+      numParams: 2, constants: strings("registry", "apply"),
+      instructions: [
+        ad(Opcode.LOADN, 2, 3), ad(Opcode.LOADN, 3, 1), ad(Opcode.LOADN, 4, 1),
+        ad(Opcode.FORNPREP, 2, 17), ...packet(false), ad(Opcode.FORNLOOP, 2, 1),
+        ad(Opcode.JUMP, 0, 8), ...packet(true),
+        ad(variant === "interruptible adapter" ? Opcode.JUMPBACK : Opcode.JUMP, 0, -10),
+        abc(Opcode.RETURN, 0, 2),
+      ],
+    }));
+    const p = module.prototypes[module.mainProtoId]!;
+    const linked = linkNumericStepEntries(p, module.prototypes);
+    expect(linked.instructions.find(i => i.opcode === Opcode.FORNLOOP)?.jumpTarget)
+      .toBe(variant === "same" ? 4 : 13);
+    expect(linked === p).toBe(variant !== "same");
   },
 );

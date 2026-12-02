@@ -94,3 +94,18 @@ describe("literal value fidelity", () => {
     }));
   });
 });
+
+it.each(["vector literal", "numeric literal"] as const)(
+  "does not shadow the emitted vector constructor with a generated binding (%s)", variant => {
+    const needsVector = variant === "vector literal";
+    const bytes = writeBytecode(proto({
+      children: [proto({debugName: "vector", instructions: [abc(Opcode.RETURN, 0, 1)]})],
+      constants: [needsVector ? {kind: "vector", x: 1, y: 2, z: 3} : {kind: "number", value: 7}],
+      instructions: [ad(Opcode.NEWCLOSURE, 0, 0), ad(Opcode.LOADK, 1, 0), abc(Opcode.RETURN, 0, 3)],
+    }), {version: 6, typesVersion: 1});
+    const result = decompile(bytes, {opcodeEncoding: "official"});
+    if (!result.ok) throw new Error(result.error);
+    expect(result.source).toMatch(needsVector ? /local function vector2\(/ : /local function vector\(/);
+    expect(result.source.includes("vector.create(")).toBe(needsVector);
+  },
+);

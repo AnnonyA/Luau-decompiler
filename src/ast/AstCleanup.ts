@@ -1023,13 +1023,19 @@ function remapCallbackParams(
   hint: CallbackHint,
   options: CleanupOptions,
 ): { params: string[]; paramTypes?: Array<string | undefined>; body: Block } {
+  const { bindings, globals } = analyzeBindings(body);
+  // A callback suggestion must not collide with a shadow along a parameter
+  // read, an existing capture, or a different parameter in this signature.
+  const used = new Set([...params, ...globals, ...bindings.map(binding => binding.name)]);
   const mapped = params.map((param, index) => {
     const suggested = hint.names[index];
     if (!suggested || suggested === "..." || !isValidIdentifier(suggested)) {
       return param;
     }
-    if (isGenericCallbackParam(param)) {
-      return suggested;
+    if (suggested !== param && isGenericCallbackParam(param)) {
+      const name = allocateName(suggested, used);
+      used.add(name);
+      return name;
     }
     return param;
   });
