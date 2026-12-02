@@ -165,3 +165,17 @@ it("does not substitute nil for false or remove a captured cell behind a boolean
     expect(printLuau(recoverPrivateLogicalReturns(chunk([fn(subject)])))).toContain("local result");
   }
 });
+
+it("absorbs a two-stage boolean selection into its private initializer without moving consumer lookup", () => {
+  const compare = (name: string):Expression => ({kind:"binary",op:"==",left:call(name),right:lit(1)});
+  const subject = [local("result",lit(true)),guard(compare("first"),[
+    assign(lit(false)),guard(compare("second"),[assign(call("produce"))]),
+  ]),{kind:"expression-stmt",expression:{kind:"call",callee:ident("consume"),args:[ident("result")],open:false}} as Statement];
+  const result = cleanupAst(chunk([fn(subject)]),defaultCleanupOptions({}));
+  const source = printLuau(result);
+  const guarded = /local (\w+)\s*=\s*first\(\) ~= 1 or second\(\) == 1 and \(?produce\(\)\)?/.exec(source);
+  expect(guarded).not.toBeNull();
+  const use = `consume(${guarded![1]})`;
+  expect(source).toContain(use);
+  expect(source.indexOf('first()')).toBeLessThan(source.indexOf(use));
+});

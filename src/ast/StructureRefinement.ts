@@ -45,7 +45,7 @@ export function recoverPrivateLogicalReturns(ast: Chunk): Chunk {
   const {captured, stableInputs, privateLocals, globals} = structuralBindings(ast);
   const refiner = new Refiner({ifExpressions: true, guards: false}, captured, stableInputs, privateLocals, globals);
   return {...ast, body: rewriteBlocks(ast.body, body => {
-    const statements = refiner.recoverLogicalReturn(body.statements);
+    const statements = refiner.recoverGuardedInitializers(refiner.recoverLogicalReturn(body.statements));
     return statements === body.statements ? body : {...body, statements};
   })};
 }
@@ -259,6 +259,44 @@ class Refiner {
     return undefined;
   }
 
+  recoverGuardedInitializers(statements: Statement[]): Statement[] {
+    let out = statements;
+    for (let index = 0; index < statements.length;) {
+      const previous = statements[index]!, statement = statements[index + 1];
+      // A private boolean initializer can absorb the compiler's two-stage
+      // selection, but do not inline it into its downstream call: callee lookup
+      // (including a global __index hook) must still occur after both predicates.
+      if (previous.kind === "local" && previous.names.length === 1 &&
+          previous.values.length === 1 && previous.values[0]!.kind === "literal" &&
+          typeof previous.values[0]!.value === "boolean" && isGuard(statement) &&
+          statement.consequent.statements.length === 2 && this.privateLocals.has(previous)) {
+        const name = previous.names[0]!;
+        const [reset, inner] = statement.consequent.statements;
+        const resetValue = reset?.kind === "assign" ? singleStore(reset) : undefined;
+        if (resetValue?.name === name && resetValue.value.kind === "literal" && resetValue.value.value === false &&
+            isGuard(inner) && inner.consequent.statements.length === 1) {
+          const final = inner.consequent.statements[0];
+          const assigned = final?.kind === "assign" ? singleStore(final) : undefined;
+          const safe = (expr: Expression) => !containsFunction(expr) && countIdentifier(expr, name) === 0;
+          if (assigned?.name === name && booleanResult(statement.test) && booleanResult(inner.test) &&
+              safe(statement.test) && safe(inner.test) && safe(assigned.value)) {
+            const tail: Expression = isPack(assigned.value) ? {kind:"paren",expression:assigned.value} : assigned.value;
+            const innerValue = conjunction(inner.test,tail);
+            const value = previous.values[0]!.value ? disjunction(negateTest(statement.test),innerValue)
+              : conjunction(statement.test,innerValue);
+            if (out === statements) out = statements.slice(0,index);
+            out.push(withStoredValue(previous,value));
+            index += 2;
+            continue;
+          }
+        }
+      }
+      if (out !== statements) out.push(previous);
+      index++;
+    }
+    return out;
+  }
+
   /** A private result cell used only by terminal truthiness guards can be the
    * value of `and`/`or`. Each intermediate input must remain rooted by another
    * unchanged parameter, or have a proved primitive result; private alone is insufficient
@@ -329,11 +367,6 @@ class Refiner {
       // Independent boolean guard tests may reset a private cell to false
       // before entering a nested test. Splice only exact false fallbacks:
       // an arbitrary truthiness test could produce nil instead of false.
-      const boolean = (expr: Expression): boolean => expr.kind === "paren" ? boolean(expr.expression)
-        : expr.kind === "literal" ? typeof expr.value === "boolean"
-        : expr.kind === "unary" ? expr.op === "not"
-        : expr.kind === "binary" && (["==", "~=", "<", "<=", ">", ">="].includes(expr.op) ||
-          ((expr.op === "and" || expr.op === "or") && boolean(expr.left) && boolean(expr.right)));
       const isFalse = (expr: Expression): boolean => expr.kind === "literal" && expr.value === false;
       let falseBudget = 16;
       const falseArm = (body: readonly Statement[]): Expression | undefined => {
@@ -344,7 +377,7 @@ class Refiner {
           if (body.length === 1) return scalar(assigned.value);
           return isFalse(assigned.value) ? falseArm(body.slice(1)) : undefined;
         }
-        if (body.length !== 1 || !isGuard(first) || !safe(first.test) || !boolean(first.test)) return undefined;
+        if (body.length !== 1 || !isGuard(first) || !safe(first.test) || !booleanResult(first.test)) return undefined;
         const right = falseArm(first.consequent.statements);
         return right && conjunction(first.test, right);
       };
@@ -502,6 +535,15 @@ function booleanValue(expression: Expression, depth = 0): boolean {
  * object. Comparisons and `not` return booleans even when operands invoke a
  * metamethod. For `left and primitive`, a skipped right side returns only nil
  * or false; a selected right side has the proved primitive result. */
+function booleanResult(expr: Expression, depth = 0): boolean {
+  if (depth > 32) return false;
+  if (expr.kind === "paren") return booleanResult(expr.expression, depth + 1);
+  if (expr.kind === "literal") return typeof expr.value === "boolean";
+  if (expr.kind === "unary") return expr.op === "not";
+  return expr.kind === "binary" && (["==", "~=", "<", "<=", ">", ">="].includes(expr.op) ||
+    ((expr.op === "and" || expr.op === "or") && booleanResult(expr.left, depth + 1) && booleanResult(expr.right, depth + 1)));
+}
+
 function primitiveValue(expression: Expression, depth = 0): boolean {
   if (depth >= 32) return false;
   if (expression.kind === "literal" || booleanValue(expression, depth)) return true;
