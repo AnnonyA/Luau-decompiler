@@ -1,13 +1,15 @@
-import {analyzeBindings,type LexicalBinding} from "../analysis/Bindings.js";
+import {analyzeBindings,replaceReferences,type LexicalBinding} from "../analysis/Bindings.js";
 import type {Chunk,Expression,Statement} from "../ast/Ast.js";
 
-type Node=Expression|Statement;
+type Node=Expression|Statement|Chunk["body"];
 type Call=Extract<Expression,{kind:"call"}>;
 type Use={source:LexicalBinding;dictionary:boolean;keyOnly?:boolean};
 
 /** Recover the element/key arguments of a test over a standard collection.
  * Its return is only tested for truthiness, so it remains any, never boolean. */
-export function recoverCollectionPredicateContracts(ast:Chunk):Chunk {
+export function recoverCollectionPredicateContracts(
+  ast:Chunk,nativeNames:ReadonlySet<string>=new Set(),preserveCasing=true,
+):Chunk {
   const tail=ast.body.statements.at(-1);
   if(tail?.kind!=="return"||tail.values.length!==1)return ast;
   const {bindings,globals,globalWrites}=analyzeBindings(ast.body);
@@ -22,13 +24,13 @@ export function recoverCollectionPredicateContracts(ast:Chunk):Chunk {
   const candidate=top.kind==="function-expr"?top:exportBinding&&!exportBinding.writes.length?exportBinding.declaration:undefined;
   if(!candidate||(candidate.kind!=="function-decl"&&candidate.kind!=="function-expr")||candidate.isVararg)return ast;
   const fn=candidate;
-  function provedCounter():boolean {
+  function provedCounter():LexicalBinding|undefined {
     const terminal=fn.body.statements.at(-1);
-    if(terminal?.kind!=="return"||terminal.values.length!==1)return false;
+    if(terminal?.kind!=="return"||terminal.values.length!==1)return;
     const counter=owners.get(terminal.values[0]!),decl=counter?.declaration;
     if(!counter||counter.scope!==fn.body||counter.captured||decl?.kind!=="local"||
        decl.names.length!==1||decl.values.length!==1||decl.values[0]?.kind!=="literal"||
-       typeof decl.values[0].value!=="number"||!counter.writes.length)return false;
+       typeof decl.values[0].value!=="number"||!counter.writes.length)return;
     if(!counter.writes.every(({node,statement})=>{
       if(owners.get(node)!==counter)return false;
       if(statement.kind==="compound-assign")
@@ -38,17 +40,17 @@ export function recoverCollectionPredicateContracts(ast:Chunk):Chunk {
       const v=statement.values[0]!;
       return v.kind==="binary"&&(v.op==="+"||v.op==="-")&&owners.get(v.left)===counter&&
         v.right.kind==="literal"&&typeof v.right.value==="number";
-    }))return false;
+    }))return;
     const todo:unknown[]=[fn.body];
     while(todo.length){
       const child=todo.pop();
       if(!child||typeof child!=="object")continue;
       const n=child as Node;
       if(n.kind==="function-decl"||n.kind==="function-expr")continue;
-      if(n.kind==="return"&&(n.values.length!==1||owners.get(n.values[0]!)!==counter))return false;
+      if(n.kind==="return"&&(n.values.length!==1||owners.get(n.values[0]!)!==counter))return;
       todo.push(...Object.values(child));
     }
-    return true;
+    return counter;
   }
   function provedOptionalIndex():boolean {
     const terminal=fn.body.statements.at(-1);
@@ -77,7 +79,8 @@ export function recoverCollectionPredicateContracts(ast:Chunk):Chunk {
     }
     return found;
   }
-  const returnType=fn.returnType??(provedCounter()?"number":provedOptionalIndex()?"number?":undefined);
+  const counter=provedCounter();
+  const returnType=fn.returnType??(counter?"number":provedOptionalIndex()?"number?":undefined);
   if(!returnType)return ast;
 
   const parents=new Map<object,Node>(), ambiguous=new Set<object>();
@@ -159,6 +162,7 @@ export function recoverCollectionPredicateContracts(ast:Chunk):Chunk {
       allowed.add(selected.consequent);allowed.add(call.args[0]!);
     }
     let use:Use|undefined,calls=0;
+    const predicateCalls=new Set<Call>();
     const consistent=b.reads.every(({node})=>{
       if(ambiguous.has(node)||owners.get(node)!==b)return false;
       if(allowed.has(node))return true;
@@ -166,7 +170,7 @@ export function recoverCollectionPredicateContracts(ast:Chunk):Chunk {
       if(parent?.kind!=="call"||parent.callee!==node)return false;
       const next=usedAsPredicate(parent);
       if(!next||use&&(use.source!==next.source||use.dictionary!==next.dictionary||!!use.keyOnly!==!!next.keyOnly))return false;
-      use=next;calls++;
+      use=next;calls++;predicateCalls.add(parent);
       return true;
     });
     if(!consistent||!use||!calls||use.source===b)continue;
@@ -184,6 +188,31 @@ export function recoverCollectionPredicateContracts(ast:Chunk):Chunk {
     fn.genericParams=generics;
     fn.paramTypes=params;
     fn.returnType=returnType;
+    // A counter is named only after proving every update and exit, as well
+    // as the traversal predicate. Keep all debug-backed names and type uses.
+    const decl=counter?.declaration;
+    const countsMatches=counter&&decl?.kind==="local"&&decl.values[0]?.kind==="literal"&&
+      decl.values[0].value===0&&counter.writes.every(({statement})=>{
+        const block=parents.get(statement),guard=block&&parents.get(block);
+        if(ambiguous.has(statement)||!block||block.kind!=="block"||ambiguous.has(block)||
+           guard?.kind!=="if"||guard.consequent!==block||
+           guard.test.kind!=="call"||!predicateCalls.has(guard.test)||block.statements.length!==1)return false;
+        if(statement.kind==="compound-assign")
+          return statement.op==="+"&&statement.value.kind==="literal"&&statement.value.value===1;
+        if(statement.kind!=="assign")return false;
+        const step=statement.values[0]!;
+        return step.kind==="binary"&&step.op==="+"&&step.right.kind==="literal"&&step.right.value===1;
+      });
+    if(preserveCasing&&countsMatches&&counter&&decl?.kind==="local"&&
+       /^(?:calls|count|total|result)\d*$/.test(counter.name)&&
+       !nativeNames.has(counter.name)&&!globals.has(counter.name)&&!globals.has("counter")&&
+       !usedTypes.has(counter.name)&&!usedTypes.has("counter")&&
+       !bindings.some(x=>x.name==="counter")&&
+       [...counter.reads,...counter.writes].every(r=>!r.declarationRoot&&owners.get(r.node)===counter)){
+      const renames=new Map<object,object>([[decl.names,["counter"]]]);
+      for(const {node} of [...counter.reads,...counter.writes])renames.set(node,{...node,name:"counter"});
+      return replaceReferences(ast,renames);
+    }
     break;
   }
   return ast;

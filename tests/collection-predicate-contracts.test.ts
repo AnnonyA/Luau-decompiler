@@ -76,6 +76,9 @@ it("infers a count only from initialized numeric state and exact updates",()=>{
     .toContain("count<T>(items: { T }, callback: (value: T, index: number, array: { T }) -> any): number");
   expect(printLuau(recoverCollectionPredicateContracts(count(ident("dynamic")))))
     .not.toContain("count<T>");
+  expect(printLuau(recoverCollectionPredicateContracts(count(lit(1))))).toContain("counter += 1");
+  expect(printLuau(recoverCollectionPredicateContracts(count(lit(1)),new Set(["result"])))).toContain("result += 1");
+  expect(printLuau(recoverCollectionPredicateContracts(count(lit(2))))).toContain("result += 2");
 });
 
 it("recovers only key types for membership callbacks, not the ignored input values",()=>{

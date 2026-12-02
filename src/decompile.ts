@@ -214,7 +214,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     let ast = structured;
     if (options.typeAnnotations !== "off") {
       ast = recoverGenericArrayContracts(ast, debugNames, preserveCasing);
-      ast = recoverCollectionPredicateContracts(ast);
+      ast = recoverCollectionPredicateContracts(ast, debugNames, preserveCasing);
       ast = recoverEqualitySearchContracts(ast, debugNames, preserveCasing);
     }
     const validation = validateAst(ast);
