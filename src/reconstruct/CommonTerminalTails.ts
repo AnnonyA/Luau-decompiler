@@ -1,4 +1,6 @@
-import type {Block, Chunk, IfStatement, Statement} from '../ast/Ast.js';
+import {ident, type Block, type Chunk, type IfStatement, type LocalDeclaration, type Statement} from '../ast/Ast.js';
+import {rewriteRegisterCount} from './RegisterBudget.js';
+import {NameAllocator} from './Naming.js';
 import {analyzeBindings, type LexicalBinding} from '../analysis/Bindings.js';
 
 const terminal = (body: readonly Statement[]): boolean => body.at(-1)?.kind === 'return';
@@ -10,9 +12,9 @@ const terminal = (body: readonly Statement[]): boolean => body.at(-1)?.kind === 
 export function recoverCommonTerminalTails(ast: Chunk): Chunk {
   // Cheap structural preflight: most functions have no duplicated multi-
   // statement continuation, so avoid cloning or another binding walk.
-  if (!tailCandidates(ast.body).length) return ast;
+  if (!tailCandidates(ast.body).length && !ladderCandidates(ast.body).length && !joinCandidates(ast.body).length) return ast;
   const root = structuredClone(ast);
-  const {bindings} = analyzeBindings(root.body);
+  const {bindings,globals} = analyzeBindings(root.body);
   const owners = new Map<object, LexicalBinding>(), declared = new Map<object, LexicalBinding[]>();
   for (const binding of bindings) {
     for (const ref of [...binding.reads, ...binding.writes]) owners.set(ref.node, binding);
@@ -57,6 +59,116 @@ export function recoverCommonTerminalTails(ast: Chunk): Chunk {
     body.splice(cut);
     changed = true;
   }
+  let frames:Map<Block,Block>|undefined;
+  const frameBudgets=new Map<Block,number>();
+  function frameFor(block: Block):Block|undefined {
+    if (!frames) {
+      frames=new Map();
+      const pending:Array<[unknown,Block]>=[[root.body,root.body]];
+      for(let budget=75_000;pending.length&&budget>0;budget--) {
+        const [node,frame]=pending.pop()!;
+        if (!node || typeof node!=='object') continue;
+        const record=node as Record<string,unknown>;
+        if (record.kind==='block') frames.set(node as Block,frame);
+        for(const [key,child] of Object.entries(record)) {
+          if (key==='body' && (record.kind==='function-decl'||record.kind==='function-expr')) {
+            pending.push([child,child as Block]);
+          } else pending.push([child,frame]);
+        }
+      }
+    }
+    return frames.get(block);
+  }
+  for (const {container, branch} of ladderCandidates(root.body)) {
+    if (fuel <= 0) break;
+    const index = container.statements.indexOf(branch);
+    if (index < 0 || branch.alternate) continue;
+    const outside = container.statements.slice(index+1);
+    const arms = [branch.consequent,...branch.branches.map(b=>b.body)];
+    // A direct early-return guard makes its following elseif equivalent
+    // to a separate statement. Use the split only as a matching view;
+    // do not change the program unless there is a proved common suffix.
+    const views=arms.map(arm=>splitReturnFlags(arm.statements));
+    const max = Math.min(outside.length,12,...views.map(arm=>arm.length-1));
+    for (let count=max; count>=3 && fuel>0; count--) {
+      const outsidePrefix=outside.slice(0,-count);
+      if (outsidePrefix.length>4 || !closedPrefix(outsidePrefix)) continue;
+      const shared=outside.slice(-count);
+      const prefixes=views.map(arm=>arm.slice(0,-count));
+      const locals=prefixes.flatMap(p=>p.filter(s=>s.kind==='local'||s.kind==='function-decl'));
+      if (locals.length>1) continue;
+      const lift=locals[0];
+      if (lift) {
+        if (lift.kind!=='local' || lift.names.length!==1 || lift.values.length!==1 ||
+            lift.types?.some(Boolean) || lift.syntheticLoopTail || hasNestedFunction(lift.values[0])) continue;
+        const name=lift.names[0]!;
+        const binding=declared.get(lift)?.[0];
+        // An existing name may not shadow any other lexical or external cell.
+        // One fresh, uncaptured local can keep its value alive until the same
+        // function exit: declare nil first, then initialize in the same arm
+        // and order. The other arms have no additional live object.
+        if (!binding || binding.captured || globals.has(name) ||
+            bindings.some(other=>other!==binding && other.name===name)) continue;
+        const frame=frameFor(container);
+        if (!frame) continue;
+        let budget=frameBudgets.get(frame);
+        if(budget===undefined) budget=rewriteRegisterCount(bindings.filter(b=>frameFor(b.scope)===frame),frame);
+        if (budget>=160) continue;
+        frameBudgets.set(frame,budget);
+      }
+      if (!views.every(arm=>same(arm.slice(-count),shared,new Map()))) continue;
+      // All original successful guards skipped the outer prefix because
+      // their terminal return ran first. Turn that otherwise-only prefix
+      // into an explicit alternative, not an unconditional side effect.
+      if (outsidePrefix.length) branch.alternate={kind:'block',statements:outsidePrefix};
+      for (const [at,arm] of arms.entries()) arm.statements=prefixes[at]!;
+      container.statements.splice(index+1,outsidePrefix.length);
+      if (lift?.kind==='local') {
+        const arm=arms.find(a=>a.statements.includes(lift))!;
+        const setter:Statement={kind:'assign',targets:[ident(lift.names[0]!)],values:lift.values};
+        arm.statements[arm.statements.indexOf(lift)]=setter;
+        const declaration:LocalDeclaration={kind:'local',names:lift.names.slice(),values:[]};
+        container.statements.splice(index,0,declaration);
+        const frame=frameFor(container)!;
+        frameBudgets.set(frame, (frameBudgets.get(frame) ?? 160)+1);
+      }
+      changed=true;
+      break;
+    }
+  }
+  const names=new NameAllocator([...globals,...bindings.map(b=>b.name)]);
+  for (const {container,branch} of joinCandidates(root.body)) {
+    if (fuel<=0) break;
+    if (branch.alternate || branch.branches.length) continue;
+    const index=container.statements.indexOf(branch);
+    if(index<0) continue;
+    const inside=branch.consequent.statements, outside=container.statements.slice(index+1);
+    if (inside.length!==outside.length || !terminal(inside) || !terminal(outside)) continue;
+    const x=inside[0],y=outside[0];
+    if (!safeJoinLocal(x) || !safeJoinLocal(y)) continue;
+    const a=declared.get(x)?.[0],b=declared.get(y)?.[0];
+    if(!a || !b || a.captured || b.captured || !same(inside.slice(1),outside.slice(1),new Map([[a,b]]))) continue;
+    const frame=frameFor(container);
+    if(!frame) continue;
+    let budget=frameBudgets.get(frame);
+    if(budget===undefined) budget=rewriteRegisterCount(bindings.filter(binding=>frameFor(binding.scope)===frame),frame);
+    if(budget>=160) continue;
+    frameBudgets.set(frame,budget+1);
+    // Only the initializers differ. Preserve their conditional evaluation,
+    // then carry the selected object in a single fresh slot until the same
+    // terminal continuation. Keeping one existing spelling is allowed only
+    // when introducing it before the test cannot capture anything.
+    const preferred=b.name;
+    const merged=globals.has(preferred) || bindings.some(other=>other!==a && other!==b && other.name===preferred)
+      ? names.take(preferred) : preferred;
+    if(merged!==preferred) for (const ref of [...b.reads,...b.writes]) ref.node.name=merged;
+    const store=(value:LocalDeclaration):Statement=>({kind:'assign',targets:[ident(merged)],values:value.values});
+    branch.consequent.statements=[store(x)];
+    branch.alternate={kind:'block',statements:[store(y)]};
+    container.statements.splice(index+1,1);
+    container.statements.splice(index,0,{kind:'local',names:[merged],values:[]});
+    changed=true;
+  }
   return changed ? root : ast;
 }
 
@@ -83,6 +195,85 @@ function tailCandidates(root: Block): Array<{branch: IfStatement; cut: number; o
       // observations even when the continuation never names that cell.
       if (body.slice(0,cut).some(s => s.kind === 'local' || s.kind === 'function-decl')) continue;
       result.push({branch,cut,outside});
+    }
+  }
+  return result.reverse();
+}
+
+
+/** Outer lexical cells retain their lifetimes; no prefix-local lifetime may
+ * end earlier merely because the common exit moved out of an arm. */
+function closedPrefix(prefix: readonly Statement[]): boolean {
+  return prefix.every(s=>s.kind!=='local' && s.kind!=='function-decl');
+}
+
+function ladderCandidates(root: Block): Array<{container:Block; branch:IfStatement}> {
+  const candidates:Array<{container:Block;branch:IfStatement}>=[];
+  const pending: unknown[]=[root];
+  for (let allowance=75_000;pending.length && allowance>0;allowance--) {
+    const node=pending.pop();
+    if (!node || typeof node!=='object') continue;
+    pending.push(...Object.values(node));
+    if ((node as Block).kind!=='block') continue;
+    const container = node as Block;
+    const {statements}=container;
+    if (!terminal(statements)) continue;
+    for(let i=Math.max(0,statements.length-17);i<=statements.length-4;i++) {
+      const branch=statements[i]!;
+      if (branch.kind!=='if' || branch.alternate || branch.branches.length<1 || branch.branches.length>4) continue;
+      if ([branch.consequent,...branch.branches.map(b=>b.body)].every(arm=>
+          arm.statements.length>=4 && terminal(arm.statements))) candidates.push({container,branch});
+    }
+  }
+  return candidates.reverse();
+}
+
+
+function hasNestedFunction(value: unknown): boolean {
+  const pending=[value];
+  for(let budget=1024;pending.length&&budget>0;budget--) {
+    const node=pending.pop();
+    if (!node || typeof node!=='object') continue;
+    const record=node as Record<string,unknown>;
+    if(record.kind==='function-expr'||record.kind==='function-decl') return true;
+    for(const child of Object.values(record)) pending.push(child);
+  }
+  return pending.length!==0;
+}
+
+
+function splitReturnFlags(statements: Statement[]): Statement[] {
+  return statements.flatMap(s=>{
+    if (s.kind!=='if' || s.alternate || s.branches.length!==1 || s.consequent.statements.length!==1) return [s];
+    const exit=s.consequent.statements[0]!;
+    if(exit.kind!=='return' || exit.values.length!==0) return [s];
+    const next=s.branches[0]!;
+    return [{...s,branches:[]},{kind:'if',test:next.test,consequent:next.body,branches:[]}];
+  });
+}
+
+
+function safeJoinLocal(s:Statement|undefined):s is LocalDeclaration {
+  return !!s && s.kind==='local' && s.names.length===1 && s.values.length===1 &&
+    !s.types?.some(Boolean) && !s.syntheticLoopTail && !hasNestedFunction(s.values[0]);
+}
+
+function joinCandidates(root:Block):Array<{container:Block;branch:IfStatement}> {
+  const result:Array<{container:Block;branch:IfStatement}>=[];
+  const pending:unknown[]=[root];
+  for(let allowance=75_000;pending.length&&allowance>0;allowance--) {
+    const node=pending.pop();
+    if(!node||typeof node!=='object') continue;
+    pending.push(...Object.values(node));
+    if((node as Block).kind!=='block') continue;
+    const container=node as Block, {statements}=container;
+    if(!terminal(statements)) continue;
+    for(let index=Math.max(0,statements.length-13);index<statements.length-4;index++) {
+      const b=statements[index]!;
+      if(b.kind==='if' && !b.branches.length && !b.alternate &&
+          b.consequent.statements.length===statements.length-index-1 &&
+          terminal(b.consequent.statements) &&
+          safeJoinLocal(b.consequent.statements[0]) && safeJoinLocal(statements[index+1])) result.push({container,branch:b});
     }
   }
   return result.reverse();
