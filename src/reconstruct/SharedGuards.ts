@@ -88,7 +88,6 @@ export function sourceGuardSpine(
     const body=cfg.blocks[id]!;
     if(body.instructions.length>256||(ir.ssa.phis.get(id)?.length??0)>0||
        body.instructions.some(i=>stateBoundaries.has(i.opcode)||effectOf(i)==="unknown"||
-         i.defs.some(register=>followPhis.has(register))||
          ((i.opcode===Opcode.CALL||i.opcode===Opcode.CALLFB)&&(i.b===0||i.c===0))))continue;
     const nodes:GuardSpine["nodes"]=[],seen=new Set<number>();
     let next=root, done=false;
@@ -116,7 +115,13 @@ export function sourceGuardSpine(
       if(other<=guard.id||!cfg.blocks[other]||cfg.blocks[other]!.unreachable)break;
       next=cfg.blocks[other]!;
     }
-    if(done&&nodes.length>=2&&reachablePreds(body).every(pred=>seen.has(pred)))return {body,nodes};
+    if(!done || nodes.length < 2 || !reachablePreds(body).every(pred => seen.has(pred))) continue;
+    // The body may supply a join phi when every folded guard is a bare
+    // branch. All bypass edges carry the root environment unchanged, and
+    // ordinary body emission still performs the writes on the taken edge.
+    const writesJoin = body.instructions.some(i => i.defs.some(r => followPhis.has(r)));
+    if (writesJoin && nodes.slice(1).some(({block}) => block.instructions.length !== 1)) continue;
+    return {body,nodes};
   }
 }
 
