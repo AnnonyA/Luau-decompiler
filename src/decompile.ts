@@ -1,3 +1,6 @@
+import { annotateNativeFormals } from "./reconstruct/NativeFormalTypes.js";
+import { restoreDebugShadowNames } from "./reconstruct/DebugShadowNames.js";
+import { recoverCommonTerminalTails } from "./reconstruct/CommonTerminalTails.js";
 import { normalizeControlFlow } from "./decode/NormalizeControlFlow.js";
 import { applyOptionalRewrites } from "./reconstruct/OptionalRewrites.js";
 import { releaseWeakResultScopes } from "./reconstruct/WeakResultLifetimes.js";
@@ -176,7 +179,10 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     }) : recovered;
     const presented = options.foldSingleUseTemps === false ? rewritten : presentNamedTableClosures(rewritten);
     const contextual = options.runtimeContext === false ? presented : applyRuntimeContext(presented, options.runtimeContext);
-    const ast = boundLocalLifetimes(releaseWeakResultScopes(styleLocalNames(recoverFunctionEvidence(contextual, options), options), reconstructionModule), options);
+    const scoped = boundLocalLifetimes(releaseWeakResultScopes(styleLocalNames(recoverFunctionEvidence(contextual, options), options), reconstructionModule), options);
+    if (options.typeAnnotations !== "off") annotateNativeFormals(scoped, reconstructionModule);
+    if (!options.nameCasing || options.nameCasing === "preserve") restoreDebugShadowNames(scoped);
+    const ast = recoverCommonTerminalTails(scoped);
     const validation = validateAst(ast);
     for (const failure of validation) {
       diagnostics.error(failure.code, failure.message);
