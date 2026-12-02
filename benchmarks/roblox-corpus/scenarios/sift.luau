@@ -159,6 +159,19 @@ return function(root, require, emit, _runtime)
     assert(forward == 3 and backward == 1 and identityIndex == 2 and noEquality.n == 0)
     emit("sift.generic-equality-search", forward, backward, identityIndex, noEquality.n)
 
+    local selectorIdentity = {}
+    local selectorReads = {}
+    local selectorSource = setmetatable({[selectorIdentity] = false}, {__index = function(_, key)
+        table.insert(selectorReads, key)
+        if key == "derived" then return 23 end
+        return nil
+    end})
+    local selected = Sift.Dictionary.withKeys(selectorSource, selectorIdentity, "derived", "missing", nil, "ignored")
+    assert(selected[selectorIdentity] == false and selected.derived == 23 and
+        selected.missing == nil and selected.ignored == nil and selected ~= selectorSource)
+    assert(Sift.Array.equals(selectorReads, {"derived", "missing"}))
+    emit("sift.variadic-dictionary-selection", selected[selectorIdentity], selected.derived, selectorReads)
+
     local untouched = {1, 3}
     local middle = Sift.Array.insert(untouched, 2, 2, 8)
     local appended = Sift.Array.insert(untouched, 3, 4, 9)

@@ -99,7 +99,7 @@ export function recoverGenericArrayContracts(
     if(d.kind==="local"&&d.names.length===1&&d.values.length===1)return element(d.values[0]!,depth+1);
   }
   type DictResult="same"|"keys"|"values"|"entries"|"inverse"|"mapped"|"membership";
-  type Projection={input:LexicalBinding;mapper?:LexicalBinding;optional?:boolean;dictionary?:boolean;dictResult?:DictResult};
+  type Projection={input:LexicalBinding;mapper?:LexicalBinding;optional?:boolean;dictionary?:boolean;dictResult?:DictResult;packKeys?:boolean};
   function iteratorBinding(value:Expression):LexicalBinding|undefined {
     let expr=value;
     for(let depth=0;depth<8;depth++){
@@ -185,16 +185,40 @@ export function recoverGenericArrayContracts(
     if(!mapper||!input||input===mapper||owners.get(e.args[2]!)!==input)return;
     return {input,mapper,optional:!!local&&guarded(local,site)};
   }
+  function immutableValue(expr:Expression):Expression|undefined {
+    for(let depth=0;depth<8;depth++){
+      if(expr.kind==="paren"){expr=expr.expression;continue;}
+      if(expr.kind!=="identifier"||!owners.has(expr))return expr;
+      const b=owners.get(expr),d=b?.declaration;
+      if(!b||b.writes.length||b.captured||d?.kind!=="local"||
+         d.names.length!==1||d.values.length!==1)return;
+      expr=d.values[0]!;
+    }
+  }
   function varargElement(value:Expression):boolean {
     const item=iteratorBinding(value),loop=item?.declaration;
     if(!item||item.declarationIndex!==1||loop?.kind!=="generic-for"||loop.iterators.length!==1)return false;
     const iter=loop.iterators[0]!;
-    if(iter.kind!=="call"||iter.open||iter.args.length!==1||iter.callee.kind!=="identifier"||
-       iter.callee.name!=="ipairs"||owners.has(iter.callee))return false;
-    const pack=iter.args[0]!;
-    if(pack.kind!=="table"||pack.fields.length!==1)return false;
+    if(iter.kind!=="call"||iter.open||iter.args.length!==1)return false;
+    const callee=immutableValue(iter.callee),pack=immutableValue(iter.args[0]!);
+    if(callee?.kind!=="identifier"||callee.name!=="ipairs"||owners.has(callee)||
+       pack?.kind!=="table"||pack.fields.length!==1)return false;
     const field=pack.fields[0]!;
-    return !field.name&&!field.key&&field.value.kind==="vararg";
+    if(field.name||field.key||field.value.kind!=="vararg")return false;
+    // A local holding the pack may only forward it to this iterator. Its
+    // contents could otherwise be mutated through an additional alias.
+    const arg=iter.args[0]!;
+    if(arg===pack)return true;
+    const source=owners.get(arg);
+    return source?.declaration.kind==="local"&&source.declaration.values[0]===pack&&
+      source.reads.length===1&&source.reads[0]?.node===arg;
+  }
+  function variadicKeyProjection(key:Expression,value:Expression):Projection|undefined {
+    if(!fn.isVararg||value.kind!=="index"||!varargElement(key))return;
+    const selected=iteratorBinding(key),lookup=iteratorBinding(value.key);
+    const input=formal(owners.get(value.table));
+    if(!selected||lookup!==selected||!input)return;
+    return {input,dictionary:true,dictResult:"same",packKeys:true};
   }
   let contract:Projection|undefined;
   let copiesPack=false;
@@ -225,17 +249,18 @@ export function recoverGenericArrayContracts(
       stores++;
       continue;
     }
-    const origin=value&&(key&&!numericKey(key,true)?dictionaryProjection(key,value)??mappedDictionary(key,value):projection(value,node));
+    const origin=value&&(key&&!numericKey(key,true)?dictionaryProjection(key,value)??mappedDictionary(key,value)??variadicKeyProjection(key,value):projection(value,node));
     if(!origin||contract&&(contract.input!==origin.input||contract.mapper!==origin.mapper||
-      !!contract.dictionary!==!!origin.dictionary||contract.dictResult!==origin.dictResult))return ast;
+      !!contract.dictionary!==!!origin.dictionary||contract.dictResult!==origin.dictResult||!!contract.packKeys!==!!origin.packKeys))return ast;
     if(!contract)contract=origin;
     else contract.optional&&=origin.optional;
     stores++;
   }
-  if(!stores||!contract||fn.isVararg!==copiesPack)return ast;
-  const {input,mapper,optional,dictionary,dictResult}=contract;
+  if(!stores||!contract||fn.isVararg!==(copiesPack||!!contract.packKeys))return ast;
+  const {input,mapper,optional,dictionary,dictResult,packKeys}=contract;
   if(returns.some(r=>{
     const result=owners.get(r.values[0]!);
+    if(packKeys)return result!==out;
     return result!==out&&(!!mapper||dictionary&&dictResult!=="same"||result!==input);
   }))return ast;
   if(copiesPack&&(dictionary||mapper))return ast;
@@ -301,7 +326,7 @@ export function recoverGenericArrayContracts(
     : `(value: T, index: number, array: { T }) -> U${optional?"?":""}`;
   fn.genericParams=dictionary?(dictResult==="membership"?["T"]:dictResult==="mapped"?["K","V","X","Y"]:["K","V"]):mapper?["T","U"]:["T"];
   fn.paramTypes=paramTypes;
-  if(copiesPack)fn.varargType="T";
+  if(copiesPack||packKeys)fn.varargType=packKeys?"K":"T";
   fn.returnType=dictionary
     ? dictResult==="keys"?"{ K }":dictResult==="values"?"{ V }"
       :dictResult==="membership"?"{ [T]: boolean }":dictResult==="mapped"?"{ [K | X]: Y }":dictResult==="entries"?"{ [number]: { [number]: K | V } }":dictResult==="inverse"?"{ [V]: K }":"{ [K]: V }"

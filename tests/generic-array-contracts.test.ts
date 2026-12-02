@@ -237,3 +237,51 @@ it("names a proved fresh returned collector without renaming native or conflicti
     }])),
   ])expect(printLuau(unchanged)).toContain("return output");
 });
+
+it("ties packed selector keys to an ordinary dictionary only at identical keyed stores",()=>{
+  const selection=(key:string,escape=false)=>chunk([{
+    kind:"function-decl",local:true,name:"selectEntries",params:["data"],isVararg:true,body:block([
+      {kind:"local",names:["collect"],values:[ident("ipairs")]},
+      {kind:"local",names:["packed"],values:[{kind:"table",fields:[{value:{kind:"vararg"}}]}]},
+      {kind:"local",names:["output"],values:[{kind:"table",fields:[]}]},
+      ...(escape?[invocation("unknown","modify",[ident("packed")])]:[]),
+      {kind:"generic-for",names:["i","selector"],iterators:[
+        {kind:"call",callee:ident("collect"),args:[ident("packed")],open:false}],
+        body:block([{kind:"assign",targets:[{kind:"index",table:ident("output"),key:ident("selector")}],
+          values:[{kind:"index",table:ident("data"),key:ident(key)}]}])},
+      {kind:"return",values:[ident("output")]},
+    ]),
+  },{kind:"return",values:[ident("selectEntries")]}]);
+  const recovered=recoverGenericArrayContracts(selection("selector"));
+  expect(validateAst(recovered)).toEqual([]);
+  expect(printLuau(recovered))
+    .toContain("selectEntries<K, V>(dictionary: { [K]: V }, ...: K): { [K]: V }");
+  for(const source of [selection("i"),selection("selector",true)])
+    expect(printLuau(recoverGenericArrayContracts(source))).not.toContain("selectEntries<K, V>");
+});
+
+const selectBytes=(name:string)=>readFileSync(new URL(`./fixtures/vararg-dictionary-selection/${name}`,import.meta.url));
+it("pins all six variadic dictionary selector inputs",()=>{
+  for(const line of selectBytes("sha256.txt").toString().trim().split("\n")){
+    const [hash,name]=line.split("  ");
+    expect(createHash("sha256").update(selectBytes(name!)).digest("hex")).toBe(hash);
+  }
+});
+it.each([0,1,2].flatMap(o=>[1,2].map(g=>({o,g}))))("keeps lookup effects and ignores keys after the pack hole at O$o g$g",({o,g})=>{
+  const r=decompile(selectBytes(`O${o}g${g}.luauc`),{opcodeEncoding:"official"});
+  if(!r.ok)throw Error(r.error);
+  expect(r.validation).toEqual([]);
+  expect(r.source).toMatch(/selectEntries<K, V>\([^\n]+\.\.\.: K\): \{ \[K\]: V \}/);
+  if(!native)return;
+  const dir=mkdtempSync(join(tmpdir(),"luvex-selector-contract-"));
+  try{
+    writeFileSync(join(dir,"run.luau"),selectBytes("run.luau"));
+    const run=(subject:Buffer|string)=>{
+      writeFileSync(join(dir,"subject.luau"),subject);
+      return execFileSync(native,[`-O${o}`,`-g${g}`,join(dir,"run.luau")],{encoding:"utf8",timeout:5000});
+    };
+    const original=run(selectBytes("original.luau"));
+    expect(original).toBe("true\t42\ttrue\ttrue\tderive,absent\ttrue\n");
+    expect(run(r.source)).toBe(original);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
