@@ -33,17 +33,17 @@ export function recoverGenericArrayContracts(ast:Chunk):Chunk {
   const parents=new Map<object,Node>(), ambiguous=new Set<object>();
   const returns:Extract<Statement,{kind:"return"}>[]=[];
   let tableWrites=false;
-  function hasTypeConflict(value:unknown):boolean {
+  function hasTypeConflict(value:unknown,name:string):boolean {
     if(!value||typeof value!=="object")return false;
     for(const [key,child] of Object.entries(value)){
       if(key==="types"||key==="paramTypes"||key==="returnType"||key==="genericParams"){
         const list=Array.isArray(child)?child:[child];
-        if(list.some(t=>typeof t==="string"&&/\bT\b/.test(t)))return true;
-      }else if(hasTypeConflict(child))return true;
+        if(list.some(t=>typeof t==="string"&&(t.match(/[A-Za-z_]\w*/g)??[]).some(word=>word===name)))return true;
+      }else if(hasTypeConflict(child,name))return true;
     }
     return false;
   }
-  if(hasTypeConflict(fn))return ast;
+  if(hasTypeConflict(fn,"T"))return ast;
   function isTableField(e:Expression):boolean {
     const base=e.kind==="index"?e.table:e.kind==="property"?e.object:undefined;
     return base?.kind==="identifier"&&base.name==="table"&&!owners.has(base);
@@ -96,7 +96,39 @@ export function recoverGenericArrayContracts(ast:Chunk):Chunk {
     const d=b.declaration;
     if(d.kind==="local"&&d.names.length===1&&d.values.length===1)return element(d.values[0]!,depth+1);
   }
-  let input:LexicalBinding|undefined;
+  type Projection={input:LexicalBinding;mapper?:LexicalBinding;optional?:boolean};
+  function guarded(source:LexicalBinding,site:Expression):boolean {
+    let child:object=site;
+    for(let depth=0;depth<16&&!ambiguous.has(child);depth++){
+      const parent=parents.get(child);
+      if(!parent)return false;
+      if(parent.kind==="if"&&parent.consequent===child&&parent.test.kind==="binary"&&parent.test.op==="~="){
+        const {left,right}=parent.test;
+        if((owners.get(left)===source&&right.kind==="literal"&&right.value===null)||
+           (owners.get(right)===source&&left.kind==="literal"&&left.value===null))return true;
+      }
+      child=parent;
+    }
+    return false;
+  }
+  function projection(value:Expression,site:Expression):Projection|undefined {
+    const copied=element(value);
+    if(copied)return {input:copied};
+    let e=value;
+    const local=e.kind==="identifier"?owners.get(e):undefined;
+    for(let depth=0;depth<8;depth++){
+      if(e.kind==="paren"){e=e.expression;continue;}
+      if(e.kind!=="identifier")break;
+      const b=owners.get(e),d=b?.declaration;
+      if(!b||b.writes.length||b.captured||d?.kind!=="local"||d.names.length!==1||d.values.length!==1)return;
+      e=d.values[0]!;
+    }
+    if(e.kind!=="call"||e.open||e.args.length!==3||e.callee.kind!=="identifier"||!numericKey(e.args[1]!))return;
+    const mapper=formal(owners.get(e.callee)),input=element(e.args[0]!);
+    if(!mapper||!input||input===mapper||owners.get(e.args[2]!)!==input)return;
+    return {input,mapper,optional:!!local&&guarded(local,site)};
+  }
+  let contract:Projection|undefined;
   let stores=0;
   const insert=(call:Call,node:Expression):Expression|undefined=>{
     const c=call.callee;
@@ -117,16 +149,20 @@ export function recoverGenericArrayContracts(ast:Chunk):Chunk {
       if(write?.kind==="assign"&&write.targets.length===1&&write.targets[0]===p&&write.values.length===1)
         value=write.values[0];
     }
-    const origin=value&&element(value);
-    if(!origin||input&&input!==origin)return ast;
-    input=origin;
+    const origin=value&&projection(value,node);
+    if(!origin||contract&&(contract.input!==origin.input||contract.mapper!==origin.mapper))return ast;
+    if(!contract)contract=origin;
+    else contract.optional&&=origin.optional;
     stores++;
   }
-  if(!stores||!input)return ast;
+  if(!stores||!contract)return ast;
+  const {input,mapper,optional}=contract;
+  if(mapper&&hasTypeConflict(fn,"U"))return ast;
   const paramTypes=fn.paramTypes?.slice()??[];
   paramTypes[input.declarationIndex!]="{ T }";
-  fn.genericParams=["T"];
+  if(mapper)paramTypes[mapper.declarationIndex!]=`(value: T, index: number, array: { T }) -> U${optional?"?":""}`;
+  fn.genericParams=mapper?["T","U"]:["T"];
   fn.paramTypes=paramTypes;
-  fn.returnType="{ T }";
+  fn.returnType=mapper?"{ U }":"{ T }";
   return ast;
 }

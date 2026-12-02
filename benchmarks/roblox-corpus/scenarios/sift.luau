@@ -53,6 +53,18 @@ return function(root, require, emit, _runtime)
     assert(#compared > 0 and Sift.Array.equals(sorted, {2, 3, 4}) and Sift.Array.equals(inputs, {4, 2, 3}))
     emit("sift.collection-callbacks", sum, reduceOrder, sorted, compared)
 
+    local sourceItems, targetIdentity, callbackOrder = {5, 6, 7}, {}, {}
+    local projected = Sift.Array.map(sourceItems, function(item, index, owner)
+        assert(owner == sourceItems and item == sourceItems[index])
+        table.insert(callbackOrder, index)
+        if index == 1 then return false, "discarded" end
+        if index == 2 then return nil, "also discarded" end
+        return targetIdentity, 9
+    end)
+    assert(#projected == 2 and projected[1] == false and projected[2] == targetIdentity)
+    assert(Sift.Array.equals(callbackOrder, {1, 2, 3}))
+    emit("sift.generic-projection", callbackOrder, projected[1], projected[2] == targetIdentity)
+
     local untouched = {1, 3}
     local middle = Sift.Array.insert(untouched, 2, 2, 8)
     local appended = Sift.Array.insert(untouched, 3, 4, 9)

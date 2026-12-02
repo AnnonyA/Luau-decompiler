@@ -66,3 +66,15 @@ it.each([0,1,2].flatMap(o=>[1,2].map(g=>({o,g}))))("preserves projection order, 
     expect(run(r.source)).toBe(original);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+it("tracks a consistent mapper input and only credits an explicit matching nil gate",()=>{
+  const mappedCall:Expression={kind:"call",callee:ident("other"),args:[element(),ident("i"),ident("array")],open:false};
+  const mapped:Statement={kind:"local",names:["mapped"],values:[mappedCall]};
+  const gate:Statement={kind:"if",test:{kind:"binary",op:"~=",left:ident("mapped"),right:lit(null)},
+    consequent:block([append(ident("mapped"))]),branches:[]};
+  const ast=make([mapped,gate]);
+  expect(printLuau(recoverGenericArrayContracts(ast)))
+    .toContain("copySlice<T, U>(array: { T }, other: (value: T, index: number, array: { T }) -> U?): { U }");
+  expect(printLuau(recoverGenericArrayContracts(make([mapped,gate,append(element())]))))
+    .not.toContain("copySlice<T");
+});
