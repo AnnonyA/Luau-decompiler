@@ -1,3 +1,4 @@
+import {reconcileWrittenLocalTypes} from "./reconstruct/InferredLocalTypes.js";
 import {recoverNativeTailCompound} from "./reconstruct/NativeTailCompound.js";
 import {restoreReturnedNativeRecordName} from "./reconstruct/ReturnedNativeRecordName.js";
 import {recoverDirectModuleReturn} from "./reconstruct/DirectModuleReturn.js";
@@ -227,6 +228,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (options.foldSingleUseTemps !== false) ast = recoverDirectModuleReturn(ast, reconstructionModule, decoded.module);
     if (!options.nameCasing || options.nameCasing === "preserve") ast = restoreReturnedNativeRecordName(ast, reconstructionModule, decoded.module);
     ast = recoverNativeTailCompound(ast, reconstructionModule, decoded.module);
+    if (!options.typeAnnotations || options.typeAnnotations === "useful") ast = reconcileWrittenLocalTypes(ast);
     const validation = validateAst(ast);
     for (const failure of validation) {
       diagnostics.error(failure.code, failure.message);
