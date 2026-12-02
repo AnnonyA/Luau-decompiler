@@ -33,6 +33,11 @@ export function restoreDebugShadowNames(ast: Chunk, module?: BytecodeModule, ori
       candidate = true;
       break;
     }
+    if (canCheckDefinitions && node.kind==='local' && (node.names?.length??0)>1 &&
+        node.names?.some(name=>/[0-9]$/.test(name))) {
+      candidate=true;
+      break;
+    }
     for (const child of Object.values(value)) pending.push(child);
   }
   if (!candidate) return ast;
@@ -87,6 +92,26 @@ export function restoreDebugShadowNames(ast: Chunk, module?: BytecodeModule, ori
     const local=writer.get(`${def.pc}:${def.register}`);
     if(local?.name===def.debugName&&local.startPc===proof.startPc&&local.endPc===proof.endPc)return local.name;
   }
+  const tuples = new Map<LocalDeclaration,Array<string>|undefined>();
+  function exactNativeTuple(decl:LocalDeclaration):Array<string>|undefined {
+    if(tuples.has(decl))return tuples.get(decl);
+    const value=decl.values.length===1?decl.values[0]:undefined;
+    const site=value?.kind==='call'||value?.kind==='method-call'?value.evaluation:undefined;
+    const source=site&&original?.prototypes[site.ownerProtoId];
+    let result:Array<string>|undefined;
+    if(site&&source?.lineInfo){
+      const at=module?.prototypes[site.ownerProtoId]?.instructions.find(i=>i.pc===site.pc);
+      const real=at&&source.instructions.find(i=>i.pc===(at.originalPc??at.pc));
+      if(real?.call&&real.a===at?.a&&real.call.resultCount===decl.names.length){
+        const opening=real.pc+real.width;
+        const slots=decl.names.map((_,i)=>source.locals.filter(l=>l.register===real.a+i&&l.startPc<=opening&&l.endPc>opening));
+        if(slots.every(s=>s.length===1&&s[0]!.startPc===opening&&s[0]!.endPc===slots[0]![0]!.endPc))
+          result=slots.map(s=>s[0]!.name);
+      }
+    }
+    tuples.set(decl,result);
+    return result;
+  }
   for (const binding of baseline.bindings) {
     const decl = binding.declaration;
     let original: string|undefined;
@@ -101,6 +126,10 @@ export function restoreDebugShadowNames(ast: Chunk, module?: BytecodeModule, ori
     } else if (decl.kind==='local' && index!==undefined && decl.names.length>1 && !decl.syntheticLoopTail &&
         !decl.values.some(v=>v.kind==='function-expr') && decl.slotDefinitions) {
       original=exactNativeGroup(decl,index);
+      exactOrigin=original!==undefined;
+      if(exactOrigin)set=name=>{decl.names[index]=name;};
+    } else if (decl.kind==='local' && index!==undefined && decl.names.length>1 && !decl.syntheticLoopTail) {
+      original=exactNativeTuple(decl)?.[index];
       exactOrigin=original!==undefined;
       if(exactOrigin)set=name=>{decl.names[index]=name;};
     } else if ((decl.kind === 'function-decl' || decl.kind === 'function-expr') &&
