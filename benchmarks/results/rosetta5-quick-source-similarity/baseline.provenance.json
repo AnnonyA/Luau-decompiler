@@ -1,0 +1,24 @@
+{
+  "engine": "ce22f3e1ac837a4b4c523f017f57d85914c62819",
+  "rosetta": "03b6ce39e0cd0f2d4f243517365ac3b03d09fe68",
+  "suite": {
+    "name": "rosetta-5",
+    "tier": "quick",
+    "hash": "129598ee2db56d2e"
+  },
+  "profiles": [
+    "O0g1",
+    "O1g1",
+    "O2g1",
+    "O0g2",
+    "O1g2",
+    "O2g2"
+  ],
+  "adapter": "adapters/annonya.sh",
+  "command": "rosetta bench --tier quick --decompiler 'annonya=/path/to/rosetta/adapters/annonya.sh {}' --version annonya=<engine commit> --out <directory>",
+  "environment": {
+    "ANNONYA_DIR": "built engine checkout",
+    "RAYON_NUM_THREADS": "4"
+  },
+  "jsonSha256": "1d1f6ebc18969780f10a1ee5305a8104faeb3d8b8c4fa8618bfc68f7bc0b0307"
+}
