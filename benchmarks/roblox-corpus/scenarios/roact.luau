@@ -24,4 +24,42 @@ return function(root, require, emit, _runtime)
     assert(oneChild({}) == nil)
     assert(fragment ~= element)
     emit("elements", element.component, element.props.Name, oneChild({element}) == element)
+
+    local noopRenderer = require(root.src.NoopRenderer)
+    local createReconciler = require(root.src.createReconciler)
+    local Component = require(root.src.Component)
+    local reconciler = createReconciler(noopRenderer)
+    local Counter = Component:extend("Counter")
+    local lifecycle = {}
+    local instance
+    local function record(phase, value)
+        table.insert(lifecycle, phase .. ":" .. tostring(value))
+    end
+    function Counter:init(props)
+        self.state = {count = props.start}
+        instance = self
+        record("init", self.state.count)
+    end
+    function Counter:render()
+        record("render", self.state.count * self.props.factor)
+        return createElement("Frame")
+    end
+    function Counter:didMount()
+        record("mount", self.state.count)
+    end
+    function Counter:didUpdate(_, previous)
+        record("updated", previous.count)
+    end
+    function Counter:willUnmount()
+        record("unmount", self.state.count)
+    end
+    local tree = reconciler.mountVirtualTree(createElement(Counter, {start = 2, factor = 3}))
+    instance:setState(function(state, props)
+        record("state-callback", props.factor)
+        return {count = state.count + 3}
+    end)
+    reconciler.updateVirtualTree(tree, createElement(Counter, {start = 999, factor = 2}))
+    reconciler.unmountVirtualTree(tree)
+    assert(table.concat(lifecycle, ",") == "init:2,render:6,mount:2,state-callback:3,render:15,updated:2,render:10,updated:5,unmount:5")
+    emit("component-lifecycle", lifecycle)
 end
