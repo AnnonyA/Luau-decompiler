@@ -18,7 +18,7 @@ not run Obfuscated or modify Rosetta.
   loading, a deterministic scheduler and Roblox event/instance shims. The
   report keeps both traces, arity including nil, and module coverage. A module
   loaded by a passing scenario is not proof that each path is equivalent.
-- **Source similarity**: per-file ordered token spelling match using the pinned
+- **Source similarity**: per-file ordered token spelling match (twice the exact longest common token subsequence divided by the sum of token counts) using the pinned
   Luau lexer, ignoring whitespace and comments. Shape is measured separately
   with identifiers and simple literals normalized; neither is Rosetta's
   score. The report includes exact token matches and averages only successful

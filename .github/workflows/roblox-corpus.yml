@@ -48,6 +48,8 @@ jobs:
           c++ -std=c++17 -O2 -Itmp/roblox-luau/VM/include -Itmp/roblox-luau/Ast/include -Itmp/roblox-luau/Common/include \
             benchmarks/roblox-corpus/host.cpp tmp/roblox-luau/build/release/libluauvm.a \
             tmp/roblox-luau/build/release/libluauast.a tmp/roblox-luau/build/release/libluaucommon.a -o tmp/roblox-corpus-host
+      - name: Check the similarity metric
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s benchmarks/roblox-corpus
       - name: Compile, decompile, recompile and execute observed scenarios
         env:
           CORPUS_GATE: ${{ inputs.gate || 'audit' }}

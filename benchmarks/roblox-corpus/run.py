@@ -2,10 +2,8 @@
 """Reproducible Roblox library round trips; never counts a syntax pass as semantics."""
 import argparse
 import concurrent.futures
-import difflib
 import hashlib
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -65,11 +63,19 @@ def tokens(host, path):
 
 
 def similarity(a, b):
-    if not a and not b:
-        return 100.0
+    """Exact longest common token subsequence, implemented with bit rows."""
     if a == b:
         return 100.0
-    return min(99.999999, 100 * difflib.SequenceMatcher(a=a, b=b, autojunk=False).ratio())
+    if len(a) < len(b):
+        a, b = b, a
+    masks = {}
+    for i, token in enumerate(b):
+        masks[token] = masks.get(token, 0) | (1 << i)
+    row = 0
+    for token in a:
+        offered = row | masks.get(token, 0)
+        row = offered & ~(offered - ((row << 1) | 1))
+    return 200 * row.bit_count() / (len(a) + len(b))
 
 
 def quote(value):
@@ -83,11 +89,13 @@ def main():
     cli.add_argument("--compiler", required=True, type=Path)
     cli.add_argument("--host", required=True, type=Path)
     cli.add_argument("--output", required=True, type=Path)
+    cli.add_argument("--engine", type=Path, default=REPO, help="built engine checkout to measure")
     cli.add_argument("--jobs", type=int, default=4)
     cli.add_argument("--profiles", nargs="+")
     cli.add_argument("--tier", choices=["audit", "roundtrip", "scenarios"], default="audit")
     args = cli.parse_args()
     up, compiler, host, out = [p.resolve() for p in (args.upstream, args.compiler, args.host, args.output)]
+    engine = args.engine.resolve()
     out.mkdir(parents=True, exist_ok=True)
     profiles = [(o,g) for o,g in LOCK["profiles"] if args.profiles is None or f"O{o}g{g}" in args.profiles]
     if not profiles or (args.profiles is not None and set(args.profiles) != {f"O{o}g{g}" for o,g in profiles}):
@@ -95,8 +103,8 @@ def main():
     files = inventory(up)
     token_cache = {p: tokens(host, p) for _, p, _ in files}
     compiler_sha = sha(compiler.read_bytes())
-    engine_rev = checked(["git","rev-parse","HEAD"],cwd=REPO).decode().strip()
-    engine_dirty = bool(checked(["git","status","--porcelain","--untracked-files=no"],cwd=REPO))
+    engine_rev = checked(["git","rev-parse","HEAD"],cwd=engine).decode().strip()
+    engine_dirty = bool(checked(["git","status","--porcelain","--untracked-files=no"],cwd=engine))
     runtime = (HERE / "runtime.luau").read_text()
     scenario_dir = HERE / "scenarios"
     def one(payload):
@@ -118,7 +126,7 @@ def main():
             row["detail"] = err.decode(errors="replace")[-4000:]; return row
         original.write_bytes(bytecode)
         row["bytecode_sha256"] = sha(bytecode)
-        rc, text, err = process(["node", REPO / "dist/cli.js", "decompile", original])
+        rc, text, err = process(["node", engine / "dist/cli.js", "decompile", original])
         source.write_bytes(text)
         if rc or not text:
             row["status"] = "decompile_failed"
@@ -183,9 +191,9 @@ def main():
                 "shape_mean":sum(r["shape_similarity"] for r in compiled)/len(compiled) if compiled else None,
                 "exact_token_matches":sum(r["source_similarity"] == 100 for r in compiled)}
     report = {"schema":1,"engine_base_commit":engine_rev,"engine_dirty":engine_dirty,
-              "engine_cli_sha256":sha((REPO/"dist/cli.js").read_bytes()),"compiler_commit":LOCK["compiler"],
+              "engine_cli_sha256":sha((engine/"dist/cli.js").read_bytes()),"compiler_commit":LOCK["compiler"],
               "compiler_sha256":compiler_sha,"upstream":LOCK["projects"],
-              "similarity_definition":"Luau compiler lexer; comments and whitespace excluded. Ordered token spelling similarity (Python SequenceMatcher, autojunk=False); shape normalizes identifiers and simple literals. Scores cover syntactic round trips only.",
+              "similarity_definition":"Luau compiler lexer; comments and whitespace excluded. 2 × exact longest common token subsequence divided by total token count; shape normalizes identifiers and simple literals. Scores cover syntactic round trips only.",
               "summary":summarize(rows),"by_project":{p["id"]:summarize([r for r in rows if r["project"]==p["id"]]) for p in LOCK["projects"]},
               "rows":rows,"scenarios":scenarios}
     (out/"results.json").write_text(json.dumps(report, indent=2)+"\n")

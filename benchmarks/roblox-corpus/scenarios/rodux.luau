@@ -183,10 +183,18 @@ return function(root, requireModule, emit, runtime)
 
 	-- Error reporting must keep the previous state, action order and recovery.
 	local errorEvents = {}
+	local reducerErrorFragments = {
+		["@@INIT"] = "reducer-token",
+		Bad = "reducer-token",
+		Nested = "Reducers may not dispatch actions",
+		Read = "while the reducer is executing",
+		Connect = "while the reducer is executing",
+		Disconnect = "while the reducer is executing",
+	}
 	local reporter = {
 		reportReducerError = function(prev, a, diagnostic)
 			table.insert(errorEvents, { prev, a.type, diagnostic.message,
-				contains(diagnostic.thrownValue, "reducer-token") })
+				contains(diagnostic.thrownValue, reducerErrorFragments[a.type]) })
 		end,
 		reportUpdateError = function(prev, current, history, diagnostic)
 			local types = {}
