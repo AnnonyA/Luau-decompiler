@@ -1,6 +1,9 @@
+import { openTailsAt } from "../dataflow/OpenTails.js";
+import { successors, unconditional } from "./InstructionEdges.js";
 import { isReservedKeyword } from "../reconstruct/Naming.js";
 import { findNaturalLoops, type NaturalLoop } from "../cfg/NaturalLoops.js";
 import { computeDominators, computePostDominators } from "../cfg/Dominators.js";
+import { computeLiveness } from "../dataflow/Liveness.js";
 import { findCyclicBlocks } from "../cfg/Cycles.js";
 import { buildControlFlowGraph } from "../cfg/ControlFlowGraph.js";
 import { splitLoopEntryGuards } from "./LoopEntryGuards.js";
@@ -34,10 +37,10 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const laidOutNormalized = laidOut !== compact && normalizedLayout.locals.length === 0 && normalizedLayout.feedback.length === 0 &&
       normalizedLayout.instructions.some(insn => insn.opcode === Opcode.SETLIST && insn.c === 0)
       ? normalizePrototype(normalizedLayout, module.prototypes, true) : normalizedLayout;
-    const shared = factorClosedRepeatGate(factorPrivateConstructorArms(factorRefGuardArms(laidOutNormalized, module.prototypes)), module.prototypes);
+    const shared = factorClosedRepeatGate(factorPrivateConstructorArms(shareOpenListLanes(factorRefGuardArms(laidOutNormalized, module.prototypes))), module.prototypes);
     const ready = restoreLiteralFirstWhileTest(shareRepeatParityEntry(shareRefGuardReentry(sharePeeledRepeatContinue(recoverCapturedLoopScratch(threadLiteralLatchEntry(shareStepLessPrepExit(foldStepLessLiteralPrep(shared))))), module.prototypes)));
-    const linked = splitLinearOpenConsumer(shareUpvalueLoopHeader(shareKnownFirstRepeatGuard(shareRepeatTableTail(shareNumericLatchTests(linkInvariantNumericGuard(factorOpenVarargArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes)))))))));
-    const normalized = splitLoopEntryGuards(linked);
+    const linked = splitLinearOpenConsumer(shareUpvalueLoopHeader(shareKnownFirstRepeatGuard(shareRepeatTableTail(shareNumericLatchTests(linkInvariantNumericGuard(factorCompleteOpenArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes)))))))));
+    const normalized = splitLoopEntryGuards(shareLengthLoopHeader(shareLoopLengthSetup(shareCallSetupPrefix(shareLiteralCounterEntry(shareRefResetRepeat(sharePollingLoopEntry(shareInlinedLoopExitGuard(shareInitialCapturedTableCell(linked))), module.prototypes))))));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
@@ -45,11 +48,740 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     ? { ...module, prototypes } : module;
 }
 
+/** Keep each branch's scalar initialization but join an exact first
+ * table field and capture packet. Later iterations can then share the
+ * capture that is still open across the common continuation. */
+export function shareInitialCapturedTableCell(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length ||
+      !proto.instructions.some((i, n) => i.opcode === Opcode.NEWTABLE &&
+        proto.instructions[n + 2]?.opcode === Opcode.NEWCLOSURE)) return proto;
+  const insns = proto.instructions, index = new Map(insns.map((i, at) => [i.pc, at]));
+  const targets = new Set<number>(), pinned = new Set<number>();
+  for (const i of insns) {
+    if (i.jumpTarget === undefined) continue;
+    targets.add(i.jumpTarget);
+    if (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT)
+      for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  }
+  const ordinary = (at: number | undefined): number | undefined => {
+    for (let n = 0; at !== undefined && n < 6; n++) {
+      const i = insns[at];
+      if (!i || pinned.has(i.pc)) return undefined;
+      if (i.opcode === Opcode.JUMP) at = index.get(i.jumpTarget!);
+      else if (i.opcode === Opcode.NOP) at++;
+      else if (i.opcode === Opcode.JUMPBACK || i.opcode === Opcode.JUMPX) return undefined;
+      else return at;
+    }
+    return undefined;
+  };
+  const groups = new Map<string, DecodedInstruction[]>();
+  for (const [at, table] of insns.entries()) {
+    const ops = insns.slice(at, at + 5);
+    const [, local, create, first, second] = ops;
+    if (table.opcode !== Opcode.NEWTABLE || pinned.has(table.pc) ||
+        local?.opcode !== Opcode.LOADN || create?.opcode !== Opcode.NEWCLOSURE ||
+        first?.capture?.type !== CaptureType.REF || second?.capture?.type !== CaptureType.REF ||
+        second.capture.source !== local.a || first.capture.source >= table.a ||
+        local.a === table.a || create.a === table.a || create.a === local.a ||
+        ops.slice(1).some(i => pinned.has(i.pc) || targets.has(i.pc))) continue;
+    const fieldAt = ordinary(at + 5);
+    const field = insns[fieldAt ?? -1], update = insns[(fieldAt ?? -2) + 1];
+    if (field?.opcode !== Opcode.SETTABLEN || field.a !== create.a || field.b !== table.a ||
+        update?.opcode !== Opcode.SUBK || update.a !== first.capture.source || update.b !== update.a ||
+        pinned.has(update.pc)) continue;
+    const next = ordinary(fieldAt! + 2), close = insns[next ?? -1];
+    if (close?.opcode !== Opcode.CLOSEUPVALS || close.a !== local.a || close.a <= first.capture.source) continue;
+    const key = [next, ...[...ops, field, update].flatMap(i => [i.rawWord, i.aux])].join(":");
+    const group = groups.get(key);
+    if (group) group.push(table);
+    else groups.set(key, [table]);
+  }
+  let code: Uint32Array | undefined;
+  for (const group of groups.values()) {
+    if (group.length < 2 || group.length > 4) continue;
+    const base = group[0]!.pc;
+    for (const copy of group.slice(1)) {
+      const offset = base - copy.pc - 1;
+      if (offset < -32768 || offset > 32767) continue;
+      code ??= proto.code.slice();
+      code[copy.pc] = encodeAd(Opcode.JUMP, 0, offset);
+      code[copy.pc + 1] = encodeAbc(Opcode.NOP, 0, 0, 0);
+    }
+  }
+  if (!code) return proto;
+  const provenance = new Map(insns.map(i => [i.pc, i.originalPc ?? i.pc]));
+  const instructions = decodeCodeStream(code, proto.constants.length);
+  for (const i of instructions) i.originalPc = provenance.get(i.pc) ?? i.pc;
+  return {...proto, code, instructions};
+}
+
+/** A loop can have copied exit tests after different exits. Reuse the
+ * exact ordinary guard and its ordered continuations, so reconstruction
+ * does not lay out one of the two exit arms inside the loop. */
+export function shareInlinedLoopExitGuard(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length ||
+      !proto.instructions.some(i => i.opcode === Opcode.IDIVK)) return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const pinned = new Set<number>();
+  for (const i of proto.instructions) if (i.jumpTarget !== undefined &&
+      (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT))
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  const plain = (id: number | undefined): number | undefined => {
+    const seen = new Set<number>();
+    while (id !== undefined && !seen.has(id) && seen.size < 8) {
+      const b = cfg.blocks[id]!;
+      if (b.instructions.some(i => i.opcode !== Opcode.JUMP && i.opcode !== Opcode.NOP)) return id;
+      if (b.successors.length !== 1 || b.instructions.some(i => pinned.has(i.pc))) return undefined;
+      seen.add(id);
+      id = b.successors[0];
+    }
+    return undefined;
+  };
+  const key = (b: (typeof cfg.blocks)[number]): string | undefined => {
+    const [div, power, test] = b.instructions;
+    if (b.unreachable || b.instructions.length !== 3 || b.instructions.some(i => pinned.has(i.pc)) ||
+        div?.opcode !== Opcode.IDIVK || power?.opcode !== Opcode.POWK || power.b !== div.a ||
+        test?.opcode !== Opcode.JUMPXEQKN || test.a !== power.a) return undefined;
+    const yes = plain(b.branch), no = plain(b.fallthrough);
+    return yes === undefined || no === undefined || yes === no ? undefined :
+      [div.rawWord, power.rawWord, test.a, test.aux, yes, no].join(":");
+  };
+  let code: Uint32Array | undefined;
+  for (const loop of findNaturalLoops(cfg, computeDominators(cfg))) {
+    if (loop.kind !== "while" && loop.kind !== "repeat") continue;
+    const guard = cfg.blocks[loop.testBlock ?? loop.header]!;
+    const head = guard.successors.find(id => !loop.blocks.includes(id));
+    if (head === undefined) continue;
+    const normal = cfg.blocks[head]!, expected = key(normal);
+    if (!expected) continue;
+    for (const id of loop.blocks) {
+      if (id === guard.id) continue;
+      for (const successor of cfg.blocks[id]!.successors) {
+        if (successor === head || loop.blocks.includes(successor)) continue;
+        const copy = cfg.blocks[successor]!;
+        if (key(copy) !== expected || copy.predecessors.some(p => !loop.blocks.includes(p))) continue;
+        const offset = normal.startPc - copy.startPc - 1;
+        if (offset < -32768 || offset > 32767) continue;
+        code ??= proto.code.slice();
+        code.fill(0, copy.startPc, copy.endPc);
+        code[copy.startPc] = encodeAd(Opcode.JUMP, 0, offset);
+      }
+    }
+  }
+  if (!code) return proto;
+  const provenance = new Map(proto.instructions.map(i => [i.pc, i.originalPc ?? i.pc]));
+  const instructions = decodeCodeStream(code, proto.constants.length);
+  for (const i of instructions) i.originalPc = provenance.get(i.pc) ?? i.pc;
+  return {...proto, code, instructions};
+}
+
+/** Coalesce a copied MOVE that resumes at the same instruction as a
+ * real polling loop entry. Keep every original interruptible edge;
+ * only an ordinary duplicate lane is redirected through the header. */
+export function sharePollingLoopEntry(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length ||
+      !proto.instructions.some(i => i.opcode === Opcode.JUMPBACK)) return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const pinned = new Set<number>();
+  for (const i of proto.instructions) if (i.jumpTarget !== undefined &&
+      (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT)) {
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  }
+  let code: Uint32Array | undefined;
+  let dom: ReturnType<typeof computeDominators> | undefined;
+  for (const header of cfg.blocks) {
+    if (header.unreachable || header.instructions.length !== 1 || header.fallthrough === undefined) continue;
+    const first = header.instructions[0]!;
+    if (first.opcode !== Opcode.MOVE || pinned.has(first.pc)) continue;
+    const join = cfg.blocks[header.fallthrough]!;
+    if (join.unreachable || join.predecessors.length !== 2) continue;
+    const copy = cfg.blocks[join.predecessors.find(id => id !== header.id)!]!;
+    if (copy.unreachable || copy.instructions.length !== 2 || copy.successors.length !== 1) continue;
+    const [move, jump] = copy.instructions;
+    if (move!.rawWord !== first.rawWord || jump!.opcode !== Opcode.JUMP || copy.branch !== join.id ||
+        pinned.has(move!.pc) || pinned.has(jump!.pc)) continue;
+    dom ??= computeDominators(cfg);
+    if (!dom.dominates(join.id, copy.id) ||
+        !header.predecessors.some(id => {
+          const b = cfg.blocks[id]!;
+          return !b.unreachable && b.branch === header.id && dom!.dominates(join.id, id) &&
+            b.instructions.at(-1)?.opcode === Opcode.JUMPBACK;
+        })) continue;
+    const offset = first.pc - move!.pc - 1;
+    if (offset < -32768 || offset > 32767) continue;
+    code ??= proto.code.slice();
+    code[move!.pc] = encodeAd(Opcode.JUMP, 0, offset);
+  }
+  if (!code) return proto;
+  const instructions = decodeCodeStream(code, proto.constants.length);
+  for (const [n, insn] of instructions.entries()) insn.originalPc = proto.instructions[n]!.originalPc ?? insn.pc;
+  return {...proto, code, instructions};
+}
+
+/** A peeled repeat may copy just its literal scratch load and share the
+ * counter update. Only the real backedge target becomes the header;
+ * untouched work in either preheader remains on its own route. */
+export function shareLiteralCounterEntry(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i => i.opcode === Opcode.JUMPBACK) ||
+      !proto.instructions.some(i => i.opcode === Opcode.ADD || i.opcode === Opcode.SUB)) return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const dom = computeDominators(cfg);
+  const pinned = new Set<number>();
+  for (const i of proto.instructions) if (i.jumpTarget !== undefined &&
+      (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT)) {
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  }
+  let code: Uint32Array | undefined;
+  for (const tail of cfg.blocks) {
+    const update = tail.instructions[0];
+    if (tail.unreachable || tail.predecessors.length !== 2 ||
+        (update?.opcode !== Opcode.ADD && update?.opcode !== Opcode.SUB) ||
+        update.a !== update.b || update.a === update.c || pinned.has(update.pc)) continue;
+    const predecessors = tail.predecessors.map(id => cfg.blocks[id]!);
+    if (predecessors.some(b => b.unreachable || b.successors.length !== 1 ||
+        b.successors[0] !== tail.id)) continue;
+    const home = predecessors.find(b => b.instructions.length === 2 &&
+      b.instructions[1]?.opcode === Opcode.JUMP &&
+      b.predecessors.some(id => {
+        const block = cfg.blocks[id]!;
+        const edge = block.instructions.at(-1);
+        return !block.unreachable && dom.dominates(tail.id, id) &&
+          edge?.opcode === Opcode.JUMPBACK && edge.jumpTarget === b.startPc;
+      }));
+    const copy = predecessors.find(b => b !== home && !dom.dominates(tail.id, b.id) &&
+      b.fallthrough === tail.id);
+    const a = home?.instructions[0], b = copy?.instructions.at(-1);
+    if (!a || !b || (a.opcode !== Opcode.LOADK && a.opcode !== Opcode.LOADN) ||
+        (a.opcode === Opcode.LOADK && proto.constants[a.d]?.kind !== "number") ||
+        a.a !== update.c || a.rawWord !== b.rawWord || pinned.has(a.pc) || pinned.has(b.pc)) continue;
+    const offset = a.pc - b.pc - 1;
+    if (offset < -32768 || offset > 32767) continue;
+    code ??= proto.code.slice();
+    code[b.pc] = encodeAd(Opcode.JUMP, 0, offset);
+  }
+  // The scratch load and the update may both be peeled from the
+  // repeat. Re-enter the exact pair at the native backedge target, but
+  // never move any path-specific initialization before the pair.
+  const packet = (block: (typeof cfg.blocks)[number]) => {
+    const jump = block.instructions.at(-1)?.opcode === Opcode.JUMP;
+    const end = block.instructions.length - (jump ? 1 : 0);
+    const [load, add] = block.instructions.slice(end - 2, end);
+    if (!load || !add || (load.opcode !== Opcode.LOADN && load.opcode !== Opcode.LOADK) ||
+        (load.opcode === Opcode.LOADK && proto.constants[load.d]?.kind !== "number") ||
+        (add.opcode !== Opcode.ADD && add.opcode !== Opcode.SUB) || add.a !== add.b ||
+        add.c !== load.a || add.a === load.a || pinned.has(load.pc) || pinned.has(add.pc)) return undefined;
+    return {load, add};
+  };
+  for (const join of cfg.blocks) {
+    if (join.unreachable || join.predecessors.length !== 2) continue;
+    const incoming = join.predecessors.map(id => cfg.blocks[id]!);
+    if (incoming.some(b => b.unreachable || b.successors.length !== 1 || b.successors[0] !== join.id)) continue;
+    const canonical = incoming.filter(b => packet(b)?.load.pc === b.startPc && b.predecessors.some(id => {
+      const from = cfg.blocks[id]!, edge = from.instructions.at(-1);
+      return !from.unreachable && dom.dominates(join.id, id) &&
+        edge?.opcode === Opcode.JUMPBACK && edge.jumpTarget === b.startPc;
+    }));
+    if (canonical.length !== 1) continue;
+    const home = canonical[0]!, alternate = incoming.find(b => b !== home)!;
+    if (dom.dominates(join.id, alternate.id)) continue;
+    const a = packet(home), b = packet(alternate);
+    if (!a || !b || a.load.rawWord !== b.load.rawWord || a.add.rawWord !== b.add.rawWord ||
+        (code && code[b.load.pc] !== proto.code[b.load.pc])) continue;
+    const offset = a.load.pc - b.load.pc - 1;
+    if (offset < -32768 || offset > 32767) continue;
+    code ??= proto.code.slice();
+    code[b.load.pc] = encodeAd(Opcode.JUMP, 0, offset);
+  }
+  // Some first trips skip only a literal counter comparison. Sharing
+  // the full header is safe if the added evaluation chooses the same
+  // body, and the scratch bound is overwritten before it can be read.
+  const route = (id: number): number | undefined => {
+    const seen = new Set<number>();
+    while (!seen.has(id) && seen.size < 8) {
+      const block = cfg.blocks[id]!;
+      if (block.successors.length !== 1 ||
+          !block.instructions.every(i => i.opcode === Opcode.JUMP || i.opcode === Opcode.NOP)) return id;
+      seen.add(id);
+      id = block.successors[0]!;
+    }
+    return undefined;
+  };
+  const ref = new Set(proto.instructions.flatMap(i => i.capture?.type === CaptureType.REF ? [i.capture.source] : []));
+  for (const head of cfg.blocks) {
+    if (head.unreachable || head.instructions.length < 4 || head.instructions.length > 6 ||
+        head.fallthrough === undefined || head.branch === undefined) continue;
+    const [delta, update] = head.instructions;
+    const [bound, cmp] = head.instructions.slice(-2);
+    const prefix = head.instructions.slice(0, -2);
+    if (!delta || (delta.opcode !== Opcode.LOADK && delta.opcode !== Opcode.LOADN) ||
+        update?.opcode !== Opcode.ADD || update.a !== update.b || update.c !== delta.a ||
+        update.a === delta.a || !bound || (bound.opcode !== Opcode.LOADK && bound.opcode !== Opcode.LOADN) ||
+        bound.a === update.a || ref.has(bound.a) || cmp?.opcode !== Opcode.JUMPIFLE ||
+        cmp.a !== bound.a || cmp.aux !== update.a ||
+        prefix.slice(2).some(i => i.opcode !== Opcode.LOADK && i.opcode !== Opcode.LOADN &&
+          i.opcode !== Opcode.LOADNIL && (i.opcode !== Opcode.LOADB || i.c !== 0)) ||
+        prefix.slice(2).some(i => i.a === update.a) || head.instructions.some(i => pinned.has(i.pc))) continue;
+    if (!head.predecessors.some(id => {
+      const b = cfg.blocks[id]!, i = b.instructions.at(-1);
+      return !b.unreachable && b.instructions.length === 1 && i?.opcode === Opcode.JUMPBACK && i.jumpTarget === delta.pc;
+    })) continue;
+    const body = route(head.fallthrough), exit = route(head.branch);
+    if (body === undefined || exit === undefined || body === exit) continue;
+    const reachable = new Set<number>(), pending = [body];
+    while (pending.length && reachable.size < 96) {
+      const id = pending.pop()!;
+      if (id === exit || reachable.has(id)) continue;
+      reachable.add(id);
+      pending.push(...cfg.blocks[id]!.successors);
+    }
+    if (pending.length || !reachable.has(head.id)) continue;
+    const step = resultOf(delta, new Map(), proto), limit = resultOf(bound, new Map(), proto);
+    if (typeof step !== "number" || typeof limit !== "number") continue;
+    let killed = false;
+    for (const i of cfg.blocks[body]!.instructions.slice(0, 8)) {
+      if (i.uses.includes(bound.a) || i.call || i.jumpTarget !== undefined || i.capture ||
+          i.opcode === Opcode.GETVARARGS || i.opcode === Opcode.RETURN) break;
+      if (i.defs.includes(bound.a)) { killed = true; break; }
+    }
+    if (!killed) continue;
+    for (const entry of cfg.blocks) {
+      if (entry.unreachable || reachable.has(entry.id) || entry.successors.length !== 1 ||
+          route(entry.successors[0]!) !== body) continue;
+      let end = entry.instructions.length;
+      if (entry.instructions.at(-1)?.opcode === Opcode.JUMP) end--;
+      const at = end - prefix.length;
+      if (at < 1) continue;
+      const slice = entry.instructions.slice(at, end), first = slice[0]!;
+      if (slice.some((i, j) => i.rawWord !== prefix[j]!.rawWord || i.aux !== prefix[j]!.aux || pinned.has(i.pc)) ||
+          (code && code[first.pc] !== proto.code[first.pc])) continue;
+      const init = entry.instructions[at - 1]!;
+      if ((init.opcode !== Opcode.LOADN && init.opcode !== Opcode.LOADK) || init.a !== update.a) continue;
+      const start = resultOf(init, new Map(), proto);
+      if (typeof start !== "number" || !((start + step) < limit)) continue;
+      const offset = delta.pc - first.pc - 1;
+      if (offset < -32768 || offset > 32767) continue;
+      code ??= proto.code.slice();
+      code[first.pc] = encodeAd(Opcode.JUMP, 0, offset);
+    }
+  }
+  if (!code) return proto;
+  const instructions = decodeCodeStream(code, proto.constants.length);
+  for (const [n, i] of instructions.entries()) i.originalPc = proto.instructions[n]!.originalPc ?? i.pc;
+  return { ...proto, code, instructions };
+}
+
+/** Restore a repeated fresh REF cell's initialization to the loop body
+ * when the entry and backedge end in the exact same reset packet. Keep the
+ * old cell's close on the backedge so captured identities remain distinct. */
+export function shareRefResetRepeat(proto: Prototype, prototypes: readonly Prototype[]): Prototype {
+  if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i =>
+      i.opcode === Opcode.CLOSEUPVALS) || !proto.instructions.some(i =>
+      i.capture?.type === CaptureType.REF)) return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const dom = computeDominators(cfg);
+  const pinned = new Set<number>();
+  for (const i of proto.instructions) {
+    if (i.jumpTarget !== undefined && (isFastCall(i.opcode) ||
+        i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT)) {
+      for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+    }
+  }
+  const suffix = (b: (typeof cfg.blocks)[number]) => {
+    let end = b.instructions.length;
+    if (b.instructions[end - 1]?.opcode === Opcode.JUMP) end--;
+    const ops = b.instructions.slice(end - 5, end);
+    const [inc, init, make, cap, adjust] = ops;
+    if (inc?.opcode !== Opcode.ADDK || inc.a !== inc.b ||
+        (init?.opcode !== Opcode.LOADN && init?.opcode !== Opcode.LOADK) ||
+        inc.a === init.a || make?.opcode !== Opcode.NEWCLOSURE || make.a === init.a ||
+        make.a === inc.a || cap?.capture?.type !== CaptureType.REF || cap.capture.source !== init.a ||
+        prototypes[proto.childProtoIds[make.d] ?? -1]?.numUpvalues !== 1 ||
+        (adjust?.opcode !== Opcode.SUBK && adjust?.opcode !== Opcode.ADDK) ||
+        adjust.a !== init.a || adjust.b !== init.a || ops.some(i => pinned.has(i.pc))) return undefined;
+    return { inc, init, ops, before: b.instructions[end - 6] };
+  };
+  // The copied prefix may instead finish immediately before the common
+  // closure. Preserve the preceding CLOSEUPVALS so the next iteration
+  // opens a new cell even though both entries now share the same body.
+  const beforeSharedClosure = (b: (typeof cfg.blocks)[number], header: (typeof cfg.blocks)[number]) => {
+    const [make, cap] = header.instructions;
+    if (make?.opcode !== Opcode.NEWCLOSURE || cap?.capture?.type !== CaptureType.REF ||
+        prototypes[proto.childProtoIds[make.d] ?? -1]?.numUpvalues !== 1) return undefined;
+    const end = b.instructions.length - (b.instructions.at(-1)?.opcode === Opcode.JUMP ? 1 : 0);
+    if (end < 4) return undefined;
+    const ops = b.instructions.slice(end - 4, end);
+    const [inc, init, length, index] = ops;
+    if (inc?.opcode !== Opcode.ADDK || inc.a !== inc.b || init?.opcode !== Opcode.MULK ||
+        init.b !== inc.a || init.a === inc.a || cap.capture.source !== init.a ||
+        length?.opcode !== Opcode.LENGTH || index?.opcode !== Opcode.ADDK || index.b !== length.a ||
+        length.a === init.a || index.a === init.a || ops.some(i => pinned.has(i.pc))) return undefined;
+    return {inc, init, ops, before: b.instructions[end - 5]};
+  };
+  let code: Uint32Array | undefined;
+  for (const header of cfg.blocks) {
+    if (header.unreachable || header.predecessors.length !== 2) continue;
+    const incoming = header.predecessors.map(id => cfg.blocks[id]!);
+    const backedge = incoming.find(b => dom.dominates(header.id, b.id));
+    const entry = incoming.find(b => !dom.dominates(header.id, b.id));
+    if (!backedge || !entry || incoming.some(b => b.unreachable ||
+        b.successors.length !== 1 || b.successors[0] !== header.id) ||
+        backedge.instructions.at(-1)?.opcode !== Opcode.JUMP) continue;
+    const first = suffix(entry) ?? beforeSharedClosure(entry, header);
+    const repeated = suffix(backedge) ?? beforeSharedClosure(backedge, header);
+    if (!first || !repeated || repeated.before?.opcode !== Opcode.CLOSEUPVALS ||
+        repeated.before.a !== repeated.init.a || first.ops.length !== repeated.ops.length ||
+        first.ops.some((i, n) => i.rawWord !== repeated.ops[n]?.rawWord || i.aux !== repeated.ops[n]?.aux))
+      continue;
+    const offset = first.inc.pc - repeated.inc.pc - 1;
+    if (offset < -32768 || offset > 32767) continue;
+    code ??= proto.code.slice();
+    code[repeated.inc.pc] = encodeAd(Opcode.JUMP, 0, offset);
+  }
+  if (!code) return proto;
+  const instructions = decodeCodeStream(code, proto.constants.length);
+  for (const [n, i] of instructions.entries()) i.originalPc = proto.instructions[n]!.originalPc ?? i.pc;
+  return { ...proto, code, instructions };
+}
+
+/** Two incoming copies of a call's callee and leading argument
+ * can share the terminal preparation block. Neither the lookup nor
+ * evaluation of any argument is moved across path-specific work. */
+export function shareCallSetupPrefix(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length) return proto;
+  const instructions = proto.instructions;
+  const seenLookups = new Set<string>();
+  if (!instructions.some(i => {
+    if (i.opcode !== Opcode.GETIMPORT && i.opcode !== Opcode.GETGLOBAL) return false;
+    const key = `${i.rawWord}:${i.aux}`;
+    if (seenLookups.has(key)) return true;
+    seenLookups.add(key);
+    return false;
+  })) return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const pinned = new Set<number>();
+  for (const i of instructions) {
+    if (i.jumpTarget !== undefined && (isFastCall(i.opcode) ||
+        i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT)) {
+      for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+    }
+  }
+  let code: Uint32Array | undefined;
+  for (const tail of cfg.blocks) {
+    if (tail.unreachable || tail.predecessors.length !== 2) continue;
+    const predecessors = tail.predecessors.map(id => cfg.blocks[id]!);
+    if (predecessors.some(b => b.unreachable || b.successors.length !== 1 ||
+        b.successors[0] !== tail.id)) continue;
+    const explicit = predecessors.filter(b => b.instructions.length === 3 &&
+      b.instructions[2]?.opcode === Opcode.JUMP);
+    const home = predecessors.find(b => b.instructions.length === 2 && b.fallthrough === tail.id) ??
+      (explicit.length === 2 ? explicit[0] : undefined);
+    const copy = explicit.find(b => b !== home);
+    if (!copy || !home) continue;
+    const [lookup, arg] = copy.instructions, [homeLookup, homeArg] = home.instructions;
+    if (!lookup || !arg || (lookup.opcode !== Opcode.GETIMPORT && lookup.opcode !== Opcode.GETGLOBAL) ||
+        arg.opcode !== Opcode.LOADK || arg.a !== lookup.a + 1 ||
+        lookup.rawWord !== homeLookup?.rawWord || lookup.aux !== homeLookup.aux ||
+        arg.rawWord !== homeArg?.rawWord ||
+        [...copy.instructions, ...home.instructions].some(i => pinned.has(i.pc))) continue;
+    const callIndex = tail.instructions.findIndex(i => i.opcode === Opcode.CALL && i.a === lookup.a);
+    const call = tail.instructions[callIndex];
+    if (callIndex < 0 || callIndex > 16 || call?.c !== 1 || call.b === 1 || pinned.has(call.pc)) continue;
+    const before = tail.instructions.slice(0, callIndex);
+    if (call.b > 1) {
+      // A fixed frame permits only scalar argument setup before its call.
+      if (!before.every(i => !pinned.has(i.pc) &&
+          (i.opcode === Opcode.MOVE || i.opcode === Opcode.LOADK || i.opcode === Opcode.LOADN ||
+           i.opcode === Opcode.LOADNIL || (i.opcode === Opcode.LOADB && i.c === 0)) &&
+          i.a >= call.a + 2 && i.a < call.a + call.b)) continue;
+    } else {
+      // An open frame must be topped by the exact adjacent producer
+      // supplied in the shared tail. No earlier operation may replace the
+      // callee or leading argument, including through an open pack.
+      const producer = before.at(-1);
+      if (!producer || (producer.call?.resultCount !== "multret" &&
+          (producer.opcode !== Opcode.GETVARARGS || producer.b !== 0)) ||
+          !before.every(i => !pinned.has(i.pc) && i.a >= call.a + 2 &&
+            (i.opcode === Opcode.MOVE || i.opcode === Opcode.LOADK || i.opcode === Opcode.LOADN ||
+             i.opcode === Opcode.LOADNIL || i.opcode === Opcode.GETGLOBAL || i.opcode === Opcode.GETIMPORT ||
+             i.opcode === Opcode.GETVARARGS || i.opcode === Opcode.CALL ||
+             (i.opcode === Opcode.LOADB && i.c === 0)))) continue;
+    }
+    const offset = homeLookup.pc - lookup.pc - 1;
+    if (offset < -32768 || offset > 32767) continue;
+    code ??= proto.code.slice();
+    code[lookup.pc] = encodeAd(Opcode.JUMP, 0, offset);
+    code[lookup.pc + 1] = encodeAbc(Opcode.NOP, 0, 0, 0);
+  }
+  // A leading argument can have joined earlier than the call, while
+  // its identical callee lookup is still duplicated in that sub-diamond.
+  // Establish that every reaching lookup is the same before sharing it.
+  for (const tail of cfg.blocks) {
+    const call = tail.instructions[0];
+    if (tail.unreachable || tail.predecessors.length !== 2 ||
+        call?.opcode !== Opcode.CALL || call.b !== 2 || call.c !== 1 || pinned.has(call.pc)) continue;
+    const paths = tail.predecessors.map(id => cfg.blocks[id]!);
+    const long = paths.find(b => b.instructions.length === 3);
+    const short = paths.find(b => b.instructions.length === 2);
+    if (!long || !short || short.predecessors.length < 2 || short.predecessors.length > 6 ||
+        paths.some(b => b.unreachable || b.successors.length !== 1 || b.successors[0] !== tail.id ||
+          b.instructions.at(-1)?.opcode !== Opcode.JUMP || b.instructions.some(i => pinned.has(i.pc)))) continue;
+    const [lookup, arg] = long.instructions, [sharedArg] = short.instructions;
+    if (!lookup || (lookup.opcode !== Opcode.GETGLOBAL && lookup.opcode !== Opcode.GETIMPORT) ||
+        lookup.a !== call.a || arg?.opcode !== Opcode.LOADK || arg.a !== call.a + 1 ||
+        arg.rawWord !== sharedArg?.rawWord) continue;
+    const sites: DecodedInstruction[] = [lookup];
+    let home: DecodedInstruction | undefined;
+    for (const id of short.predecessors) {
+      const b = cfg.blocks[id]!, last = b.instructions.at(-1);
+      const direct = b.fallthrough === short.id;
+      const i = direct ? last : b.instructions.at(-2);
+      if (b.unreachable || b.successors.length !== 1 || b.successors[0] !== short.id ||
+          (!direct && last?.opcode !== Opcode.JUMP) || !i || i.rawWord !== lookup.rawWord ||
+          i.aux !== lookup.aux || pinned.has(i.pc) || (!direct && pinned.has(last!.pc))) {
+        home = undefined;
+        break;
+      }
+      if (direct) home = i;
+      else sites.push(i);
+    }
+    if (!home || sites.some(i => code && code[i.pc] !== proto.code[i.pc])) continue;
+    const offsets = sites.map(i => home!.pc - i.pc - 1);
+    if (offsets.some(offset => offset < -32768 || offset > 32767)) continue;
+    code ??= proto.code.slice();
+    for (const [n, i] of sites.entries()) {
+      code[i.pc] = encodeAd(Opcode.JUMP, 0, offsets[n]!);
+      code[i.pc + 1] = encodeAbc(Opcode.NOP, 0, 0, 0);
+    }
+  }
+  // Both routes can end in just the same lookup, with every
+  // argument already evaluated in the shared continuation.
+  for (const tail of cfg.blocks) {
+    const arg = tail.instructions[0];
+    if (tail.unreachable || arg?.opcode !== Opcode.LOADK || tail.predecessors.length !== 2) continue;
+    // When this is the nested leg of a fixed-call join, defer to the
+    // whole-prefix proof above. Different leading arguments must retain
+    // their separate callee/argument reaching definitions at that join.
+    const direct = tail.successors.length === 1 && tail.instructions.length === 2 &&
+      tail.instructions[1]?.opcode === Opcode.JUMP ? cfg.blocks[tail.successors[0]!] : undefined;
+    const consumer = direct?.instructions[0];
+    if (consumer?.opcode === Opcode.CALL && consumer.a + 1 === arg.a &&
+        consumer.b === 2 && consumer.c === 1 && direct?.predecessors.length === 2) continue;
+    const paths = tail.predecessors.map(id => cfg.blocks[id]!);
+    const copy = paths.find(b => b.instructions.length === 2 && b.instructions[1]?.opcode === Opcode.JUMP);
+    const home = paths.find(b => b.instructions.length === 1 && b.fallthrough === tail.id);
+    if (!copy || !home || paths.some(b => b.unreachable || b.successors.length !== 1 ||
+        b.successors[0] !== tail.id || b.instructions.some(i => pinned.has(i.pc)))) continue;
+    const lookup = copy.instructions[0]!, target = home.instructions[0]!;
+    if ((lookup.opcode !== Opcode.GETGLOBAL && lookup.opcode !== Opcode.GETIMPORT) ||
+        lookup.a + 1 !== arg.a || lookup.rawWord !== target.rawWord || lookup.aux !== target.aux ||
+        (code && (code[lookup.pc] !== proto.code[lookup.pc] || code[target.pc] !== proto.code[target.pc]))) continue;
+    const offset = target.pc - lookup.pc - 1;
+    if (offset < -32768 || offset > 32767) continue;
+    code ??= proto.code.slice();
+    code[lookup.pc] = encodeAd(Opcode.JUMP, 0, offset);
+    code[lookup.pc + 1] = encodeAbc(Opcode.NOP, 0, 0, 0);
+  }
+  if (!code) return proto;
+  const originalPcByPc = new Map(instructions.map(i => [i.pc, i.originalPc ?? i.pc]));
+  const rewritten = decodeCodeStream(code, proto.constants.length);
+  for (const i of rewritten) i.originalPc = originalPcByPc.get(i.pc) ?? i.pc;
+  return { ...proto, code, instructions: rewritten };
+}
+
+/** Keep an effectful length lookup on each original route, while sharing
+ * exact equivalent setup lanes before an existing common comparison. */
+export function shareLoopLengthSetup(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length ||
+      !proto.instructions.some(i => i.opcode === Opcode.JUMPBACK) ||
+      !proto.instructions.some(i => i.opcode === Opcode.LENGTH)) return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const pinned = new Set<number>();
+  for (const i of proto.instructions) if (i.jumpTarget !== undefined &&
+      (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT)) {
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  }
+  let dom: ReturnType<typeof computeDominators> | undefined;
+  const read = (b: (typeof cfg.blocks)[number]) => {
+    const last = b.instructions.at(-1);
+    const end = b.instructions.length - (last?.opcode === Opcode.JUMP ? 1 : 0);
+    let start = end - 1;
+    while (start >= Math.max(0, end - 6) && b.instructions[start]?.opcode !== Opcode.LENGTH) start--;
+    if (start < Math.max(0, end - 6)) return undefined;
+    const ops = b.instructions.slice(start, end), length = ops[0]!;
+    if (ops.some(i => pinned.has(i.pc)) || (last?.opcode === Opcode.JUMP && pinned.has(last.pc)) ||
+        ops.slice(1).some(i => i.a === length.a ||
+          (i.opcode !== Opcode.LOADN && i.opcode !== Opcode.LOADK && i.opcode !== Opcode.MUL))) return undefined;
+    return {length, key: ops.flatMap(i => [i.rawWord, i.aux]).join(":")};
+  };
+  let code: Uint32Array | undefined;
+  for (const guard of cfg.blocks) {
+    const test = guard.instructions[0];
+    if (guard.unreachable || guard.instructions.length !== 1 || guard.predecessors.length !== 2 ||
+        (test?.opcode !== Opcode.JUMPIFNOTLE && test?.opcode !== Opcode.JUMPIFLE &&
+         test?.opcode !== Opcode.JUMPIFNOTLT && test?.opcode !== Opcode.JUMPIFLT) || pinned.has(test.pc)) continue;
+    const preds = guard.predecessors.map(id => cfg.blocks[id]!);
+    if (preds.some(b => b.unreachable || b.successors.length !== 1 || b.successors[0] !== guard.id)) continue;
+    const a = read(preds[0]!), b = read(preds[1]!);
+    if (!a || !b || a.key !== b.key || (test.a !== a.length.a && test.aux !== a.length.a)) continue;
+    dom ??= computeDominators(cfg);
+    const homes = preds.filter((p, n) => p.startPc === (n === 0 ? a : b).length.pc &&
+      p.predecessors.some(id => {
+        const block = cfg.blocks[id]!, last = block.instructions.at(-1);
+        return !block.unreachable && dom!.dominates(guard.id, id) &&
+          last?.opcode === Opcode.JUMPBACK && last.jumpTarget === p.startPc;
+      }));
+    if (homes.length !== 1) continue;
+    const home = homes[0]!, copy = preds.find(p => p !== home)!;
+    if (!dom.dominates(guard.id, copy.id)) continue;
+    const from = (copy === preds[0] ? a : b).length.pc, to = (home === preds[0] ? a : b).length.pc;
+    const offset = to - from - 1;
+    if (offset < -32768 || offset > 32767) continue;
+    code ??= proto.code.slice();
+    code[from] = encodeAd(Opcode.JUMP, 0, offset);
+  }
+  if (!code) return proto;
+  const instructions = decodeCodeStream(code, proto.constants.length);
+  for (const [n, i] of instructions.entries()) i.originalPc = proto.instructions[n]!.originalPc ?? i.pc;
+  return { ...proto, code, instructions };
+}
+
+/** A duplicated length test can look like a nested repeat after layout.
+ * Share it only inside the dominating natural loop, with identical operands
+ * and destinations on both edges. LENGTH (including __len) still runs
+ * once at the original point in each iteration, not on both paths. */
+export function shareLengthLoopHeader(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length) return proto;
+  const lengths = new Set<number>();
+  const hasCopiedLength = proto.instructions.some(i => {
+    if (i.opcode !== Opcode.LENGTH) return false;
+    if (lengths.has(i.rawWord)) return true;
+    lengths.add(i.rawWord);
+    return false;
+  });
+  if (!hasCopiedLength) return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const windows = new Set<number>();
+  for (const i of proto.instructions) {
+    if (i.jumpTarget !== undefined && (isFastCall(i.opcode) ||
+        i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT)) {
+      for (let pc = i.pc; pc <= i.jumpTarget; pc++) windows.add(pc);
+    }
+  }
+  const route = (id: number): number | undefined => {
+    const seen = new Set<number>();
+    while (!seen.has(id) && seen.size < 8) {
+      const block = cfg.blocks[id]!;
+      if (!block.instructions.every(i => i.opcode === Opcode.JUMP || i.opcode === Opcode.NOP) ||
+          block.successors.length !== 1) return id;
+      seen.add(id);
+      id = block.successors[0]!;
+    }
+    return undefined;
+  };
+  type Guard = { id: number; test: DecodedInstruction; length: DecodedInstruction; adjacent: boolean; yes: number; no: number };
+  const groups = new Map<string, Guard[]>();
+  const precedingLength = (block: (typeof cfg.blocks)[number]): DecodedInstruction | undefined => {
+    const incoming = block.predecessors.map(id => cfg.blocks[id]!).filter(b => !b.unreachable);
+    if (incoming.length < 2 || incoming.length > 8) return undefined;
+    let same: DecodedInstruction | undefined;
+    for (const pred of incoming) {
+      if (pred.successors.length !== 1 || pred.successors[0] !== block.id) return undefined;
+      const last = pred.instructions.at(-1);
+      const length = last?.opcode === Opcode.JUMP || last?.opcode === Opcode.JUMPBACK || last?.opcode === Opcode.JUMPX
+        ? pred.instructions.at(-2) : last;
+      if (length?.opcode !== Opcode.LENGTH || windows.has(length.pc) ||
+          (same && same.rawWord !== length.rawWord)) return undefined;
+      same = length;
+    }
+    return same;
+  };
+  for (const block of cfg.blocks) {
+    if (block.unreachable || block.branch === undefined || block.fallthrough === undefined) continue;
+    const adjacent = block.instructions.length === 2;
+    const test = block.instructions.at(-1);
+    if ((test?.opcode !== Opcode.JUMPIFNOTLE && test?.opcode !== Opcode.JUMPIFLE &&
+         test?.opcode !== Opcode.JUMPIFNOTLT && test?.opcode !== Opcode.JUMPIFLT) || windows.has(test.pc)) continue;
+    const length = adjacent ? block.instructions[0] :
+      block.instructions.length === 1 ? precedingLength(block) : undefined;
+    if (length?.opcode !== Opcode.LENGTH || (test.a !== length.a && test.aux !== length.a) || windows.has(length.pc)) continue;
+    const yes = route(block.branch), no = route(block.fallthrough);
+    if (yes === undefined || no === undefined || yes === no) continue;
+    const key = [length.rawWord, test.opcode, test.a, test.aux, yes, no].join(":");
+    const entry = { id: block.id, test, length, adjacent, yes, no };
+    const group = groups.get(key);
+    if (group) group.push(entry); else groups.set(key, [entry]);
+  }
+  if (![...groups.values()].some(group => group.length > 1)) return proto;
+  const dom = computeDominators(cfg);
+  const loops = findNaturalLoops(cfg, dom);
+  let code: Uint32Array | undefined;
+  for (const group of groups.values()) {
+    if (group.length !== 2) continue;
+    for (const [header, copy] of [group, [...group].reverse()] as const) {
+      if (!header || !copy || !dom.dominates(header.id, copy.id)) continue;
+      const loop = loops.find(loop => loop.header === header.id && loop.kind === "while" &&
+        loop.blocks.includes(copy.id) && loop.blocks.includes(header.yes) !== loop.blocks.includes(header.no));
+      if (!loop || loop.blocks.some(id => {
+        const last = cfg.blocks[id]!.instructions.at(-1)?.opcode;
+        // Reusing the entry can change which loop owns the live scratch
+        // phis on paths that leave a nested iterator. Until those phis
+        // can be placed on their exact edges, retain the original layout.
+        return last === Opcode.FORNPREP || last === Opcode.FORNLOOP ||
+          last === Opcode.FORGLOOP;
+      })) continue;
+      // If the header receives its own length from incoming paths, enter
+      // its comparison only after the copy's original LENGTH has run.
+      // Do not evaluate length twice (it may invoke __len).
+      if (header.adjacent && !copy.adjacent) continue;
+      const from = header.adjacent ? copy.length.pc : copy.test.pc;
+      const to = header.adjacent ? header.length.pc : header.test.pc;
+      const offset = to - from - 1;
+      if (offset < -32768 || offset > 32767) continue;
+      code ??= proto.code.slice();
+      // The block has no incoming edges to its interior: preserving its
+      // width leaves every other edge and every original interrupt intact.
+      code[from] = encodeAd(Opcode.JUMP, 0, offset);
+      if (!header.adjacent) code[from + 1] = encodeAbc(Opcode.NOP, 0, 0, 0);
+      break;
+    }
+  }
+  if (!code) return proto;
+  const instructions = decodeCodeStream(code, proto.constants.length);
+  const original = new Map(proto.instructions.map(i => [i.pc, i.originalPc ?? i.pc]));
+  for (const i of instructions) i.originalPc = original.get(i.pc) ?? i.pc;
+  return { ...proto, code, instructions };
+}
+
+function noOpenReferenceWindow(cfg: ReturnType<typeof buildControlFlowGraph>, highestRef: number,
+  id: number, pc: number, low: number): boolean {
+  if (low > highestRef) return true;
+  const pending = [{ id, pc, high: highestRef + 1 }];
+  const seen = new Set<string>();
+  while (pending.length) {
+    let { id, pc, high } = pending.pop()!;
+    const key = `${id}:${pc}:${high}`;
+    if (seen.has(key)) continue;
+    if (seen.size >= 96) return false;
+    seen.add(key);
+    const block = cfg.blocks[id]!;
+    if (block.unreachable) continue;
+    for (let j = block.instructions.length - 1; j >= 0; j--) {
+      const i = block.instructions[j]!;
+      if (i.pc >= pc) continue;
+      if (i.opcode === Opcode.CLOSEUPVALS) high = Math.min(high, i.a);
+      if (high <= low) break;
+      if (i.capture?.type === CaptureType.REF && i.capture.source >= low && i.capture.source < high) return false;
+    }
+    if (high > low) for (const pred of block.predecessors) pending.push({id: pred, pc: Infinity, high});
+  }
+  return true;
+}
+
 /** Two linear producers may share an open, zero-result consumer. Keep
  * the original fallthrough and put the explicit incoming edge through a
  * private copy of just that call; the rest of the continuation is shared.
  * The VM top and exact instruction order on either path are unchanged. */
-function splitLinearOpenConsumer(proto: Prototype): Prototype {
+export function splitLinearOpenConsumer(proto: Prototype): Prototype {
   const last=proto.instructions.at(-1);
   if (proto.locals.length || proto.feedback.length || !last ||
       !(last.opcode===Opcode.RETURN || last.opcode===Opcode.JUMP ||
@@ -71,18 +803,25 @@ function splitLinearOpenConsumer(proto: Prototype): Prototype {
     const [sink,next]=join.instructions;
     if(join.unreachable || join.predecessors.length!==2 || !next || next.opcode===Opcode.RETURN ||
        sink?.call?.argumentCount!=="multret" || sink.call.resultCount!==0 ||
-       // Rendering as a nested call can read its callee and fixed args
-       // before the producer, so none of them may be a captured REF slot.
-       sink.a<=highestRef || pinned.has(sink.pc) || pinned.has(next.pc)) continue;
+       pinned.has(sink.pc) || pinned.has(next.pc)) continue;
     const preds=join.predecessors.map(id=>cfg.blocks[id]!);
     if(preds.some(b=>b.unreachable || b.successors.length!==1 || b.successors[0]!==join.id)) continue;
     const incoming=preds.find(b=>b.instructions.at(-1)?.opcode===Opcode.JUMP && b.branch===join.id);
-    const direct=preds.find(b=>b!==incoming && b.fallthrough===join.id);
-    if(!incoming || !direct)continue;
+    const other=preds.find(b=>b!==incoming);
+    if(!incoming || !other)continue;
+    const otherJump = other.instructions.at(-1)?.opcode === Opcode.JUMP && other.branch === join.id;
+    if (!otherJump && other.fallthrough !== join.id) continue;
     const jump=incoming.instructions.at(-1)!;
-    const producers=[incoming.instructions.at(-2),direct.instructions.at(-1)];
+    // A laid-out second lane may also end in an ordinary jump. Both
+    // producers keep their original orders and top, and only the first
+    // edge needs a private consumer. Do not fold interrupting jumps.
+    const producers=[incoming.instructions.at(-2),other.instructions.at(otherJump ? -2 : -1)];
     if(pinned.has(jump.pc) || producers.some(p=>!p || p.a<=sink.a || pinned.has(p.pc) ||
        (p.call?.resultCount!=="multret" && (p.opcode!==Opcode.GETVARARGS || p.b!==0))))continue;
+    // Source may read the fixed operands before evaluating its open
+    // producer; reject a REF that could change them during that call.
+    if (!noOpenReferenceWindow(cfg, highestRef, incoming.id, producers[0]!.pc, sink.a) ||
+        !noOpenReferenceWindow(cfg, highestRef, other.id, producers[1]!.pc, sink.a)) continue;
     const copy=end+appended.length, route=copy-jump.pc-1, resume=next.pc-copy-2;
     if(route< -32768 || route>32767 || resume< -32768 || resume>32767 || appended.length>=32)continue;
     code??=proto.code.slice();
@@ -384,9 +1123,11 @@ function shareRefGuardReentry(proto: Prototype, prototypes: readonly Prototype[]
 
 /** Fold two physically identical counter and divisor setup packets
  * into the real repeat entry while leaving the polling backedge intact. */
-function shareRepeatParityEntry(proto: Prototype): Prototype {
-  if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i => i.opcode === Opcode.MOD || i.opcode === Opcode.MODK))
-    return proto;
+export function shareRepeatParityEntry(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length || !proto.instructions.some((i, n) =>
+    i.opcode === Opcode.MOD || i.opcode === Opcode.MODK ||
+    (i.opcode === Opcode.MUL && proto.instructions[n + 2]?.opcode === Opcode.JUMPIFLT) ||
+    (i.opcode === Opcode.ADDK && proto.instructions[n + 2]?.opcode === Opcode.JUMPIFNOTLE))) return proto;
   const cfg = buildControlFlowGraph(proto);
   let dom: ReturnType<typeof computeDominators> | undefined;
   const pinned = new Set<number>();
@@ -436,6 +1177,67 @@ function shareRepeatParityEntry(proto: Prototype): Prototype {
     code??=proto.code.slice();
     code.fill(0,copy.start,cfg.blocks[copy.id]!.endPc);
     code[copy.start]=encodeAd(Opcode.JUMP,0,offset);
+  }
+  const plain = (id: number | undefined): number | undefined => {
+    for (let depth = 0; id !== undefined && depth < 6; depth++) {
+      const b = cfg.blocks[id]!;
+      if (b.instructions.some(i => i.opcode !== Opcode.JUMP && i.opcode !== Opcode.NOP)) return id;
+      if (b.successors.length !== 1 || b.instructions.some(i => pinned.has(i.pc))) break;
+      id = b.successors[0];
+    }
+    return undefined;
+  };
+  type GuardLane = { block: (typeof cfg.blocks)[number]; start: number; literal: boolean };
+  const fullGuards = new Map<string, GuardLane[]>();
+  for (const b of cfg.blocks) {
+    if (b.unreachable) continue;
+    const tail = b.instructions.at(-1);
+    const simple = tail?.opcode === Opcode.JUMPIFNOTLE;
+    const ops = b.instructions.slice(simple ? -3 : -4);
+    const [inc, middle, next, last] = ops;
+    const [derived, literal, test] = simple ? [undefined, middle, next] : [middle, next, last];
+    if (inc?.opcode !== Opcode.ADDK || inc.a !== inc.b || literal?.opcode !== Opcode.LOADK ||
+        !test || ops.some(i => pinned.has(i.pc))) continue;
+    const parity = derived?.opcode === Opcode.MODK && derived.b === inc.a &&
+      test.opcode === Opcode.JUMPIFEQ && test.a === derived.a && test.aux === literal.a;
+    const productBound = derived?.opcode === Opcode.MUL && (derived.b === inc.a || derived.c === inc.a) &&
+      test.opcode === Opcode.JUMPIFLT && test.a === literal.a && test.aux === derived.a;
+    const literalTest = simple && test.aux === literal.a && test.a !== inc.a &&
+      proto.constants[literal.d]?.kind === "string";
+    if (!parity && !productBound && !literalTest) continue;
+    const yes = plain(b.branch), no = plain(b.fallthrough);
+    if (yes === undefined || no === undefined || yes === no) continue;
+    const key = [inc.rawWord, derived?.rawWord, literal.rawWord, test.opcode, test.a, test.aux, yes, no].join(":");
+    const group = fullGuards.get(key), lane = {block: b, start: inc.pc, literal: literalTest};
+    if (group) group.push(lane);
+    else fullGuards.set(key, [lane]);
+  }
+  for (const group of fullGuards.values()) {
+    if (group.length !== 2) continue;
+    const isPollingEntry = ({block: b, start}: GuardLane) => b.startPc === start && b.predecessors.some(id => {
+      const parent = cfg.blocks[id]!;
+      return !parent.unreachable && parent.instructions.at(-1)?.opcode === Opcode.JUMPBACK &&
+        parent.branch === b.id;
+    });
+    let first = group.find(isPollingEntry), copy = group.find(lane => lane !== first);
+    dom ??= computeDominators(cfg);
+    if (!first && group[0]!.literal) {
+      // Shuffled code may have only ordinary entries to the repeated
+      // packet. Its exact head is owned by a distinct peeled preheader.
+      first = group.find(lane => lane.block.startPc === lane.start &&
+        group.some(other => other.block.startPc !== other.start && dom!.dominates(other.block.id, lane.block.id)));
+      copy = group.find(lane => lane !== first);
+    }
+    if (!first || !copy || isPollingEntry(copy)) continue;
+    // The first execution can end a peeled prefix in an outer block.
+    // Redirect only its guard suffix; the enclosing initialization stays.
+    if (!dom.dominates(first.block.id, copy.block.id) &&
+        !dom.dominates(copy.block.id, first.block.id)) continue;
+    const offset = first.start - copy.start - 1;
+    if (offset < -32768 || offset > 32767) continue;
+    code ??= proto.code.slice();
+    code.fill(0, copy.start, copy.block.endPc);
+    code[copy.start] = encodeAd(Opcode.JUMP, 0, offset);
   }
   if (!code) return proto;
   const old=new Map(proto.instructions.map(i=>[i.pc,i]));
@@ -656,7 +1458,7 @@ function shareUpvalueLoopHeader(proto: Prototype): Prototype {
  * its literal setup. Send that entry to the real cyclic test only when
  * it is guaranteed to select the same successor without touching data. */
 export function restoreLiteralFirstWhileTest(proto:Prototype):Prototype {
-  if(proto.locals.length || proto.feedback.length || !proto.instructions.some(i=>i.opcode===Opcode.JUMPBACK))return proto;
+  if(proto.locals.length || proto.feedback.length || !proto.instructions.some(i=>i.opcode===Opcode.JUMPBACK || i.opcode===Opcode.FORNLOOP))return proto;
   const cfg=buildControlFlowGraph(proto), cyclic=findCyclicBlocks(cfg);
   const protectedPcs=new Set<number>(), refs=new Set<number>();
   for(const i of proto.instructions){
@@ -712,20 +1514,23 @@ export function restoreLiteralFirstWhileTest(proto:Prototype):Prototype {
     return true;
   };
   const guards=cfg.blocks.flatMap<{
-    b:(typeof cfg.blocks)[number]; test:DecodedInstruction; scratch?:{slot:number;value:number};
+    b:(typeof cfg.blocks)[number]; test:DecodedInstruction; poll:boolean; scratch?:{slot:number;value:number};
   }>(b=>{
     const test=b.instructions.at(-1)!;
+    const incoming=b.predecessors.map(id=>cfg.blocks[id]!.instructions.at(-1));
+    const poll=incoming.some(i=>i?.opcode===Opcode.JUMPBACK);
     if(b.unreachable || !cyclic.has(b.id) || refs.has(test.a) ||
        b.instructions.some(i=>protectedPcs.has(i.pc)) ||
-       !b.predecessors.some(id=>cfg.blocks[id]!.instructions.at(-1)?.opcode===Opcode.JUMPBACK))return [];
-    if(b.instructions.length===1 && test.opcode===Opcode.JUMPXEQKN)return [{b,test}];
+       (!poll && !incoming.some(i=>i?.opcode===Opcode.FORNLOOP)))return [];
+    if (b.instructions.length === 1 && (test.opcode === Opcode.JUMPXEQKN ||
+        (!poll && (test.opcode === Opcode.JUMPIF || test.opcode === Opcode.JUMPIFNOT)))) return [{b,test,poll}];
     const load=b.instructions[0]!;
     if(b.instructions.length!==2 || (test.opcode!==Opcode.JUMPIFEQ && test.opcode!==Opcode.JUMPIFNOTEQ) ||
        (load.opcode!==Opcode.LOADK && load.opcode!==Opcode.LOADN) || test.a===load.a ||
        test.aux!==load.a || refs.has(load.a))return [];
     const value=resultOf(load,new Map(),proto);
     if(typeof value!=="number")return [];
-    return [{b,test,scratch:{slot:load.a,value}}];
+    return [{b,test,poll,scratch:{slot:load.a,value}}];
   });
   if(!guards.length)return proto;
   let code:Uint32Array|undefined;
@@ -741,7 +1546,7 @@ export function restoreLiteralFirstWhileTest(proto:Prototype):Prototype {
     if(dest===undefined || !cyclic.has(dest))continue;
     const facts:Facts=new Map([[a.a,first],[b.a,second]]);
     const matching=guards.filter(g=>{
-      if(!facts.has(g.test.a))return false;
+      if(!g.poll || !facts.has(g.test.a))return false;
       const inputs=g.scratch ? new Map(facts).set(g.scratch.slot,g.scratch.value) : facts;
       const result=branchOf(g.test,inputs,proto);
       return result!==undefined && dest===skip(result?g.b.branch:g.b.fallthrough) &&
@@ -751,6 +1556,89 @@ export function restoreLiteralFirstWhileTest(proto:Prototype):Prototype {
     const off=matching[0]!.b.startPc-jump.pc-1;
     if(off< -32768||off>32767)continue;
     code??=proto.code.slice();code[jump.pc]=encodeAd(Opcode.JUMP,0,off);
+  }
+  if (!code) {
+    // A first numeric iteration may bypass an already-proved inner test,
+    // while FORNLOOP must still run it after the register has changed.
+    // Restore only the implicit first-trip edge; keep all explicit
+    // incoming jumps to the body and all polling edges untouched.
+    let initialFacts: ReturnType<typeof constantsAt> | undefined;
+    for (const entry of cfg.blocks) {
+      const prep = entry.instructions.at(-1);
+      if (entry.unreachable || cyclic.has(entry.id) || prep?.opcode !== Opcode.FORNPREP ||
+          entry.fallthrough === undefined || entry.branch === undefined || protectedPcs.has(prep.pc)) continue;
+      const body = skip(entry.fallthrough);
+      if (body === undefined || !cyclic.has(body)) continue;
+      const eligible = guards.filter(g => !g.scratch && (g.test.a < prep.a || g.test.a > prep.a + 2) &&
+        g.b.predecessors.some(id => {
+          const step = cfg.blocks[id]!.instructions.at(-1);
+          return step?.opcode === Opcode.FORNLOOP && step.a === prep.a && step.jumpTarget === g.b.startPc;
+        }));
+      if (!eligible.length) continue;
+      initialFacts ??= constantsAt(proto);
+      const state = initialFacts.get(prep.pc);
+      if (!state) continue;
+      const matched = eligible.filter(g => {
+        if (!state.has(g.test.a)) return false;
+        if (g.test.opcode === Opcode.JUMPIF || g.test.opcode === Opcode.JUMPIFNOT) {
+          // The invariant-guard pass can use the original direct body
+          // when the flag is never written. Restore a shared test only
+          // for a flag that the active iterator's lanes can change.
+          const pending = [body], seen = new Set<number>();
+          let written = false;
+          while (pending.length > 0 && seen.size < 64 && !written) {
+            const id = pending.pop()!;
+            if (seen.has(id) || id === g.b.id || id === entry.branch) continue;
+            seen.add(id);
+            const b = cfg.blocks[id]!;
+            if (b.unreachable || !cyclic.has(id)) continue;
+            written = b.instructions.some(i => i.defs.includes(g.test.a));
+            if (b.instructions.at(-1)?.opcode !== Opcode.FORNLOOP) pending.push(...b.successors);
+          }
+          if (!written) return false;
+        }
+        const result = branchOf(g.test, state, proto);
+        return result !== undefined && body === skip(result ? g.b.branch : g.b.fallthrough) &&
+          body !== skip(result ? g.b.fallthrough : g.b.branch);
+      });
+      if (matched.length !== 1) continue;
+      const insertion = prep.pc + prep.width, guard = matched[0]!.b.startPc;
+      if (protectedPcs.has(insertion)) continue;
+      const relocate = (pc: number) => pc < insertion ? pc : pc + 1;
+      const shifted = new Uint32Array(proto.code.length + 1);
+      shifted.set(proto.code.subarray(0, insertion));
+      shifted.set(proto.code.subarray(insertion), insertion + 1);
+      const delta = relocate(guard) - insertion - 1;
+      if (delta < -32768 || delta > 32767) continue;
+      shifted[insertion] = encodeAd(Opcode.JUMP, 0, delta);
+      let valid = true;
+      for (const i of proto.instructions) {
+        if (i.jumpTarget === undefined) continue;
+        const pc = relocate(i.pc), target = relocate(i.jumpTarget);
+        const delta = target - pc - 1;
+        if (delta === i.jumpTarget - i.pc - 1) continue;
+        if (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT) {
+          valid = false;
+          break;
+        }
+        if (i.opcode === Opcode.JUMPX) {
+          if (delta < -8388608 || delta > 8388607) { valid = false; break; }
+          shifted[pc] = encodeE(i.opcode, delta);
+        } else {
+          if (delta < -32768 || delta > 32767) { valid = false; break; }
+          shifted[pc] = encodeAd(i.opcode, i.a, delta);
+        }
+      }
+      if (!valid) continue;
+      const sources = new Map(proto.instructions.map(i => [relocate(i.pc), i.originalPc ?? i.pc]));
+      const instructions = decodeCodeStream(shifted, proto.constants.length);
+      for (const i of instructions) i.originalPc = sources.get(i.pc) ?? prep.originalPc ?? prep.pc;
+      const line = (pc: number) => lineAt(proto, pc === insertion ? prep.pc : pc < insertion ? pc : pc - 1) ?? proto.lineDefined;
+      return { ...proto, code: shifted, instructions, lineInfo: proto.lineInfo && {
+        lineGapLog2: 0, deltas: new Uint8Array(shifted.length),
+        absolute: Int32Array.from(shifted, (_, pc) => line(pc) - (pc ? line(pc - 1) : 0)),
+      }};
+    }
   }
   if(!code)return proto;
   const instructions=decodeCodeStream(code,proto.constants.length);
@@ -925,11 +1813,32 @@ function recoverCapturedLoopScratch(proto: Prototype): Prototype {
 /** An optimized FORNPREP can retain the one possible trip after the
  * matching FORNLOOP is gone. Literal numeric operands never coerce and do
  * not change the register slots, so its comparison may become a plain edge. */
-function foldStepLessLiteralPrep(proto: Prototype): Prototype {
+export function foldStepLessLiteralPrep(proto: Prototype): Prototype {
   if (proto.locals.length || proto.feedback.length) return proto;
   const stepped = new Set(proto.instructions.filter(i => i.opcode === Opcode.FORNLOOP).map(i => i.a));
   if (!proto.instructions.some(i => i.opcode === Opcode.FORNPREP)) return proto;
   const cfg = buildControlFlowGraph(proto);
+  const captured = new Set(proto.instructions.flatMap(i =>
+    i.capture?.type === CaptureType.REF ? [i.capture.source] : []));
+  let dom: ReturnType<typeof computeDominators> | undefined;
+  const indexByPc = new Map(proto.instructions.map((i, at) => [i.pc, at]));
+  const skipStubs = (pc: number | undefined): number | undefined => {
+    for (let n = 0; pc !== undefined && n < 16; n++) {
+      const at = indexByPc.get(pc);
+      if (at === undefined) return undefined;
+      const op = proto.instructions[at]!;
+      if (op.opcode === Opcode.JUMP || op.opcode === Opcode.JUMPX) pc = op.jumpTarget;
+      else if (op.opcode === Opcode.NOP) pc = proto.instructions[at + 1]?.pc;
+      else return pc;
+    }
+    return undefined;
+  };
+  const explicitPairs = new Set<string>();
+  for (const [at, insn] of proto.instructions.entries()) {
+    if (insn.opcode !== Opcode.FORNLOOP) continue;
+    const entry = skipStubs(insn.jumpTarget), exit = skipStubs(proto.instructions[at + 1]?.pc);
+    if (entry !== undefined && exit !== undefined) explicitPairs.add(`${insn.a}:${entry}:${exit}`);
+  }
   const pinned = new Set<number>();
   for (const i of proto.instructions) if (i.jumpTarget !== undefined &&
       (isFastCall(i.opcode) || i.opcode === Opcode.FINCONSTRUCT))
@@ -939,17 +1848,60 @@ function foldStepLessLiteralPrep(proto: Prototype): Prototype {
     const prep = b.instructions.at(-1);
     if (b.unreachable || prep?.opcode !== Opcode.FORNPREP ||
         prep.jumpTarget === undefined || pinned.has(prep.pc) || b.instructions.length < 4) continue;
-    if (stepped.has(prep.a)) {
-      // Another loop can reuse the control window. When this prep's whole
-      // taken arm is an immediate terminal block its step cannot execute.
-      // Leave other loops, conditional bodies and dynamic coercions alone.
-      const body = b.fallthrough === undefined ? undefined : cfg.blocks[b.fallthrough];
-      if (!body || body.unreachable || body.successors.length !== 0 ||
-          body.instructions.at(-1)?.opcode !== Opcode.RETURN) continue;
+    const reset = (pc: number | undefined) => {
+      const start = skipStubs(pc);
+      if (start === undefined) return undefined;
+      const at = indexByPc.get(start)!;
+      const op = proto.instructions[at]!;
+      if ((op.opcode !== Opcode.LOADN && op.opcode !== Opcode.LOADK) || op.a !== prep.a) return undefined;
+      const next = skipStubs(proto.instructions[at + 1]?.pc);
+      return next === undefined || next === op.pc ? undefined : `${op.rawWord}:${next}`;
+    };
+    const takeReset = reset(prep.pc + prep.width), skipReset = reset(prep.jumpTarget);
+    // Both entry routes can terminate this numeric window immediately
+    // and enter the same block with an identical replacement value.
+    if (stepped.has(prep.a) && (takeReset === undefined || takeReset !== skipReset)) {
+      // Only the reachable lane matters: another loop after the prep's
+      // own join may reuse the same three registers. Stop at that join;
+      // refuse a real same-window step, a different entry, or ambiguity.
+      if (b.fallthrough === undefined || b.branch === undefined) continue;
+      const entry = skipStubs(prep.pc + prep.width), exit = skipStubs(prep.jumpTarget);
+      // An unreachable step can still be the explicit marker that describes
+      // this exact prepared range. Preserve its reconstruction ownership.
+      if (entry === undefined || exit === undefined) continue;
+      if (explicitPairs.has(`${prep.a}:${entry}:${exit}`)) {
+        // A marker can remain after the actual body unconditionally
+        // breaks and the first live successor reuses the limit slot.
+        // Do not fold normal terminal loops with a still-owned window.
+        const init = proto.instructions[indexByPc.get(entry)!];
+        if (!init || init.a !== prep.a || (init.opcode !== Opcode.LOADN && init.opcode !== Opcode.LOADK &&
+            init.opcode !== Opcode.GETGLOBAL && init.opcode !== Opcode.GETIMPORT)) continue;
+      }
+      dom ??= computeDominators(cfg);
+      const work = [b.fallthrough], seen = new Set<number>();
+      let safe = true;
+      while (work.length) {
+        const id = work.pop()!;
+        if (id === b.branch || seen.has(id) || cfg.blocks[id]!.unreachable) continue;
+        if (id === b.id || seen.size >= 96 || !dom.dominates(b.id, id) ||
+            cfg.blocks[id]!.instructions.some(i => i.opcode === Opcode.FORNLOOP && i.a === prep.a)) {
+          safe = false;
+          break;
+        }
+        seen.add(id);
+        work.push(...cfg.blocks[id]!.successors);
+      }
+      if (!safe) continue;
     }
-    const inputs = b.instructions.slice(-4, -1);
-    if (inputs.some(i => pinned.has(i.pc) || (i.opcode !== Opcode.LOADN && i.opcode !== Opcode.LOADK))) continue;
-    const values = new Map(inputs.map(i => [i.a,resultOf(i,new Map(),proto)]));
+    let start = b.instructions.length - 1;
+    while (start > 0 && b.instructions.length - start <= 12) {
+      const i = b.instructions[start - 1]!;
+      if (pinned.has(i.pc) || (i.opcode !== Opcode.LOADN && i.opcode !== Opcode.LOADK &&
+          i.opcode !== Opcode.MINUS && i.opcode !== Opcode.MOVE && i.opcode !== Opcode.MUL)) break;
+      start--;
+    }
+    const values: Facts = new Map();
+    for (const i of b.instructions.slice(start, -1)) transfer(i, values, proto, captured);
     const [limit, step, index] = [values.get(prep.a), values.get(prep.a+1), values.get(prep.a+2)];
     if (typeof limit !== "number" || typeof step !== "number" || typeof index !== "number") continue;
     const enters = step > 0 ? index <= limit : limit <= index;
@@ -965,7 +1917,7 @@ function foldStepLessLiteralPrep(proto: Prototype): Prototype {
 /** The skip and one-trip paths of a numeric prep may each contain a
  * copy of the exit prefix. Share that prefix only with identical bytecode
  * and the same outgoing physical edge; never move effects before the prep. */
-function shareStepLessPrepExit(proto: Prototype): Prototype {
+export function shareStepLessPrepExit(proto: Prototype): Prototype {
   if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i => i.opcode === Opcode.FORNPREP)) return proto;
   const cfg = buildControlFlowGraph(proto);
   const dom = computeDominators(cfg), post = computePostDominators(cfg);
@@ -981,7 +1933,8 @@ function shareStepLessPrepExit(proto: Prototype): Prototype {
         block.instructions.some(i => pinned.has(i.pc)) ||
         !instructions.some(i => i.opcode === Opcode.CALL) ||
         !instructions.every(i => i.opcode === Opcode.GETGLOBAL || i.opcode === Opcode.GETIMPORT ||
-          i.opcode === Opcode.LOADN || i.opcode === Opcode.LOADK || i.opcode === Opcode.MOVE ||
+          i.opcode === Opcode.LOADN || i.opcode === Opcode.LOADK || i.opcode === Opcode.LOADNIL ||
+          i.opcode === Opcode.MOVE || i.opcode === Opcode.CLOSEUPVALS ||
           (i.opcode === Opcode.CALL && i.b > 0 && i.c > 0))) return undefined;
     return instructions.map(i => `${i.rawWord}:${i.aux ?? ""}`).join("/");
   };
@@ -1092,7 +2045,7 @@ function threadLiteralLatchEntry(proto: Prototype): Prototype {
  * its latch test. Specialize only explicit incoming edges on which the
  * tested private register is already known. Preserve the jump's opcode,
  * execution order, fallthrough, polling and stack protocol. */
-function threadKnownTruthEntries(proto: Prototype): Prototype {
+export function threadKnownTruthEntries(proto: Prototype): Prototype {
   if (proto.locals.length || proto.feedback.length || proto.instructions.length < 8) return proto;
   const insns = proto.instructions;
   const index = new Map(insns.map((insn, at) => [insn.pc, at]));
@@ -1118,6 +2071,10 @@ function threadKnownTruthEntries(proto: Prototype): Prototype {
     fall: ordinaryTarget(insns[index.get(test.pc)! + 1]?.pc),
     taken: ordinaryTarget(test.jumpTarget),
   });
+  const nilResetPoll = (insn: DecodedInstruction, test: DecodedInstruction): boolean => {
+    const before = insns[(index.get(insn.pc) ?? 0) - 1];
+    return insn.opcode === Opcode.JUMPBACK && before?.opcode === Opcode.LOADNIL && before.a === test.a;
+  };
   const entries = new Map<number, DecodedInstruction[]>();
   for (const insn of insns) {
     if (insn.jumpTarget === undefined) continue;
@@ -1128,17 +2085,18 @@ function threadKnownTruthEntries(proto: Prototype): Prototype {
     const {fall, taken} = destinations(test);
     if (fall === undefined || taken === undefined || (fall >= test.pc && taken >= test.pc)) continue;
     if (insn.opcode !== Opcode.JUMP && insn.opcode !== Opcode.JUMPX &&
-        insn.opcode !== Opcode.JUMPIF && insn.opcode !== Opcode.JUMPIFNOT) continue;
+        insn.opcode !== Opcode.JUMPIF && insn.opcode !== Opcode.JUMPIFNOT && !nilResetPoll(insn, test)) continue;
     const group = entries.get(test.pc);
     if (group) group.push(insn); else entries.set(test.pc, [insn]);
   }
-  if (![...entries.values()].some(xs => xs.length >= 2)) return proto;
+  if (![...entries.values()].some(xs => xs.length >= 2 ||
+      xs.some(i => i.opcode === Opcode.JUMPBACK))) return proto;
   const facts = constantsAt(proto);
   const code = proto.code.slice();
   let changed = false;
   for (const [pc, sources] of entries) {
     const test = insns[index.get(pc)!]!;
-    if (sources.length < 2 || facts.get(pc)?.has(test.a)) continue;
+    if ((!sources.some(i => nilResetPoll(i, test)) && sources.length < 2) || facts.get(pc)?.has(test.a)) continue;
     for (const from of sources) {
       const before = facts.get(from.pc);
       if (!before?.has(test.a)) continue;
@@ -1281,18 +2239,26 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
   // Matching a complete packet keeps VM effects in their original order.
   // A fast call includes its entire ordinary fallback and both paths must
   // land at the same end. A fresh closure includes each ordered capture;
-  // cached DUPCLOSURE is deliberately excluded.
+  // cached DUPCLOSURE must use the exact same zero-capture template slot.
   const openingPacket = (at: number, step: DecodedInstruction):
-    {end: number; identity: string; significant: boolean} | undefined => {
+    {end: number; identity: string; significant: boolean; openPair: boolean} | undefined => {
     const i = insns[at];
     if (!i) return undefined;
-    let end = at + 1, significant = false;
+    let end = at + 1, significant = false, openPair = false;
     if (i.opcode === Opcode.NEWCLOSURE) {
       if (i.a <= step.a + 2) return undefined;
       const count = prototypes[proto.childProtoIds[i.d] ?? -1]?.numUpvalues;
       if (count === undefined || count > 16 || insns.slice(end, end + count).length !== count ||
           insns.slice(end, end + count).some(x => x.opcode !== Opcode.CAPTURE || !x.capture || targets.has(x.pc))) return undefined;
       end += count;
+      significant = true;
+    } else if (i.opcode === Opcode.DUPCLOSURE) {
+      // In a single prototype, matching the exact constant entry keeps the
+      // same template, environment check and allocation behavior. A fresh
+      // closure or a different template is not interchangeable with it.
+      const template = proto.constants[i.d];
+      if (i.a <= step.a + 2 || template?.kind !== "closure" ||
+          prototypes[template.protoId]?.numUpvalues !== 0) return undefined;
       significant = true;
     } else if (i.opcode === Opcode.FASTCALL1 || i.opcode === Opcode.FASTCALL2 || i.opcode === Opcode.FASTCALL2K) {
       const landing = i.jumpTarget === undefined ? undefined : index.get(i.jumpTarget);
@@ -1314,32 +2280,46 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
           call.c === 0 || targets.has(call.pc)) return undefined;
       end++;
       significant = true;
-    } else if (i.opcode === Opcode.NEWTABLE) {
-      // A fresh allocation remains a fresh allocation on every entry.
-      // Compare the target register and complete size hint (including AUX).
+    } else if (i.opcode === Opcode.NEWTABLE || i.opcode === Opcode.DUPTABLE) {
+      // Each copied instruction still allocates a fresh table. For a
+      // template compare the same constant slot, not just a similar key set.
+      if (i.opcode === Opcode.DUPTABLE && i.a <= step.a + 2) return undefined;
       significant = true;
     } else if (i.opcode === Opcode.CALL) {
-      // Without a proved producer the open end of a call does not fit this
-      // bounded packet. Fixed frames keep every callee and effect in order.
-      if (i.b === 0 || i.c === 0) return undefined;
+      // A fixed-argument producer and immediately adjacent consumer are
+      // one exact dynamic-top packet. Either call alone is insufficient.
+      if (i.b === 0) return undefined;
+      if (i.c === 0) {
+        const sink = insns[end];
+        if (sink?.opcode !== Opcode.CALL || sink.b !== 0 || sink.c !== 1 ||
+            sink.a >= i.a || sink.a <= step.a + 2 || targets.has(sink.pc)) return undefined;
+        end++;
+        openPair = true;
+      }
       significant = true;
     } else if (i.opcode === Opcode.GETGLOBAL || i.opcode === Opcode.GETIMPORT ||
-        i.opcode === Opcode.GETTABLEKS || i.opcode === Opcode.GETTABLE || i.opcode === Opcode.GETUPVAL) {
+        i.opcode === Opcode.GETTABLEKS || i.opcode === Opcode.GETTABLE || i.opcode === Opcode.GETUPVAL ||
+        i.opcode === Opcode.LENGTH) {
       significant = true; // may consult the environment or a metamethod
     } else if (i.opcode !== Opcode.MOVE && i.opcode !== Opcode.LOADN && i.opcode !== Opcode.LOADK &&
         i.opcode !== Opcode.LOADKX && i.opcode !== Opcode.LOADNIL && i.opcode !== Opcode.ADD &&
+        i.opcode !== Opcode.ADDK &&
         i.opcode !== Opcode.MULK && i.opcode !== Opcode.MUL && i.opcode !== Opcode.MINUS &&
+        i.opcode !== Opcode.POWK &&
         i.opcode !== Opcode.SUB && i.opcode !== Opcode.SUBK &&
         i.opcode !== Opcode.CONCAT &&
         i.opcode !== Opcode.SETTABLE && i.opcode !== Opcode.SETTABLEKS && i.opcode !== Opcode.CLOSEUPVALS &&
         (i.opcode !== Opcode.LOADB || i.c !== 0)) return undefined;
-    return {end, identity: insns.slice(at,end).flatMap(x=>[x.rawWord,x.aux]).join(":"), significant};
+    return {end, identity: insns.slice(at,end).flatMap(x=>[x.rawWord,x.aux]).join(":"), significant, openPair};
   };
   let openingPost: ReturnType<typeof computePostDominators> | undefined;
+  let openingLiveness: ReturnType<typeof computeLiveness> | undefined;
   const sameOpeningGuard = (left: number, right: number, step: DecodedInstruction): boolean => {
     const x=insns[left]!,y=insns[right]!;
     if ((x.opcode!==Opcode.JUMPIF && x.opcode!==Opcode.JUMPIFNOT &&
          x.opcode!==Opcode.JUMPIFEQ && x.opcode!==Opcode.JUMPIFNOTEQ &&
+         x.opcode!==Opcode.JUMPIFLT && x.opcode!==Opcode.JUMPIFNOTLT &&
+         x.opcode!==Opcode.JUMPIFLE && x.opcode!==Opcode.JUMPIFNOTLE &&
          x.opcode!==Opcode.JUMPXEQKN) ||
         x.opcode!==y.opcode || x.a!==y.a || x.aux!==y.aux) return false;
     const xYes=skip(index.get(x.jumpTarget!)),yYes=skip(index.get(y.jumpTarget!));
@@ -1350,10 +2330,36 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
     if(home===undefined) return false;
     const join=post.ipdom[home];
     const firstOp=join===undefined||join<0?undefined:cfg.blocks[join]?.instructions[0];
-    return firstOp!==undefined && leadsToStep(firstOp,step);
+    if (firstOp !== undefined && leadsToStep(firstOp, step)) return true;
+    // A copied entry guard may break rather than reconverge at the step.
+    // Both copies must still agree on their branches, and the bypass must
+    // end at the very same continuation as normal iterator exhaustion.
+    const exitAt = skip(index.get(step.pc)! + 1);
+    const exit = exitAt === undefined ? undefined : cfg.blockOfPc.get(insns[exitAt]!.pc);
+    if (exit === undefined) return false;
+    const reachesOnlyExit = (from: number): boolean => {
+      const start = cfg.blockOfPc.get(insns[from]!.pc);
+      if (start === undefined) return false;
+      const open = new Set<number>(), proved = new Set<number>();
+      const visit = (id: number): boolean => {
+        if (id === exit || proved.has(id)) return true;
+        if (open.has(id) || open.size + proved.size >= 12) return false;
+        const block = cfg.blocks[id]!;
+        if (!block.successors.length || block.instructions.some(i =>
+          i.opcode === Opcode.FORNLOOP || i.opcode === Opcode.FORGLOOP)) return false;
+        open.add(id);
+        const ok = block.successors.every(visit);
+        open.delete(id);
+        if (ok) proved.add(id);
+        return ok;
+      };
+      return visit(start);
+    };
+    return (leadsToStep(insns[xYes]!, step) && reachesOnlyExit(xNo)) ||
+      (leadsToStep(insns[xNo]!, step) && reachesOnlyExit(xYes));
   };
   const sharesPeeledOpening = (first: number, repeated: number, step: DecodedInstruction, requireGuard = false): boolean => {
-    let f=first, r=repeated, significant=false;
+    let f=first, r=repeated, significant=false, provedOpenPair=false;
     for (let n=0;n<=12;n++) {
       const left=skip(f), right=skip(r);
       if (left === undefined || right === undefined) return false;
@@ -1362,7 +2368,20 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
         // A shared per-iteration close must not also end cells from an
         // enclosing scope. Leave those entry lanes in their original form.
         if (common.opcode === Opcode.CLOSEUPVALS && common.a <= step.a + 2) return false;
-        return !requireGuard && significant && left !== first && left !== repeated && leadsToStep(common,step);
+        let nestedIterator = false;
+        if (requireGuard && !provedOpenPair && significant) {
+          const cfg = guardCfg ??= buildControlFlowGraph(proto);
+          const home = cfg.blockOfPc.get(common.pc);
+          const nested = home === undefined ? undefined : cfg.blocks[home]!.instructions.at(-1);
+          // Both identical prefixes lead to one actual nested iterator
+          // setup before the outer numeric step. Its register window
+          // must be distinct from the outer controls.
+          nestedIterator = nested !== undefined && nested.a > step.a + 2 &&
+            (nested.opcode === Opcode.FORGPREP || nested.opcode === Opcode.FORGPREP_NEXT ||
+              nested.opcode === Opcode.FORGPREP_INEXT);
+        }
+        return (!requireGuard || provedOpenPair || nestedIterator) && significant &&
+          left !== first && left !== repeated && leadsToStep(common,step);
       }
       if (significant && sameOpeningGuard(left,right,step)) return true;
       // Explicit transfers to the start of a packet are fine. Entry
@@ -1372,6 +2391,7 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
       f=a.end;
       r=b.end;
       significant ||= a.significant;
+      provedOpenPair ||= a.openPair;
     }
     return false;
   };
@@ -1446,7 +2466,11 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
         arg2?.opcode !== Opcode.GETTABLE || arg2.a !== global.a + 2 || arg2.c !== step.a + 2 ||
         call?.opcode !== Opcode.CALL || call.a !== global.a || call.b !== 3 || call.c !== 1 ||
         insns[skip(tail + 1) ?? -1] !== step) return undefined;
-    return {key: [global.rawWord, global.aux, field.rawWord, field.aux, arg1.rawWord, arg2.rawWord].join(":"), tail};
+    // A peeled copy may have its own fixed CALL. Compare that exact
+    // operation too; the continuation key is the verified real iterator
+    // step, not the address where either copy executed the call.
+    return {key: [global.rawWord, global.aux, field.rawWord, field.aux, arg1.rawWord, arg2.rawWord,
+      call.rawWord].join(":"), tail: index.get(step.pc)!};
   };
   // NAMECALL and its adjacent fixed CALL form one operation. Preserve the
   // receiver and both argument moves exactly, including effectful lookups.
@@ -1655,13 +2679,13 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
   // The copied scalar initializes the same inner repeat counter. The
   // prep's extra first test is harmless only when the literal comparison
   // always selects that same body, and its scratch bound is killed there.
-  const sameLiteralGuardOpening = (left:number,right:number,step:DecodedInstruction):boolean=>{
+  const literalGuardBeforeBody = (left:number,right:number,step:DecodedInstruction):boolean=>{
     const a=insns[left], b=insns[right];
     if(!a || !b || (a.opcode!==Opcode.LOADN && a.opcode!==Opcode.LOADK) ||
        a.rawWord!==b.rawWord || a.a<=step.a+2) return false;
     const initial=resultOf(a,new Map(),proto);
     if(typeof initial!=="number")return false;
-    const guardAt=skip(left+1), body=skip(right+1);
+    const guardAt=skip(left+1); let body=skip(right+1);
     if(guardAt===undefined || body===undefined) return false;
     const bound=insns[guardAt]!, test=insns[guardAt+1];
     if(guardAt===body){
@@ -1674,12 +2698,23 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
       const exit=skip(index.get(test.jumpTarget!));
       return exit!==undefined && (insns[exit]===step || leadsToStep(insns[exit]!,step));
     }
+    const sameBound = (bound.opcode === Opcode.LOADN || bound.opcode === Opcode.LOADK) &&
+      insns[body]?.rawWord === bound.rawWord && insns[body]?.aux === bound.aux;
+    const selected = skip(guardAt + 2);
+    // A peeled comparison can enter *at* the other lane's identical
+    // load, or enter just after it when the two loads are private copies.
+    // Preserve the exact shared destination before skipping a private copy.
+    if (sameBound && selected !== body) body = skip(body + 1);
+    if (body === undefined) return false;
     if((bound.opcode!==Opcode.LOADN && bound.opcode!==Opcode.LOADK) || bound.a<=step.a+2 || bound.a===a.a ||
-       test?.opcode!==Opcode.JUMPIFNOTLT || test.a!==a.a || test.aux!==bound.a || skip(guardAt+2)!==body ||
-       insns.some(i=>i.capture?.type===CaptureType.REF && i.capture.source===bound.a)) return false;
+       test?.opcode!==Opcode.JUMPIFNOTLT || test.a!==a.a || test.aux!==bound.a || selected!==body ||
+       (!sameBound && insns.some(i=>i.capture?.type===CaptureType.REF && i.capture.source===bound.a))) return false;
     const limit=resultOf(bound,new Map(),proto), other=skip(index.get(test.jumpTarget!));
     if(typeof limit!=="number" || !(initial<limit) || other===undefined || other===body ||
-       (other!==index.get(step.pc) && !leadsToStep(insns[other]!,step)))return false;
+       (!sameBound && other!==index.get(step.pc) && !leadsToStep(insns[other]!,step)))return false;
+    // Both lanes loaded the exact scratch value before entering the
+    // same body, so the redundant primitive test changes no registers.
+    if (sameBound) return true;
     for(const i of insns.slice(body,body+5)){
       if(i.jumpTarget!==undefined || i.uses.includes(bound.a) || i.call ||
          i.capture || i.opcode===Opcode.RETURN || i.opcode===Opcode.NATIVECALL) return false;
@@ -1695,6 +2730,27 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
                  i.opcode !== Opcode.LOADK && i.opcode !== Opcode.NOP) return false;
     }
     return false;
+  };
+  // Either lane can have the redundant first inner test after peeling.
+  // The same scratch-kill/constant proof is required in either direction.
+  const sameLiteralGuardOpening = (first: number, repeated: number, step: DecodedInstruction): boolean =>
+    literalGuardBeforeBody(first, repeated, step) || literalGuardBeforeBody(repeated, first, step);
+  const sameInnerIteratorStart = (first: number, repeated: number, step: DecodedInstruction): boolean => {
+    const a = insns[first], b = insns[repeated];
+    if (!a || (a.opcode !== Opcode.LOADN && a.opcode !== Opcode.LOADK) ||
+        a.rawWord !== b?.rawWord || a.a <= step.a + 2 ||
+        typeof resultOf(a, new Map(), proto) !== "number") return false;
+    const shared = skip(first + 1);
+    if (shared === undefined || shared !== skip(repeated + 1)) return false;
+    const start = insns[shared]!, cfg = guardCfg ??= buildControlFlowGraph(proto);
+    const id = cfg.blockOfPc.get(start.pc), block = id === undefined ? undefined : cfg.blocks[id];
+    const prep = block?.instructions.at(-1);
+    // Both lanes initialize the inner index before one common
+    // preparation. Match its exact register window, not an unrelated
+    // scalar that happens to have the same value before the outer step.
+    return prep?.opcode === Opcode.FORNPREP && prep.a > step.a + 2 && prep.a + 2 === a.a &&
+      block!.instructions.every(i => i.pc < start.pc || i === prep || !i.defs.includes(a.a)) &&
+      leadsToStep(start, step);
   };
   const groups = new Map<number, number[]>();
   for (const [at, prep] of insns.entries()) {
@@ -1721,6 +2777,16 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
       const pair = single ? undefined : chainedValueClosure(repeatedAt, step);
       const match = single ? valueClosure : pair ? chainedValueClosure : refClosureGuard;
       const repeated = single ?? pair ?? match(repeatedAt, step);
+      const closureBeforeInnerGuard = (first: number) => {
+        const make = insns[first], capture = insns[first + 1];
+        const other = insns[repeatedAt], otherCapture = insns[repeatedAt + 1];
+        return make?.opcode === Opcode.NEWCLOSURE && make.rawWord === other?.rawWord &&
+          make.a > step.a + 2 && capture?.capture?.type === CaptureType.VAL &&
+          capture.capture.source === step.a + 2 && capture.rawWord === otherCapture?.rawWord &&
+          !targets.has(capture.pc) && !targets.has(otherCapture!.pc) &&
+          prototypes[proto.childProtoIds[make.d] ?? -1]?.numUpvalues === 1 &&
+          sameLiteralGuardOpening(first + 2, repeatedAt + 2, step);
+      };
       matching = repeated ? candidates.filter(first => {
         const entry = match(first, step);
         // An exact store can be duplicated with the allocation rather than
@@ -1728,22 +2794,26 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
         // the common real step without merging any closure instances.
         return (entry?.key === repeated.key && entry.tail === repeated.tail) ||
           (single !== undefined && sharesPeeledOpening(first,repeatedAt,step));
-      }) : candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step));
+      }) : candidates.filter(first => closureBeforeInnerGuard(first) || sharesPeeledOpening(first, repeatedAt, step));
     } else if (insns[repeatedAt]?.opcode === Opcode.GETVARARGS) {
       // A fixed vararg read, closure and fresh table may be copied as the
       // peeled numeric-for entry. Keep the exact closure opcode/constant
       // (a cached closure is not interchangeable with a fresh allocation).
       const packet = (from:number) => {
         const [args,closure,table]=insns.slice(from,from+3);
-        if(args?.opcode!==Opcode.GETVARARGS || args.b<2 ||
-           (closure?.opcode!==Opcode.NEWCLOSURE && closure?.opcode!==Opcode.DUPCLOSURE) ||
-           table?.opcode!==Opcode.DUPTABLE || args.a<=step.a+2 || closure.a<=step.a+2 || table.a<=step.a+2 ||
-           targets.has(closure.pc) || targets.has(table.pc))return undefined;
+        if (!proto.isVararg || args?.opcode !== Opcode.GETVARARGS || args.b < 2 ||
+            (closure?.opcode !== Opcode.NEWCLOSURE && closure?.opcode !== Opcode.DUPCLOSURE) ||
+            args.a <= step.a + 2 || closure.a <= step.a + 2 || targets.has(closure.pc)) return undefined;
         const template=proto.constants[closure.d];
         if(closure.opcode===Opcode.DUPCLOSURE && template?.kind!=="closure")return undefined;
         const child=closure.opcode===Opcode.DUPCLOSURE && template?.kind==="closure"
           ? template.protoId : proto.childProtoIds[closure.d];
-        if(prototypes[child??-1]?.numUpvalues!==0)return undefined;
+        if (prototypes[child ?? -1]?.numUpvalues !== 0) return undefined;
+        const pairTail = skip(from + 2);
+        if (pairTail !== undefined && insns[pairTail] === step) {
+          return {key:[args.rawWord,closure.rawWord].join(':'),tail:pairTail};
+        }
+        if (table?.opcode !== Opcode.DUPTABLE || table.a <= step.a + 2 || targets.has(table.pc)) return undefined;
         const tail=skip(from+3);
         if(tail===undefined || !leadsToStep(insns[tail]!,step))return undefined;
         return {key:[args.rawWord,closure.rawWord,table.rawWord].join(':'),tail};
@@ -1753,45 +2823,96 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
         const first=packet(from);
         return first?.key===repeated.key && first.tail===repeated.tail;
       });
+      else {
+        const args = insns[repeatedAt]!, tail = skip(repeatedAt + 1);
+        if (proto.isVararg && args.b >= 2 && args.a > step.a + 2 &&
+            tail !== undefined && leadsToStep(insns[tail]!, step)) {
+          matching = candidates.filter(from => insns[from]?.rawWord === args.rawWord &&
+            skip(from + 1) === tail);
+        }
+      }
     } else if (insns[repeatedAt]?.opcode === Opcode.LOADK) {
       const closure = refClosureStore(repeatedAt, step);
       const match = closure ? refClosureStore : openFastCall;
       const repeated = closure ?? match(repeatedAt, step);
       matching = repeated ? candidates.filter(first => {
         const entry = match(first, step);
-        return entry?.key === repeated.key && entry.tail === repeated.tail;
+        // The close is part of the REF packet. If also duplicated, compare
+        // it and prove the same real step, rather than requiring one PC
+        // for a close whose operands and effects are otherwise identical.
+        return entry?.key === repeated.key && (entry.tail === repeated.tail ||
+          (closure !== undefined && sharesPeeledOpening(first, repeatedAt, step)));
       }) : candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step) ||
-        sameLiteralGuardOpening(first,repeatedAt,step));
+        sameLiteralGuardOpening(first,repeatedAt,step) || sameInnerIteratorStart(first,repeatedAt,step));
     } else if (insns[repeatedAt]?.opcode === Opcode.DUPCLOSURE) {
       // The VM chooses the closure from this very same constant entry and
       // compares its environment to the current closure. Do not replace
       // the instruction with NEWCLOSURE or equate different template slots.
       const repeated = insns[repeatedAt]!;
       const template = proto.constants[repeated.d];
-      if (template?.kind !== "closure" || prototypes[template.protoId]?.numUpvalues !== 0 ||
-          repeated.a <= step.a + 2) continue;
-      matching = candidates.filter(first => {
-        const entry = insns[first]!;
-        if (entry.rawWord !== repeated.rawWord) return false;
-        let left=first+1,right=repeatedAt+1;
-        for (let n=0;n<=6;n++) {
-          const l=skip(left),r=skip(right);
-          if (l===undefined || r===undefined) return false;
-          if (l===r) {
-            if (!leadsToStep(insns[l]!,step)) return false;
-            const privateAt=(source:DecodedInstruction)=>l===at
-              ? templateIsPrivate(source,at) : privateTemplateThroughTail(source,insns[l]!);
-            return privateAt(entry) && privateAt(repeated);
+      const cachedPair = (from: number): string | undefined => {
+        const take = (pos: number) => {
+          const create = insns[pos], k = create && proto.constants[create.d];
+          if (create?.opcode !== Opcode.DUPCLOSURE || create.a <= step.a + 2 ||
+              k?.kind !== "closure" || !templateHasNoOpenRef(create)) return undefined;
+          const count = prototypes[k.protoId]?.numUpvalues;
+          if (count === undefined || count > 4) return undefined;
+          const ops = insns.slice(pos + 1, pos + 1 + count);
+          if (ops.length !== count || ops.some(i => i.opcode !== Opcode.CAPTURE ||
+              i.capture?.type !== CaptureType.VAL || i.capture.source >= step.a || targets.has(i.pc))) return undefined;
+          const next = skip(pos + 1 + count);
+          return next === undefined ? undefined : {create, count, next, key: [create.rawWord, ...ops.map(i => i.rawWord)].join(":")};
+        };
+        const first = take(from), second = first && take(first.next);
+        if (!first || !second || first.count === 0 || first.create.a === second.create.a ||
+            insns[second.next] !== step) return undefined;
+        const cfg = guardCfg ??= buildControlFlowGraph(proto);
+        const block = cfg.blockOfPc.get(step.pc), exit = block === undefined ? undefined : cfg.blocks[block]!.fallthrough;
+        const live = openingLiveness ??= computeLiveness(cfg);
+        const regs = [first.create.a, second.create.a];
+        if (exit === undefined || regs.some(reg => live.liveIn[exit]?.has(reg))) return undefined;
+        return first.key + ":" + second.key;
+      };
+      const pair = cachedPair(repeatedAt);
+      if (pair) {
+        matching = candidates.filter(first => cachedPair(first) === pair);
+      } else {
+        if (template?.kind !== "closure" || prototypes[template.protoId]?.numUpvalues !== 0 ||
+            repeated.a <= step.a + 2) continue;
+        matching = candidates.filter(first => {
+          const entry = insns[first]!;
+          if (entry.rawWord !== repeated.rawWord) return false;
+          if (sharesPeeledOpening(first, repeatedAt, step) &&
+              templateHasNoOpenRef(entry) && templateHasNoOpenRef(repeated)) {
+            // The cached value may be called inside the iteration, but
+            // this wider entry proof does not infer bindings that escape
+            // into the exhaustion continuation.
+            const cfg = guardCfg ??= buildControlFlowGraph(proto);
+            const blockId = cfg.blockOfPc.get(step.pc);
+            const exit = blockId === undefined ? undefined : cfg.blocks[blockId]?.fallthrough;
+            const live = openingLiveness ??= computeLiveness(cfg);
+            if (exit !== undefined && !live.liveIn[exit]?.has(entry.a)) return true;
           }
-          const x=insns[l]!,y=insns[r]!;
-          if (x.rawWord!==y.rawWord || x.aux!==y.aux || x.a===entry.a ||
-              (x.opcode!==Opcode.LOADN && x.opcode!==Opcode.LOADK && x.opcode!==Opcode.LOADKX &&
-                x.opcode!==Opcode.LOADNIL && (x.opcode!==Opcode.LOADB || x.c!==0))) return false;
-          left=l+1;
-          right=r+1;
-        }
-        return false;
-      });
+          let left=first+1,right=repeatedAt+1;
+          for (let n=0;n<=6;n++) {
+            const l=skip(left),r=skip(right);
+            if (l===undefined || r===undefined) return false;
+            if (l===r) {
+              if (!leadsToStep(insns[l]!,step)) return false;
+              const privateAt=(source:DecodedInstruction)=>l===at
+                ? templateIsPrivate(source,at) : privateTemplateThroughTail(source,insns[l]!);
+              return privateAt(entry) && privateAt(repeated);
+            }
+            const x=insns[l]!,y=insns[r]!;
+            if (x.rawWord!==y.rawWord || x.aux!==y.aux || x.a===entry.a ||
+                (x.opcode!==Opcode.LOADN && x.opcode!==Opcode.LOADK && x.opcode!==Opcode.LOADKX &&
+                  x.opcode!==Opcode.LOADNIL && (x.opcode!==Opcode.LOADB || x.c!==0))) return false;
+            left=l+1;
+            right=r+1;
+          }
+          return false;
+        });
+      }
     } else if (insns[repeatedAt]?.opcode === Opcode.GETGLOBAL) {
       const repeated = calleeLookup(repeatedAt, step);
       matching = repeated ? candidates.filter(first => {
@@ -1799,19 +2920,55 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
         return entry?.key === repeated.key && entry.tail === repeated.tail;
       }) : candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step));
     } else if (insns[repeatedAt]?.opcode === Opcode.MOVE) {
+      const concatOpening = (from: number) => {
+        const ops = insns.slice(from, from + 8);
+        const [move, format, first, second, name, call, concat, final] = ops;
+        const scalar = (i: DecodedInstruction | undefined) => i?.opcode === Opcode.LOADN || i?.opcode === Opcode.LOADK;
+        if (move?.opcode !== Opcode.MOVE || move.a <= step.a + 2 || move.b >= step.a ||
+            format?.opcode !== Opcode.LOADK || format.a !== move.a + 1 ||
+            !scalar(first) || first!.a !== format.a + 2 || !scalar(second) || second!.a !== format.a + 3 ||
+            name?.opcode !== Opcode.NAMECALL || name.a !== format.a || name.b !== format.a ||
+            call?.opcode !== Opcode.CALL || call.a !== name.a || call.b !== 4 || call.c !== 2 ||
+            concat?.opcode !== Opcode.CONCAT || concat.a !== move.b || concat.b !== move.a || concat.c !== call.a ||
+            final?.opcode !== Opcode.LOADK || final.a !== move.a ||
+            ops.slice(1).some(i => targets.has(i.pc)) || insns[skip(from + ops.length) ?? -1] !== step) return undefined;
+        return ops.flatMap(i => [i.rawWord, i.aux]).join(":");
+      };
+      const concatenated = concatOpening(repeatedAt);
       const repeated = methodCall(repeatedAt, step);
       // A copied register can open a whole local argument/guard packet,
       // not just the special NAMECALL shape. The general matcher still
       // requires identical operations and the same ordered destinations.
-      matching = repeated ? candidates.filter(first => {
+      matching = concatenated !== undefined ? candidates.filter(first => concatOpening(first) === concatenated)
+        : repeated ? candidates.filter(first => {
         const entry = methodCall(first, step);
         return entry?.key === repeated.key && entry.tail === repeated.tail;
       }) : candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step, true));
+    } else if (insns[repeatedAt]?.opcode === Opcode.MUL) {
+      const refMutation = (from: number) => {
+        const [multiply, create, capture, move] = insns.slice(from, from + 4);
+        if (multiply?.opcode !== Opcode.MUL || multiply.a !== multiply.b ||
+            multiply.a >= step.a || multiply.c !== step.a + 2 || create?.opcode !== Opcode.NEWCLOSURE ||
+            create.a <= step.a + 2 || capture?.capture?.type !== CaptureType.REF ||
+            capture.capture.source !== multiply.a ||
+            prototypes[proto.childProtoIds[create.d] ?? -1]?.numUpvalues !== 1 ||
+            move?.opcode !== Opcode.MOVE || move.b !== create.a || move.a <= step.a + 2 ||
+            [create, capture, move].some(i => targets.has(i.pc))) return undefined;
+        const tail = skip(from + 4);
+        if (tail === undefined || !leadsToStep(insns[tail]!, step)) return undefined;
+        return { tail, key: [multiply, create, capture, move].map(i => i.rawWord).join(":") };
+      };
+      const repeated = refMutation(repeatedAt);
+      if (repeated) matching = candidates.filter(first => {
+        const entry = refMutation(first);
+        return entry?.key === repeated.key && entry.tail === repeated.tail;
+      });
     } else if (insns[repeatedAt]?.opcode === Opcode.NAMECALL || insns[repeatedAt]?.opcode === Opcode.MULK ||
         insns[repeatedAt]?.opcode === Opcode.GETIMPORT || insns[repeatedAt]?.opcode === Opcode.LOADN ||
-        insns[repeatedAt]?.opcode === Opcode.LOADB || insns[repeatedAt]?.opcode === Opcode.NEWTABLE) {
+        insns[repeatedAt]?.opcode === Opcode.LOADB || insns[repeatedAt]?.opcode === Opcode.NEWTABLE ||
+        insns[repeatedAt]?.opcode === Opcode.LENGTH || insns[repeatedAt]?.opcode === Opcode.DUPTABLE) {
       matching = candidates.filter(first => sharesPeeledOpening(first, repeatedAt, step) ||
-        sameLiteralGuardOpening(first, repeatedAt, step));
+        sameLiteralGuardOpening(first, repeatedAt, step) || sameInnerIteratorStart(first,repeatedAt,step));
     } else if (insns[repeatedAt]?.opcode === Opcode.FASTCALL1 &&
         insns[(index.get(insns[repeatedAt]!.jumpTarget!) ?? -1)-1]?.call?.argumentCount === "multret") {
       // Open fallback arguments must be supplied by the adjacent vararg pack
@@ -1862,7 +3019,7 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
  * both arms of a diamond. The earlier path-specific effects stay in their
  * own arms; both paths still assign the same cell and evaluate the
  * same possibly effectful comparison. */
-function factorRefGuardArms(proto: Prototype, prototypes: readonly Prototype[]): Prototype {
+export function factorRefGuardArms(proto: Prototype, prototypes: readonly Prototype[]): Prototype {
   if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i => i.opcode === Opcode.NEWCLOSURE)) return proto;
   const cfg = buildControlFlowGraph(proto);
   const protectedPc = new Set<number>(), protectedWindow = new Set<number>();
@@ -1890,6 +3047,25 @@ function factorRefGuardArms(proto: Prototype, prototypes: readonly Prototype[]):
     return undefined;
   };
   const read = (b: (typeof cfg.blocks)[number]) => {
+    // If both arms open the same REF cell and immediately invoke the
+    // allocated closure, keep each branch's initializer but share the
+    // allocation. Later writes then still target that one physical cell.
+    const end = b.instructions.length - (b.instructions.at(-1)?.opcode === Opcode.JUMP ? 1 : 0);
+    let at = end - 4;
+    while (at >= Math.max(0, end - 8) && b.instructions[at]?.opcode !== Opcode.NEWCLOSURE) at--;
+    if (at >= 0 && end - at <= 8 && b.successors.length === 1) {
+      const suffix = b.instructions.slice(at, end);
+      const [closure, cap, move, call, ...post] = suffix;
+      const target = pure(b.successors[0]);
+      if (target !== undefined && closure && cap?.capture?.type === CaptureType.REF &&
+          cap.capture.source !== closure.a && prototypes[proto.childProtoIds[closure.d] ?? -1]?.numUpvalues === 1 &&
+          move?.opcode === Opcode.MOVE && move.b === closure.a && call?.opcode === Opcode.CALL &&
+          call.a === move.a && call.b === 1 && call.c === 1 && !protectedWindow.has(closure.pc) &&
+          suffix.slice(1).every(op => !protectedPc.has(op.pc)) &&
+          post.every(op => op.opcode === Opcode.LOADK || op.opcode === Opcode.LOADN || op.opcode === Opcode.DIV)) {
+        return {init: closure, key: ["ref-call", target, ...suffix.flatMap(op => [op.rawWord, op.aux])].join(":")};
+      }
+    }
     const [init, closure, capture, update, limit, test] = b.instructions.slice(-6);
     if (init?.opcode !== Opcode.LOADN || protectedWindow.has(init.pc) || closure?.opcode !== Opcode.NEWCLOSURE ||
         capture?.opcode !== Opcode.CAPTURE || capture.capture?.type !== CaptureType.REF ||
@@ -1926,10 +3102,62 @@ function factorRefGuardArms(proto: Prototype, prototypes: readonly Prototype[]):
   return {...proto, code, instructions};
 }
 
+/** Two distinct table field initializers can lead to the same open
+ * append packet. Keep the initializers in their original branches. */
+export function shareOpenListLanes(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length || !proto.isVararg ||
+      !proto.instructions.some(i => i.opcode === Opcode.SETLIST && i.c === 0)) return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const pinned = new Set<number>(), targets = new Set<number>();
+  for (const insn of proto.instructions) {
+    if (insn.jumpTarget === undefined) continue;
+    targets.add(insn.jumpTarget);
+    if (isFastCall(insn.opcode) || insn.opcode === Opcode.LOADB || insn.opcode === Opcode.FINCONSTRUCT)
+      for (let pc = insn.pc; pc <= insn.jumpTarget; pc++) pinned.add(pc);
+  }
+  let code: Uint32Array | undefined;
+  for (const join of cfg.blocks) {
+    if (join.unreachable || join.predecessors.length !== 2) continue;
+    const read = (id: number) => {
+      const block = cfg.blocks[id]!;
+      if (block.unreachable || block.successors.length !== 1 || block.successors[0] !== join.id) return undefined;
+      const last = block.instructions.at(-1);
+      if (last?.opcode === Opcode.JUMPX || last?.opcode === Opcode.JUMPBACK) return undefined;
+      const jump = last?.opcode === Opcode.JUMP;
+      const end = block.instructions.length - (jump ? 1 : 0);
+      if (end < 7) return undefined;
+      const packet = block.instructions.slice(end - 7, end);
+      const [lookup, arg, pack, call, append, subscript, read] = packet;
+      if (lookup?.opcode !== Opcode.GETGLOBAL || arg?.opcode !== Opcode.LOADK ||
+          arg.a !== lookup.a + 1 || pack?.opcode !== Opcode.GETVARARGS || pack.b !== 0 || pack.a !== arg.a + 1 ||
+          call?.opcode !== Opcode.CALL || call.a !== lookup.a || call.b !== 0 || call.c !== 0 ||
+          append?.opcode !== Opcode.SETLIST || append.c !== 0 || append.a >= append.b || append.b >= call.a ||
+          subscript?.opcode !== Opcode.LOADK || read?.opcode !== Opcode.GETTABLE ||
+          read.b !== append.a || read.c !== subscript.a ||
+          (jump && pinned.has(last!.pc)) || packet.some((op, n) => pinned.has(op.pc) || (n > 0 && targets.has(op.pc))))
+        return undefined;
+      return {lookup, jump, key: packet.flatMap(i => [i.rawWord, i.aux]).join(":")};
+    };
+    const a = read(join.predecessors[0]!), b = read(join.predecessors[1]!);
+    if (!a || !b || a.jump === b.jump || a.key !== b.key) continue;
+    const [copy, home] = a.jump ? [a.lookup, b.lookup] : [b.lookup, a.lookup];
+    const distance = home.pc - copy.pc - 1;
+    if (distance < -32768 || distance > 32767) continue;
+    code ??= proto.code.slice();
+    code[copy.pc] = encodeAd(Opcode.JUMP, 0, distance);
+    code[copy.pc + 1] = encodeAbc(Opcode.NOP, 0, 0, 0);
+  }
+  if (!code) return proto;
+  const origins = new Map(proto.instructions.map(i => [i.pc, i.originalPc ?? i.pc]));
+  const instructions = decodeCodeStream(code, proto.constants.length);
+  for (const i of instructions) i.originalPc = origins.get(i.pc) ?? i.pc;
+  return {...proto, code, instructions};
+}
+
 /** Each arm may finish by allocating the very same shaped empty table.
  * Keep the original per-arm effects, and share only that allocation and
  * its identical scalar setup before the common constructor writes. */
-function factorPrivateConstructorArms(proto: Prototype): Prototype {
+export function factorPrivateConstructorArms(proto: Prototype): Prototype {
   if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i =>
     i.opcode === Opcode.SETLIST && i.c === 0)) return proto;
   const cfg=buildControlFlowGraph(proto), targets=new Set<number>(), pinned=new Set<number>();
@@ -1973,21 +3201,55 @@ function factorPrivateConstructorArms(proto: Prototype): Prototype {
       const last=b.instructions.at(-1);
       if (last?.opcode===Opcode.JUMPX || last?.opcode===Opcode.JUMPBACK) return undefined;
       const jump=last?.opcode===Opcode.JUMP;
-      const key=b.instructions.at(jump?-2:-1), table=b.instructions.at(jump?-3:-2);
-      if (table?.opcode!==Opcode.NEWTABLE || (key?.opcode!==Opcode.LOADK && key?.opcode!==Opcode.GETGLOBAL) ||
-          key.a===table.a || targets.has(key.pc) || (jump && (!last || pinned.has(last.pc) || pinned.has(table.pc)))) return undefined;
-      return {table,key,jump};
+      const end = b.instructions.length - (jump ? 1 : 0);
+      const key = b.instructions[end - 1];
+      let setup = b.instructions.slice(end - 2, end);
+      let fixedTail: {start: number; callee: number} | undefined;
+      if (setup[0]?.opcode !== Opcode.NEWTABLE) {
+        const fields = b.instructions.slice(end - 6, end);
+        const [make, first, second, root, method, arg] = fields;
+        // Keep the leading list fields with their identical receiver and
+        // argument preparation, before the common open-result producer.
+        if (make?.opcode === Opcode.NEWTABLE && first?.opcode === Opcode.LOADK &&
+            second?.opcode === Opcode.LOADK && first.a > make.a && second.a === first.a + 1 &&
+            root?.opcode === Opcode.GETGLOBAL && root.a === second.a + 1 &&
+            method?.opcode === Opcode.GETTABLEKS && method.a === root.a && method.b === root.a &&
+            arg?.opcode === Opcode.LOADK && arg.a === root.a + 1) {
+          setup = fields;
+          fixedTail = {start: first.a, callee: root.a};
+        }
+      }
+      if (setup[0]?.opcode !== Opcode.NEWTABLE) {
+        const expanded = b.instructions.slice(end - 4, end);
+        const [make, root, method, arg] = expanded;
+        if (make?.opcode !== Opcode.NEWTABLE || root?.opcode !== Opcode.GETGLOBAL ||
+            method?.opcode !== Opcode.GETTABLEKS || method.a !== root.a || method.b !== root.a ||
+            root.a === make.a || arg?.opcode !== Opcode.LOADK || arg.a !== root.a + 1) return undefined;
+        setup = expanded;
+      }
+      const table = setup[0];
+      if (table?.opcode !== Opcode.NEWTABLE || (key?.opcode !== Opcode.LOADK && key?.opcode !== Opcode.GETGLOBAL) ||
+          key.a === table.a || setup.some((i, n) => pinned.has(i.pc) || (n > 0 && targets.has(i.pc))) ||
+          (jump && (!last || pinned.has(last.pc)))) return undefined;
+      return {table,key,jump,fixedTail, keyWords: setup.flatMap(i => [i.rawWord, i.aux]).join(":")};
     };
     const a=read(blocks[0]!), b=read(blocks[1]!);
-    if (!a || !b || a.jump===b.jump || a.table.rawWord!==b.table.rawWord || a.table.aux!==b.table.aux ||
-        a.key.rawWord!==b.key.rawWord || a.key.aux!==b.key.aux) continue;
+    if (!a || !b || a.jump===b.jump || a.keyWords !== b.keyWords) continue;
     const [clone,shared]=a.jump?[a,b]:[b,a];
     if (shared.key.pc+shared.key.width!==join.startPc) continue;
     const reg=shared.table.a;
+    if (shared.fixedTail) {
+      const [call, list] = join.instructions;
+      if (call?.opcode !== Opcode.CALL || call.a !== shared.fixedTail.callee || call.b !== 2 || call.c !== 0 ||
+          list?.opcode !== Opcode.SETLIST || list.a !== reg || list.b !== shared.fixedTail.start || list.c !== 0) continue;
+    }
     const first=join.instructions.find(i=>i.uses.includes(reg)||i.defs.includes(reg));
-    if (!first || (shared.key.opcode===Opcode.LOADK
-      ? first.opcode!==Opcode.SETTABLE || first.b!==reg || first.c!==shared.key.a
-      : first.opcode!==Opcode.SETLIST || first.a!==reg || first.c!==0)) continue;
+    const initializesList = first?.opcode === Opcode.SETLIST && first.a === reg;
+    const initializesKey = shared.key.opcode === Opcode.LOADK && first?.opcode === Opcode.SETTABLE &&
+      first.b === reg && first.c === shared.key.a;
+    // The copied constant can also be an argument (or the receiver)
+    // feeding the common multret producer, not just a keyed field index.
+    if (!first || (!initializesList && !initializesKey)) continue;
     // The detached suffix is only useful when the single common
     // continuation completes the same list, without observing the allocation.
     let hasOpenList=false;
@@ -2137,24 +3399,28 @@ function factorOpenArgumentEntries(proto: Prototype): Prototype {
   return proto;
 }
 
-/** Keep the dynamic top from a copied GETVARARGS at an open-call join.
- * Share the exact environment lookup and first argument, not a scalar
- * projection of the variable number of arguments. */
-function factorOpenVarargArgumentEntries(proto: Prototype): Prototype {
-  if (!proto.isVararg || proto.locals.length || proto.feedback.length ||
-      !proto.instructions.some(i => i.opcode === Opcode.GETVARARGS && i.b === 0)) return proto;
+/** Keep the dynamic top from a copied producer at an open-call join.
+ * Share the complete identical setup, not a scalar phi for its pack. */
+export function factorCompleteOpenArgumentEntries(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length ||
+      !proto.instructions.some(i => i.opcode === Opcode.CALL && i.b === 0)) return proto;
   const cfg = buildControlFlowGraph(proto), targets = new Set<number>(), pinned = new Set<number>();
+  const protocolInterior = new Set<number>();
   let highestRef = -1;
   for (const i of proto.instructions) {
     if (i.capture?.type === CaptureType.REF) highestRef = Math.max(highestRef, i.capture.source);
     if (i.jumpTarget === undefined) continue;
     targets.add(i.jumpTarget);
     if (isFastCall(i.opcode) || i.opcode === Opcode.FINCONSTRUCT || i.opcode === Opcode.LOADB)
-      for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+      for (let pc = i.pc; pc <= i.jumpTarget; pc++) {
+        pinned.add(pc);
+        if (pc !== i.jumpTarget || !isFastCall(i.opcode)) protocolInterior.add(pc);
+      }
   }
+  let code: Uint32Array | undefined;
   for (const join of cfg.blocks) {
     const call = join.instructions[0];
-    if (join.unreachable || call?.opcode !== Opcode.CALL || call.b !== 0 || call.a <= highestRef ||
+    if (join.unreachable || call?.opcode !== Opcode.CALL || call.b !== 0 ||
         pinned.has(call.pc)) continue;
     const preds = join.predecessors.map(id => cfg.blocks[id]!).filter(b => !b.unreachable);
     if (preds.length !== 2 || preds.some(b => b.successors.length !== 1)) continue;
@@ -2162,48 +3428,84 @@ function factorOpenVarargArgumentEntries(proto: Prototype): Prototype {
       const last = b.instructions.at(-1);
       if (!last || last.opcode === Opcode.JUMPX || last.opcode === Opcode.JUMPBACK) return undefined;
       const jump = last.opcode === Opcode.JUMP;
-      const pack = jump ? b.instructions.at(-2) : last;
-      const first = b.instructions.at(jump ? -3 : -2), callee = b.instructions.at(jump ? -4 : -3);
-      if (callee?.opcode !== Opcode.GETGLOBAL || callee.a !== call.a ||
-          first?.opcode !== Opcode.LOADK || first.a !== call.a + 1 ||
-          pack?.opcode !== Opcode.GETVARARGS || pack.b !== 0 || pack.a !== call.a + 2 ||
-          targets.has(first.pc) || targets.has(pack.pc) || (jump && (pinned.has(callee.pc) || pinned.has(last.pc)))) return undefined;
-      return {callee, first, pack, jump};
+      const end = b.instructions.length - (jump ? 1 : 0);
+      const pack = b.instructions[end - 1];
+      const varargs = Boolean(proto.isVararg && pack?.opcode === Opcode.GETVARARGS && pack.b === 0);
+      if (!pack || pack.a < call.a + 2 || (!varargs &&
+          (pack.opcode !== Opcode.CALL || pack.b === 0 || pack.c !== 0))) return undefined;
+      let start = -1;
+      for (let at = end - 3; at >= Math.max(0, end - 13); at--) {
+        const i = b.instructions[at]!;
+        if ((i.opcode === Opcode.GETGLOBAL || i.opcode === Opcode.GETIMPORT) && i.a === call.a) {
+          start = at;
+          break;
+        }
+      }
+      if (start < 0) return undefined;
+      const ops = b.instructions.slice(start, end);
+      const [callee, first] = ops;
+      if (!callee || protocolInterior.has(callee.pc) || first?.opcode !== Opcode.LOADK || first.a !== call.a + 1 ||
+          ops.some((i, n) => n !== 0 && (pinned.has(i.pc) || targets.has(i.pc))) ||
+          (jump && pinned.has(last.pc)) || !noOpenReferenceWindow(cfg, highestRef, b.id, callee.pc, call.a)) return undefined;
+      if (varargs ? ops.length !== 3 || pack.a !== call.a + 2 :
+          !ops.slice(2, -1).every(i => i.a >= call.a + 2 &&
+            (i.opcode === Opcode.MOVE || i.opcode === Opcode.LOADK || i.opcode === Opcode.LOADN ||
+             i.opcode === Opcode.LOADNIL || i.opcode === Opcode.MINUS ||
+             (i.opcode === Opcode.LOADB && i.c === 0)))) return undefined;
+      const key = ops.flatMap(i => [i.rawWord, i.aux]).join(":");
+      return {callee, pack, jump, key, id: b.id};
     };
     const a = read(preds[0]!), b = read(preds[1]!);
-    if (!a || !b || a.jump === b.jump || a.callee.rawWord !== b.callee.rawWord || a.callee.aux !== b.callee.aux ||
-        a.first.rawWord !== b.first.rawWord || a.pack.rawWord !== b.pack.rawWord) continue;
-    const [clone, shared] = a.jump ? [a,b] : [b,a];
-    if (shared.pack.pc + shared.pack.width !== call.pc) continue;
+    if (!a || !b || a.key !== b.key || (!a.jump && !b.jump)) continue;
+    const preferA = !a.jump || (b.jump && cfg.blocks[a.id]!.predecessors.length >= cfg.blocks[b.id]!.predecessors.length);
+    const [clone, shared] = preferA ? [b, a] : [a, b];
+    // A fastcall can land on the untouched shared callee. Nothing in
+    // that lane is overwritten; the clone must still be free to redirect.
+    if (pinned.has(clone.callee.pc)) continue;
+    if (!shared.jump && shared.pack.pc + shared.pack.width !== call.pc) continue;
     const offset = shared.callee.pc - clone.callee.pc - 1;
     if (offset < -32768 || offset > 32767) continue;
-    const code = proto.code.slice();
+    code ??= proto.code.slice();
     code[clone.callee.pc] = encodeAd(Opcode.JUMP, 0, offset);
     // GETGLOBAL occupied two words. Keep all remaining branch offsets
     // fixed and make its former auxiliary word an inert instruction.
     code[clone.callee.pc + 1] = encodeAbc(Opcode.NOP, 0, 0, 0);
-    const originals = new Map(proto.instructions.map(i => [i.pc, i.originalPc ?? i.pc]));
-    const instructions = decodeCodeStream(code, proto.constants.length);
-    for (const i of instructions) i.originalPc = originals.get(i.pc) ?? clone.callee.originalPc ?? clone.callee.pc;
-    return {...proto, code, instructions};
   }
-  return proto;
+  if (!code) return proto;
+  const originals = new Map(proto.instructions.map(i => [i.pc, i.originalPc ?? i.pc]));
+  const instructions = decodeCodeStream(code, proto.constants.length);
+  for (const i of instructions) i.originalPc = originals.get(i.pc) ?? i.pc;
+  return {...proto, code, instructions};
 }
 
 /** A numeric step can revisit a dispatch guard whose operand was fixed in
  * that preparation and never changes on any route back to the step. Prove
  * the selected branch is exactly the first-trip entry; do not globally seed
  * or fold the real loop's guard. Other entries keep the original test. */
-function linkInvariantNumericGuard(proto: Prototype): Prototype {
+export function linkInvariantNumericGuard(proto: Prototype): Prototype {
   if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i => i.opcode === Opcode.FORNLOOP)) return proto;
-  const targetPcs = new Map(proto.instructions.map(i => [i.pc, i]));
+  const targetPcs = new Map(proto.instructions.map((i, n) => [i.pc, n]));
   const eligible = proto.instructions.some(i => {
     if (i.opcode !== Opcode.FORNLOOP) return false;
-    const opcode = targetPcs.get(i.jumpTarget ?? -1)?.opcode;
+    const at = targetPcs.get(i.jumpTarget ?? -1) ?? -1;
+    const op = proto.instructions[at];
+    const opcode = op?.opcode === Opcode.LOADNIL || op?.opcode === Opcode.LOADN ||
+      op?.opcode === Opcode.LOADK ? proto.instructions[at + 1]?.opcode : op?.opcode;
     return opcode === Opcode.JUMPIF || opcode === Opcode.JUMPIFNOT;
   });
   if (!eligible) return proto;
   const cfg = buildControlFlowGraph(proto), dom = computeDominators(cfg);
+  const ordinary = (id: number): number | undefined => {
+    const seen = new Set<number>();
+    while (!seen.has(id) && seen.size < 8) {
+      const b = cfg.blocks[id]!;
+      if (b.successors.length !== 1 || !b.instructions.every(i =>
+        i.opcode === Opcode.NOP || i.opcode === Opcode.JUMP)) return id;
+      seen.add(id);
+      id = b.successors[0]!;
+    }
+    return undefined;
+  };
   const captured = new Set(proto.instructions.flatMap(i => i.capture?.type === CaptureType.REF ? [i.capture.source] : []));
   const pinned = new Set<number>();
   for (const i of proto.instructions) if (i.jumpTarget !== undefined &&
@@ -2215,8 +3517,11 @@ function linkInvariantNumericGuard(proto: Prototype): Prototype {
     const step = block.instructions.at(-1);
     if (block.unreachable || step?.opcode !== Opcode.FORNLOOP || block.branch === undefined ||
         step.jumpTarget === undefined || pinned.has(step.pc)) continue;
-    const testBlock = cfg.blocks[block.branch]!, test = testBlock.instructions[0];
-    if (!test || testBlock.instructions.length !== 1 ||
+    const testBlock = cfg.blocks[block.branch]!, test = testBlock.instructions.at(-1);
+    const reset = testBlock.instructions.length === 2 ? testBlock.instructions[0] : undefined;
+    if (!test || testBlock.instructions.length > 2 ||
+        (reset && (reset.a === test.a || pinned.has(reset.pc) ||
+          (reset.opcode !== Opcode.LOADNIL && reset.opcode !== Opcode.LOADN && reset.opcode !== Opcode.LOADK))) ||
         (test.opcode !== Opcode.JUMPIF && test.opcode !== Opcode.JUMPIFNOT) || test.a >= step.a ||
         captured.has(test.a) || pinned.has(test.pc)) continue;
     const candidates = preps.filter(prep => dom.dominates(prep.id, block.id) &&
@@ -2227,7 +3532,20 @@ function linkInvariantNumericGuard(proto: Prototype): Prototype {
       if (!state.has(test.a)) continue;
       const direction = branchOf(test, state, proto);
       const firstTrip = prep.fallthrough;
-      if (firstTrip === undefined || (direction ? testBlock.branch : testBlock.fallthrough) !== firstTrip) continue;
+      const selected = direction ? testBlock.branch : testBlock.fallthrough;
+      if (firstTrip === undefined || selected === undefined || direction === undefined) continue;
+      if (!reset) {
+        if (selected !== firstTrip) continue;
+      } else {
+        // The first trip can already go to the selected body after the
+        // identical scratch reset. Keep that write on every iteration.
+        const initial = cfg.blocks[firstTrip]!;
+        const copy = initial.instructions[0];
+        const body = ordinary(selected);
+        if (body === undefined || initial.instructions.length !== 1 || copy?.rawWord !== reset.rawWord ||
+            copy.aux !== reset.aux || pinned.has(copy.pc) || initial.successors.length !== 1 ||
+            body !== ordinary(initial.successors[0]!)) continue;
+      }
       const seen = new Set<number>(), todo = [block.id];
       let safe = true;
       while (todo.length) {
@@ -2346,7 +3664,7 @@ function constant(value: LuauConstant | undefined): Known {
 const truthy = (value: Scalar): boolean => value !== null && value !== false;
 const same = (left: Scalar, right: Scalar): boolean => Object.is(left, right);
 
-function resultOf(insn: DecodedInstruction, facts: Facts, proto: Prototype): Known {
+function resultOf(insn: DecodedInstruction, facts: Facts, proto: Prototype, allowUnordered = false): Known {
   const b: Known = facts.has(insn.b) ? facts.get(insn.b)! : unknown;
   const c: Known = facts.has(insn.c) ? facts.get(insn.c)! : unknown;
   switch (insn.opcode) {
@@ -2359,6 +3677,13 @@ function resultOf(insn: DecodedInstruction, facts: Facts, proto: Prototype): Kno
     case Opcode.MINUS: return typeof b === "number" ? -b : unknown;
     case Opcode.AND: return b === unknown ? unknown : truthy(b) ? c : b;
     case Opcode.OR: return b === unknown ? unknown : truthy(b) ? b : c;
+    case Opcode.DIV: {
+      if (typeof b !== "number" || typeof c !== "number") return unknown;
+      const quotient = b / c;
+      // Retain the original control-flow shape for unordered quotient
+      // values; downstream recovery also consumes these facts.
+      return !allowUnordered && Number.isNaN(quotient) ? unknown : quotient;
+    }
     case Opcode.ADD: case Opcode.SUB: case Opcode.MUL:
       if (typeof b !== "number" || typeof c !== "number") return unknown;
       return insn.opcode === Opcode.ADD ? b + c : insn.opcode === Opcode.SUB ? b - c : b * c;
@@ -2400,8 +3725,8 @@ function branchOf(insn: DecodedInstruction, facts: Facts, proto: Prototype): boo
   }
 }
 
-function transfer(insn: DecodedInstruction, facts: Facts, proto: Prototype, captured: ReadonlySet<number>): void {
-  const result = resultOf(insn, facts, proto);
+function transfer(insn: DecodedInstruction, facts: Facts, proto: Prototype, captured: ReadonlySet<number>, allowUnordered = false): void {
+  const result = resultOf(insn, facts, proto, allowUnordered);
   // Operations not proved primitive/inert can invoke a closure (including a
   // metamethod) that writes an open REF capture. Never propagate through it.
   const inert = result !== unknown || isInert(insn.opcode) ||
@@ -2423,26 +3748,38 @@ function isInert(opcode: Opcode): boolean {
     opcode === Opcode.CAPTURE || opcode === Opcode.CLOSEUPVALS || isFastCall(opcode);
 }
 
-function unconditional(insn: DecodedInstruction): boolean {
-  return insn.opcode === Opcode.JUMP || insn.opcode === Opcode.JUMPX || insn.opcode === Opcode.JUMPBACK ||
-    insn.opcode === Opcode.FORGPREP || insn.opcode === Opcode.FORGPREP_INEXT || insn.opcode === Opcode.FORGPREP_NEXT ||
-    (insn.opcode === Opcode.LOADB && insn.c !== 0);
-}
-
-function successors(insn: DecodedInstruction, next: number | undefined, decision?: boolean): number[] {
-  if (insn.opcode === Opcode.RETURN) return [];
-  if (insn.jumpTarget !== undefined && !isFastCall(insn.opcode)) {
-    if (unconditional(insn) || decision === true) return [insn.jumpTarget];
-    if (decision === false) return next === undefined ? [] : [next];
-    return next === undefined ? [insn.jumpTarget] : [next, insn.jumpTarget];
-  }
-  return next === undefined ? [] : [next];
-}
-
 // An executable-edge constant propagation. Incoming states only lose facts as
 // additional predecessors become executable; unknown branches retain both arms.
-function constantsAt(proto: Prototype): Map<number, Facts> {
+function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>): Map<number, Facts> {
   const insns = proto.instructions, byPc = new Map(insns.map((insn, index) => [insn.pc, index]));
+  // An immediately consumed empty allocation has no alias, keys, or
+  // metatable. Follow only a unique, ordinary incoming path through
+  // layout adapters; no operation may publish or populate the table.
+  const freshEmptyLengths = new Set<number>();
+  if (insns.some(i => i.opcode === Opcode.LENGTH) && insns.some(i => i.opcode === Opcode.NEWTABLE)) {
+    const parents = new Map<number, DecodedInstruction[]>();
+    for (const [at, op] of insns.entries()) {
+      const targets = successors(op, insns[at + 1]?.pc);
+      if (isFastCall(op.opcode) && op.jumpTarget !== undefined) targets.push(op.jumpTarget);
+      for (const dest of new Set(targets)) {
+        const list = parents.get(dest);
+        if (list) list.push(op);
+        else parents.set(dest, [op]);
+      }
+    }
+    for (const length of insns) {
+      if (length.opcode !== Opcode.LENGTH) continue;
+      let pc = length.pc;
+      for (let depth = 0; pc > 0 && depth < 8; depth++) {
+        const incoming = parents.get(pc);
+        if (incoming?.length !== 1) break;
+        const prev = incoming[0]!;
+        if (prev.opcode === Opcode.NEWTABLE && prev.a === length.b) freshEmptyLengths.add(length.pc);
+        if (prev.opcode !== Opcode.JUMP && prev.opcode !== Opcode.NOP) break;
+        pc = prev.pc;
+      }
+    }
+  }
   // An unreachable numeric step can still carry a preparation's structural
   // exit through a locally constant guard. Analyze those marker paths with
   // no incoming facts as well. Extra unknown entries can only lose proofs;
@@ -2459,7 +3796,8 @@ function constantsAt(proto: Prototype): Map<number, Facts> {
     const index = byPc.get(pc)!;
     const insn = insns[index]!, state = new Map(incoming.get(pc)!);
     const decision = branchOf(insn, state, proto);
-    transfer(insn, state, proto, captured);
+    transfer(insn, state, proto, captured, joinedDivisions?.has(insn.pc));
+    if (freshEmptyLengths.has(insn.pc)) state.set(insn.a, 0);
     for (const target of successors(insn, insns[index + 1]?.pc, decision)) {
       if (!byPc.has(target)) continue;
       const previous = incoming.get(target);
@@ -2474,49 +3812,15 @@ function constantsAt(proto: Prototype): Map<number, Facts> {
   return budget < 0 ? new Map() : incoming;
 }
 
-/** A top-bounded result tail cannot read older scalars above its base.
- * This is a register-liveness fact, not a producer identity: two complete
- * packs from different paths may have the same proved base. A write into
- * the tail, or any path without that base, still makes the fact unknown. */
-function openTailsAt(insns: DecodedInstruction[]): Map<number, number> {
-  type Tail = { base: number };
-  const byPc = new Map(insns.map((insn, index) => [insn.pc, index]));
-  const incoming = new Map<number, Tail | undefined>([[insns[0]!.pc, undefined]]);
-  const transparent = new Set([Opcode.NOP, Opcode.COVERAGE, Opcode.MOVE, Opcode.LOADNIL, Opcode.LOADB,
-    Opcode.LOADN, Opcode.LOADK, Opcode.LOADKX, Opcode.GETUPVAL, Opcode.GETIMPORT, Opcode.GETGLOBAL,
-    Opcode.JUMP, Opcode.JUMPX, Opcode.JUMPIF, Opcode.JUMPIFNOT]);
-  const work = [insns[0]!.pc], queued = new Set(work);
-  let cursor = 0, budget = Math.max(10000, insns.length * 256);
-  while (cursor < work.length && --budget >= 0) {
-    const pc = work[cursor++]!; queued.delete(pc);
-    const index = byPc.get(pc)!, insn = insns[index]!;
-    let tail = incoming.get(pc);
-    if (insn.call?.resultCount === "multret" || (insn.opcode === Opcode.GETVARARGS && insn.b === 0)) {
-      tail = { base: insn.a };
-    } else if (!tail || (!transparent.has(insn.opcode) && !isFastCall(insn.opcode)) ||
-        insn.defs.some(register => register >= tail!.base)) tail = undefined;
-    for (const target of successors(insn, insns[index + 1]?.pc)) {
-      if (!byPc.has(target)) continue;
-      const known = incoming.has(target), previous = incoming.get(target);
-      const merged = !known ? tail : previous && tail && previous.base === tail.base ? previous : undefined;
-      if (!known || merged !== previous) {
-        incoming.set(target, merged);
-        if (!queued.has(target)) { work.push(target); queued.add(target); }
-      }
-    }
-  }
-  return budget < 0 ? new Map() : new Map([...incoming].flatMap(([pc, tail]) => tail ? [[pc, tail.base]] : []));
-}
-
 /** Remove only dead register computations proved free of heap/frame effects.
  * Open argument/result windows participate in liveness, as do REF captures.
  */
-function deadResults(proto: Prototype, insns: DecodedInstruction[], facts: Map<number, Facts>): Set<number> {
+function deadResults(proto: Prototype, insns: DecodedInstruction[], facts: Map<number, Facts>, joinedDivisions?: ReadonlySet<number>): Set<number> {
   const byPc = new Map(insns.map((insn, index) => [insn.pc, index]));
   const openTails = openTailsAt(insns);
   const captured = new Set(insns.filter(insn => insn.capture?.type === CaptureType.REF).map(insn => insn.capture!.source));
   const pure = insns.map(insn => insn.defs.length === 1 && !captured.has(insn.a) && insn.jumpTarget === undefined &&
-    (resultOf(insn, facts.get(insn.pc) ?? new Map(), proto) !== unknown ||
+    (resultOf(insn, facts.get(insn.pc) ?? new Map(), proto, joinedDivisions?.has(insn.pc)) !== unknown ||
       insn.opcode === Opcode.MOVE || insn.opcode === Opcode.NOT || insn.opcode === Opcode.AND || insn.opcode === Opcode.OR));
   const edges = insns.map((insn, index) => successors(insn, insns[index + 1]?.pc)
     .map(pc => byPc.get(pc)).filter((id): id is number => id !== undefined));
@@ -2559,7 +3863,22 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
   if (proto.instructions.length === 0) return proto;
   // The allocation pass is a factoring-only cleanup of the already
   // normalized graph. Do not use it as another round of constant/DCE proofs.
-  const facts = allocationSuffixesOnly ? undefined : constantsAt(proto);
+  // A joined lane may set both operands to zero and immediately test
+  // its quotient for truth. Admit a numeric unordered fact only for that
+  // exact shape; a live quotient is still emitted as the original DIV.
+  let joinedDivisions: Set<number> | undefined;
+  if (!allocationSuffixesOnly && proto.instructions.some((i, n) => i.opcode === Opcode.DIV &&
+      [Opcode.JUMPIF, Opcode.JUMPIFNOT].includes(proto.instructions[n + 1]?.opcode ?? Opcode.NOP))) {
+    const graph = buildControlFlowGraph(proto);
+    for (const b of graph.blocks) {
+      const [div, test] = b.instructions;
+      if (b.predecessors.length >= 2 && div?.opcode === Opcode.DIV && test?.a === div.a &&
+          (test.opcode === Opcode.JUMPIF || test.opcode === Opcode.JUMPIFNOT)) {
+        (joinedDivisions ??= new Set()).add(div.pc);
+      }
+    }
+  }
+  const facts = allocationSuffixesOnly ? undefined : constantsAt(proto, joinedDivisions);
   if (facts?.size === 0) return proto;
   const original = proto.instructions;
   const rewritten = facts === undefined ? [...original] : original.map(insn => {
@@ -2573,7 +3892,7 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
     }
     return insn;
   });
-  const dead = facts === undefined ? new Set<number>() : deadResults(proto, rewritten, facts);
+  const dead = facts === undefined ? new Set<number>() : deadResults(proto, rewritten, facts, joinedDivisions);
   for (let index = 0; index < rewritten.length; index++) {
     const insn = rewritten[index]!;
     if (dead.has(insn.pc)) rewritten[index] = { ...insn, opcode: Opcode.NOP, rawWord: 0, width: 1, aux: undefined,
@@ -2701,13 +4020,42 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
       for (let pc = insn.pc; pc <= insn.jumpTarget; pc++) shortWindowPcs.add(pc);
     }
     const truthTest = (pc: number) => {
-      const at = indexOf.get(pc);
+      let at = indexOf.get(pc);
       if (at === undefined || shortWindowPcs.has(pc)) return undefined;
-      const insn = rewritten[at]!;
-      if (insn.opcode !== Opcode.JUMPIF && insn.opcode !== Opcode.JUMPIFNOT) return undefined;
+      const first = rewritten[at]!;
+      const nilLoad = first.opcode === Opcode.LOADNIL ? first : undefined;
+      if (nilLoad) at++;
+      const insn = rewritten[at];
+      if (insn === undefined || shortWindowPcs.has(insn.pc)) return undefined;
+      if (nilLoad && (original[at - 1]?.opcode !== Opcode.LOADNIL ||
+          (insn.opcode !== Opcode.JUMPIFEQ && insn.opcode !== Opcode.JUMPIFNOTEQ) ||
+          (insn.a !== nilLoad.a && insn.aux !== nilLoad.a))) return undefined;
+      if (!nilLoad && !(insn.opcode === Opcode.JUMPIF || insn.opcode === Opcode.JUMPIFNOT ||
+          insn.opcode === Opcode.JUMPXEQKN || insn.opcode === Opcode.JUMPXEQKS ||
+          insn.opcode === Opcode.JUMPXEQKB || insn.opcode === Opcode.JUMPXEQKNIL)) return undefined;
+      if (insn.aux !== undefined) {
+        // A literal test may occupy two instruction words. Compare its
+        // original outgoing routes as well: an interruptible adapter is
+        // not an ordinary branch even when it reaches the same endpoint.
+        const routeWithoutPoll = (pc: number) => {
+          const seen = new Set<number>();
+          while (!seen.has(pc) && seen.size < 32) {
+            seen.add(pc);
+            const at = indexOf.get(pc);
+            if (at === undefined) return false;
+            const op = original[at]!;
+            if (op.opcode === Opcode.JUMPX || op.opcode === Opcode.JUMPBACK) return false;
+            if (op.opcode === Opcode.JUMP) pc = op.jumpTarget!;
+            else if (op.opcode === Opcode.NOP) pc = original[at + 1]?.pc ?? proto.code.length;
+            else return true;
+          }
+          return false;
+        };
+        if (!successors(original[at]!, original[at + 1]?.pc).every(routeWithoutPoll)) return undefined;
+      }
       const targets = successors(insn, original[at + 1]?.pc).map(thread);
       if (targets.length !== 2) return undefined;
-      return { targets, key: [insn.opcode, insn.a, ...targets].join(":") };
+      return { targets, key: [nilLoad?.rawWord, insn.opcode, insn.a, insn.aux, ...targets].join(":") };
     };
     const redirectEntry = (pc: number, target: number) => {
       const index = indexOf.get(pc)!;
@@ -3177,7 +4525,10 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
           pinned.has(adapter.pc)) continue;
       const target = indexOf.get(adapter.jumpTarget);
       const terminal = target === undefined ? undefined : rewritten[target];
-      if (terminal?.opcode !== Opcode.RETURN || terminal.b !== 0 || terminal.a !== producer.a) continue;
+      if (terminal?.opcode !== Opcode.RETURN || terminal.b !== 0 || terminal.a > producer.a) continue;
+      // Lower slots are fixed prefix values. The return still reads them
+      // after the same producer has set the top; never admit a return
+      // starting inside the producer's dynamic (possibly empty) pack.
       // In particular no FASTCALL skip, constructor protocol or other edge
       // can enter the adapter using a different reaching dynamic frame top.
       targets ??= new Set([...original, ...rewritten].flatMap(insn =>

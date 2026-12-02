@@ -2,7 +2,7 @@ import {readFileSync} from "node:fs";
 import {decodeBytecode} from "../src/decode/Decoder.ts";
 import {expect,it} from "vitest";
 import {buildControlFlowGraph} from "../src/cfg/ControlFlowGraph.ts";
-import {normalizeControlFlow} from "../src/decode/NormalizeControlFlow.ts";
+import {linkNumericStepEntries, normalizeControlFlow} from "../src/decode/NormalizeControlFlow.ts";
 import {BuiltinFunction} from "../src/decode/Opcode.ts";
 import {abc,ad,decode,importConst,Opcode,proto,strings} from "./helpers.ts";
 
@@ -153,3 +153,77 @@ it.each([
   const live = cfg.blocks.filter(b => !b.unreachable).flatMap(b => b.instructions);
   expect(live.filter(i => i.opcode === op && i.a === reg)).toHaveLength(count);
 });
+
+it.each(["same", "different bypass", "different operand", "native poll"] as const)(
+  "preserves both the continuing and early exiting edges of peeled for guards (%s)", variant => {
+    const { module } = decode(proto({
+      numParams: 7,
+      constants: [{kind: "number", value: 1}],
+      instructions: [
+        ad(Opcode.LOADN, 0, 0), ad(Opcode.LOADN, 1, 3),
+        ad(Opcode.LOADN, 2, 1), ad(Opcode.LOADN, 3, 1), ad(Opcode.FORNPREP, 1, 16),
+        abc(Opcode.NEWTABLE, 4), 0,
+        ad(Opcode.JUMPIF, 6, 2), ad(Opcode.JUMP, 0, 12), abc(Opcode.RETURN, 0, 2),
+        abc(Opcode.ADDK, 0, 0, 0), ad(Opcode.FORNLOOP, 1, 1), ad(Opcode.JUMP, 0, 8),
+        abc(Opcode.NEWTABLE, 4), 0,
+        ad(Opcode.JUMPIF, variant === "different operand" ? 5 : 6, -6),
+        ad(variant === "native poll" ? Opcode.JUMPBACK : Opcode.JUMP, 0,
+          variant === "different bypass" ? 3 : 4),
+        abc(Opcode.RETURN, 0, 1), abc(Opcode.RETURN, 0, 1), abc(Opcode.RETURN, 0, 1),
+        abc(Opcode.RETURN, 0, 1), abc(Opcode.RETURN, 0, 2),
+      ],
+    }));
+    const original = module.prototypes[module.mainProtoId]!;
+    const linked = linkNumericStepEntries(original, module.prototypes);
+    expect(linked.instructions.find(i => i.pc === 11)?.jumpTarget).toBe(variant === "same" ? 5 : 13);
+    expect(linked === original).toBe(variant !== "same");
+  },
+);
+
+it.each(["same", "different polarity", "different register", "different taken edge"] as const)(
+  "does not mix up the ordered comparisons in copied openings (%s)", variant => {
+    const { module } = decode(proto({
+      numParams: 7,
+      constants: [{kind: "number", value: 1}],
+      instructions: [
+        ad(Opcode.LOADN, 0, 0), ad(Opcode.LOADN, 1, 3), ad(Opcode.LOADN, 2, 1),
+        ad(Opcode.LOADN, 3, 1), ad(Opcode.FORNPREP, 1, 18),
+        abc(Opcode.NEWTABLE, 4), 0, ad(Opcode.JUMPIFLT, 5, 3), 6,
+        ad(Opcode.JUMP, 0, 13), abc(Opcode.RETURN, 0, 2),
+        abc(Opcode.ADDK, 0, 0, 0), ad(Opcode.FORNLOOP, 1, 1), ad(Opcode.JUMP, 0, 9),
+        abc(Opcode.NEWTABLE, 4), 0,
+        ad(variant === "different polarity" ? Opcode.JUMPIFNOTLT : Opcode.JUMPIFLT,
+          5, variant === "different taken edge" ? 5 : -6), variant === "different register" ? 0 : 6,
+        ad(Opcode.JUMP, 0, 4), abc(Opcode.RETURN, 0, 1), abc(Opcode.RETURN, 0, 1),
+        abc(Opcode.RETURN, 0, 1), abc(Opcode.RETURN, 0, 1), abc(Opcode.RETURN, 0, 2),
+      ],
+    }));
+    const p = module.prototypes[module.mainProtoId]!;
+    const linked = linkNumericStepEntries(p, module.prototypes);
+    expect(linked.instructions.find(i => i.pc === 12)?.jumpTarget).toBe(variant === "same" ? 5 : 14);
+    expect(linked === p).toBe(variant !== "same");
+  },
+);
+
+it.each(["same", "different lookup", "uncoupled setup", "poll"] as const)(
+  "preserves a copied value prefix before the same nested iterator (%s)", variant => {
+    const { module } = decode(proto({
+      numParams: 1, maxStackSize: 10, constants: strings("probe", "other"),
+      instructions: [
+        ad(Opcode.LOADN, 1, 3), ad(Opcode.LOADN, 2, 1), ad(Opcode.LOADN, 3, 1),
+        ad(Opcode.FORNPREP, 1, 13),
+        abc(Opcode.MOVE, 4, 0), abc(Opcode.GETGLOBAL, 8), 0,
+        ad(variant === "uncoupled setup" ? Opcode.JUMP : Opcode.FORGPREP, 5, 1),
+        abc(Opcode.NOP, 0), ad(Opcode.FORGLOOP, 5, -2), 1,
+        ad(Opcode.FORNLOOP, 1, 1), ad(Opcode.JUMP, 0, 4),
+        abc(Opcode.MOVE, 4, 0), abc(Opcode.GETGLOBAL, 8), variant === "different lookup" ? 1 : 0,
+        ad(variant === "poll" ? Opcode.JUMPBACK : Opcode.JUMP, 0, -10),
+        abc(Opcode.RETURN, 0, 1),
+      ],
+    }));
+    const p = module.prototypes[module.mainProtoId]!;
+    const patched = linkNumericStepEntries(p, module.prototypes);
+    expect(patched.instructions.find(i => i.pc === 11)?.jumpTarget).toBe(variant === "same" ? 4 : 13);
+    expect(patched === p).toBe(variant !== "same");
+  },
+);
