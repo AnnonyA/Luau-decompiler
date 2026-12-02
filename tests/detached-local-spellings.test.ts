@@ -4,7 +4,7 @@ import {readFileSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {expect,it} from 'vitest';
-import {decompile} from '../src/decompile.js';
+import {decodeOnly,decompile} from '../src/decompile.js';
 import {block,chunk,ident,lit} from '../src/ast/Ast.js';
 import {recoverDetachedLocalSpellings} from '../src/reconstruct/DetachedLocalSpellings.js';
 import type {BytecodeModule} from '../src/decode/Prototype.js';
@@ -37,15 +37,10 @@ it('rejects ambiguous spelling, irrelevant names, lexical conflicts and type ref
   const scoped=chunk([{kind:'function-decl',local:true,name:'f',params:['players_list'],isVararg:false,body:block(input.body.statements)}]);
   expect(recoverDetachedLocalSpellings(scoped,module('players_list'))).toBe(scoped);
 });
-it('does not treat a string as detached if its debug record names another register',()=>{
-  const result=decompile(files('orphan-role-x5.luauc'),{opcodeEncoding:'official'});
-  if(!result.ok)throw Error(result.error);
-  expect(result.source).toMatch(/local playersList =/);
-  expect(result.source).not.toMatch(/local players_list =/);
-});
 it.each([
   ['orphan-role-x3.luauc','original.luau','players_list','PlayersList'],
   ['roster_cards-x5.luauc','roster_cards.luau','roster_cards','RosterCards'],
+  ['orphan-role-x5.luauc','original.luau','players_list','PlayersList'],
 ])('restores a corroborated debug spelling from %s without changing identity',(input,original,name,key)=>{
   const result=decompile(files(input),{opcodeEncoding:'official'});
   if(!result.ok)throw Error(result.error);
@@ -63,5 +58,70 @@ it.each([
     const expected=run(files(original).toString());
     expect(expected).toBe('7\t2\ntrue\n');
     expect(run(result.source)).toBe(expected);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+it('renames separate fixed-width parallel field bindings without swapping them',()=>{
+  const original=chunk([
+    {kind:'local',names:['localLeft','localRight'],values:[
+      {kind:'property',object:ident('source'),name:'LocalLeft'},
+      {kind:'property',object:ident('source'),name:'LocalRight'},
+    ]},
+    {kind:'return',values:[ident('localRight'),ident('localLeft')]},
+  ]);
+  const result=recoverDetachedLocalSpellings(original,module('local_left','local_right'));
+  const [decl,exit]=result.body.statements;
+  expect(decl?.kind==='local'&&decl.names).toEqual(['local_left','local_right']);
+  expect(exit?.kind==='return'&&exit.values).toEqual([ident('local_right'),ident('local_left')]);
+  const open=structuredClone(original), first=open.body.statements[0];
+  if(first?.kind!=='local')throw Error('fixture');
+  first.values=[{kind:'call',callee:ident('source'),args:[],open:true}];
+  expect(recoverDetachedLocalSpellings(open,module('local_left','local_right'))).toBe(open);
+});
+
+
+it('does not reassign a valid debug spelling on a register that participates in bytecode',()=>{
+  const ast=candidate('unrelated');
+  const raw=decodeOnly(files('orphan-role-x5.luauc'),{opcodeEncoding:'official'}).module;
+  const p=raw.prototypes[0]!;
+  const live=p.instructions.find(i=>i.defs.length>0)!;
+  p.locals.push({name:'players_list',register:live.defs[0]!,startPc:live.pc,endPc:live.pc+live.width});
+  expect(recoverDetachedLocalSpellings(ast,raw)).toBe(ast);
+});
+
+it('recovers a uniquely supported short name for an existing induction slot',()=>{
+  const induction=():Extract<import('../src/ast/Ast.js').Statement,{kind:'numeric-for'}>=>({
+    kind:'numeric-for',name:'index',start:lit(1),stop:lit(3),
+    body:block([{kind:'expression-stmt',expression:{kind:'call',callee:ident('print'),args:[ident('index')],open:false}}]),
+  });
+  const ast=chunk([induction()]);
+  const result=recoverDetachedLocalSpellings(ast,module('i'));
+  const loop=result.body.statements[0];
+  expect(loop?.kind==='numeric-for'&&loop.name).toBe('i');
+  expect(loop?.kind==='numeric-for'&&loop.body.statements[0]).toMatchObject({expression:{args:[ident('i')]}});
+  expect(recoverDetachedLocalSpellings(ast,module('i','idx'))).toBe(ast);
+  const sibling=chunk([induction(),induction()]);
+  expect(recoverDetachedLocalSpellings(sibling,module('i'))).toBe(sibling);
+  const global=chunk([induction(),{kind:'return',values:[ident('i')]}]);
+  expect(recoverDetachedLocalSpellings(global,module('i'))).toBe(global);
+});
+
+it.each(['x3','x5'])('recovers a native induction name at %s with the same runtime result',(profile)=>{
+  const r=decompile(files(`one-induction-${profile}.luauc`),{opcodeEncoding:'official'});
+  if(!r.ok)throw Error(r.error);
+  expect(r.validation).toEqual([]);
+  expect(r.source).toMatch(/for i =/);
+  const vm=process.env.LUVEX_NATIVE_LUAU;
+  if(!vm)return;
+  const dir=mkdtempSync(join(tmpdir(),'luvex-detached-induction-'));
+  try{
+    const run=(body:string)=>{
+      const p=join(dir,'test.luau');
+      writeFileSync(p,`local f=function(...)\n${body}\nend\nf(4)\n`);
+      return execFileSync(vm,[p],{encoding:'utf8',timeout:5000});
+    };
+    const expected=run(files('one-induction.luau').toString());
+    expect(expected).toBe('30\n');
+    expect(run(r.source)).toBe(expected);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
