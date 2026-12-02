@@ -47,7 +47,8 @@ python3 benchmarks/roblox-corpus/run.py \
   --host tmp/roblox-corpus-host --output tmp/roblox-roundtrip
 ```
 
-The default `audit` writes the entire failure ledger for triage.
+The Action gates on `scenarios` by default and uploads the failure ledger even
+when the gate fails. The command-line default `audit` is for local triage.
 `--tier roundtrip` fails on an incomplete syntactic round trip.
 `--tier scenarios` also requires every registered behavioral scenario to match.
 Use `--profiles O2g2` for fast reproduction, and use all six profiles to publish
@@ -56,3 +57,16 @@ engine bug rather than modifying the upstream source. Original upstream files
 retain their respective projects' licenses and can be checked out from
 `corpus.json`; the driver records their checksums and copies tracked top-level
 license and notice files into each report artifact.
+
+To compare an engine revision against a baseline without changing the benchmark,
+run both with the same harness and use:
+
+```sh
+python3 benchmarks/roblox-corpus/compare.py before/results.json after/results.json \
+  --min-source 90
+```
+
+The comparator refuses different source or input-bytecode hashes, missing
+profiles, different harnesses, or different original traces. It reports
+behavior regressions separately from similarity changes and can also require
+`--no-loss` on every file/profile.

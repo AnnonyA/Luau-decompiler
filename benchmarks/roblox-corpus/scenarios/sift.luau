@@ -12,6 +12,14 @@ return function(root, require, emit, _runtime)
     assert(Sift.Array.equals(filtered, mapped) and Sift.Array.equals(order, {1,2,3,4}))
     emit("sift.array", order, source, mapped, filtered)
 
+    local untouched = {1, 3}
+    local middle = Sift.Array.insert(untouched, 2, 2, 8)
+    local appended = Sift.Array.insert(untouched, 3, 4, 9)
+    local ignored = Sift.Array.insert(untouched, 4, 7)
+    assert(Sift.Array.equals(middle, {1, 2, 8, 3}) and
+        Sift.Array.equals(appended, {1, 3, 4, 9}) and ignored == untouched)
+    emit("sift.insert", untouched, middle, appended, ignored == untouched)
+
     local left = {outer = {keep = 2, remove = 3}, untouched = false}
     local merged = Sift.Dictionary.mergeDeep(left, {outer = {remove = Sift.None, more = 4}})
     assert(merged.outer ~= left.outer and left.outer.remove == 3 and merged.outer.remove == nil)

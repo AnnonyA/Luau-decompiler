@@ -9,7 +9,7 @@ return function(root, require, emit, runtime)
         Font = {SourceSans = "Font.SourceSans"},
         SurfaceType = {Smooth = "SurfaceType.Smooth"},
     }
-    globals.Color3 = {new = function(r, g, b) return vector.create(r, g, b) end}
+    globals.Color3 = {new = function(r, g, b) return table.freeze({R = r, G = g, B = b}) end}
     globals.Vector3 = {one = vector.create(1, 1, 1)}
     local logicalTime = 0
     globals.os = {clock = function()
@@ -56,6 +56,18 @@ return function(root, require, emit, runtime)
     local second = Fusion.peek(squared)
     assert(second["alpha!"] == nil and second["beta!"] == 9 and second["gamma!"] == 25)
     emit("fusion.keyed-update", second)
+
+    local srgb = require(root.src.Colour.sRGB)
+    local reads = {}
+    local linear = setmetatable({}, {__index = function(_, key)
+        table.insert(reads, key)
+        return if key == "R" then 0.001 elseif key == "G" then 0.4 else 0.85
+    end})
+    local converted = srgb.fromLinear(linear)
+    local inverse = srgb.toLinear(converted)
+    assert(table.concat(reads, "") == "RGB" and math.abs(inverse.R - 0.001) < 1e-12)
+    assert(math.abs(inverse.G - 0.4) < 1e-12 and math.abs(inverse.B - 0.85) < 1e-12)
+    emit("fusion.inlined-colour", reads, converted, inverse)
 
     local cleanup = {}
     table.insert(scope, function() table.insert(cleanup, "outer") end)

@@ -7,7 +7,7 @@ on:
         description: Gate to enforce (audit retains all failures)
         type: choice
         options: [audit, roundtrip, scenarios]
-        default: audit
+        default: scenarios
   pull_request:
     paths:
       - '.github/workflows/roblox-corpus.yml'
@@ -52,7 +52,7 @@ jobs:
         run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s benchmarks/roblox-corpus
       - name: Compile, decompile, recompile and execute observed scenarios
         env:
-          CORPUS_GATE: ${{ inputs.gate || 'audit' }}
+          CORPUS_GATE: ${{ inputs.gate || 'scenarios' }}
         run: |
           python3 benchmarks/roblox-corpus/run.py \
             --upstream tmp/roblox-upstream --compiler tmp/roblox-luau/luau-compile \
