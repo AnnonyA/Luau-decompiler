@@ -1,11 +1,10 @@
 import {analyzeBindings} from '../analysis/Bindings.js';
 import {ident,type Chunk,type TableField} from '../ast/Ast.js';
 import {Opcode} from '../decode/Opcode.js';
-import type {BytecodeModule} from '../decode/Prototype.js';
+import {lineAt,type BytecodeModule} from '../decode/Prototype.js';
 
-/** Keep an anonymous returned export record inline when its fields are
- * already-materialized lexical closures. Preserve named records, recursive
- * helpers, extra consumers and all closure creation/capture sites. */
+/** Return an adjacent anonymous table expression in place. Only the
+ * separate preallocated-closure rewrite moves a declaration across it. */
 export function recoverDirectModuleReturn(ast:Chunk,module:BytecodeModule,raw:BytecodeModule):Chunk {
   const list=ast.body.statements;
   const returned=list.at(-1), possibleExport=list.at(-2);
@@ -16,9 +15,7 @@ export function recoverDirectModuleReturn(ast:Chunk,module:BytecodeModule,raw:By
     returned?.kind!=='return'||returned.values.length!==1||
     returned.values[0]?.kind!=='identifier'||returned.values[0].name!==record.names[0])return ast;
   const table=record.values[0];
-  if(table?.kind!=='table'||table.fields.length<2||table.fields.length>16||
-    table.fields.some(f=>f.list||f.value.kind!=='identifier'||
-      f.value.name!==(f.name??(f.key?.kind==='literal'&&typeof f.key.value==='string'?f.key.value:undefined))))return ast;
+  if(table?.kind!=='table'||table.fields.length<2||table.fields.length>16)return ast;
   // The returned native register is the materialized table itself. A real
   // debug local there belongs to the source and should not be eliminated.
   const site=returned.nativeReturn;
@@ -33,12 +30,34 @@ export function recoverDirectModuleReturn(ast:Chunk,module:BytecodeModule,raw:By
   if(!owner||owner.captured||owner.writes.length||owner.reads.length!==(member?2:1)||
     !owner.reads.some(r=>r.node===returned.values[0]) ||
     member&&!owner.reads.some(r=>r.statement===member&&r.declarationRoot))return ast;
-  for(const field of table.fields){
-    const fn=bindings.find(b=>b.reads.some(r=>r.node===field.value));
-    if(!fn||fn.captured||fn.writes.length||fn.declaration.kind!=='function-decl'||!fn.declaration.local||
-      fn.scope!==ast.body||fn.scope===fn.declaration.body||!fn.declaration.creationSite)return ast;
+  const lexicalClosures=table.fields.every(f=>{
+    if(f.list||f.value.kind!=='identifier'||
+       f.value.name!==(f.name??(f.key?.kind==='literal'&&typeof f.key.value==='string'?f.key.value:undefined)))return false;
+    const fn=bindings.find(b=>b.reads.some(r=>r.node===f.value));
+    return !!fn&&!fn.captured&&!fn.writes.length&&fn.declaration.kind==='function-decl'&&fn.declaration.local&&
+      fn.scope===ast.body&&fn.scope!==fn.declaration.body&&!!fn.declaration.creationSite;
+  });
+  // Moving the whole expression, not its fields, keeps key/value order,
+  // field arity, closure allocation and errors at the same evaluation point.
+  if(!member){
+    const direct=()=>({...ast,body:{...ast.body,statements:[...list.slice(0,-2),{...returned,values:[table]}]}});
+    if(lexicalClosures)return direct();
+    const exitIndex=proto.instructions.indexOf(exit);
+    const finish=proto.instructions[exitIndex-1];
+    // A stripped named table also has no local debug record. A distinct
+    // RETURN source line still proves there is a separate statement.
+    if(!finish||lineAt(proto,finish.pc)!==lineAt(proto,exit.pc))return ast;
+    const ownsFinalStore=finish.opcode===Opcode.SETLIST?finish.a===exit.a:
+      [Opcode.SETTABLE,Opcode.SETTABLEKS,Opcode.SETTABLEN].includes(finish.opcode)&&finish.b===exit.a;
+    if(!ownsFinalStore)return ast;
+    let writer=exitIndex-1;
+    while(writer>=0&&!proto.instructions[writer]!.defs.includes(exit.a))writer--;
+    const allocate=proto.instructions[writer];
+    if(!allocate||![Opcode.DUPTABLE,Opcode.NEWTABLE].includes(allocate.opcode)||
+       proto.instructions.slice(writer+1,exitIndex).some(i=>i.jumpTarget!==undefined||i.opcode===Opcode.RETURN))return ast;
+    return direct();
   }
-  if(!member)return {...ast,body:{...ast.body,statements:[...list.slice(0,-2),{...returned,values:[table]}]}};
+  if(!lexicalClosures)return ast;
 
   const opening=member.creationSite;
   const key=member.name.slice(record.names[0]!.length+1);

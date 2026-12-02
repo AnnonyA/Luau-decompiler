@@ -65,3 +65,44 @@ print(pack.n,pack[1],pack[2],pack[3],pack[4],b.first())`);
     expect(run(r.source)).toBe(original);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+it.each(['effect-order-O0g1','effect-order-O2g2','effect-order-named-O2g1'])('preserves computed key order and error identity for %s',stem=>{
+  const named=stem.includes('-named-');
+  const r=decompile(read(stem+'.luauc'),{opcodeEncoding:'official'});
+  if(!r.ok)throw Error(r.error);
+  expect(r.validation).toEqual([]);
+  if(named){
+    expect(r.source).toMatch(/local (\w+) = \{[^\n]+\}\nreturn \1\b/);
+  }else expect(r.source).toContain('return { [mark("key", "computed")] = mark("value", 7), tail = mark("tail", 11) }');
+  const vm=process.env.LUVEX_NATIVE_LUAU;if(!vm)return;
+  const dir=mkdtempSync(join(tmpdir(),'luvex-return-effects-'));
+  try{
+    const run=(body:string)=>{
+      const path=join(dir,'witness.luau');
+      writeFileSync(path,`local function exercise(fail)
+  local seen, sentinel = {}, {}
+  local function mark(stage, value)
+    seen[#seen+1] = stage
+    if stage == fail then error(sentinel) end
+    return value, "ignored"
+  end
+  local ok, result = pcall(function()
+${body}
+  end)
+  print(ok, table.concat(seen, ","), if ok then result.computed == 7 and result.tail == 11 else result == sentinel)
+end
+exercise(nil)
+exercise("key")
+exercise("value")
+exercise("tail")
+`);
+      return execFileSync(vm,['-O0',path],{encoding:'utf8',timeout:5000});
+    };
+    const original=run(read(named?'effect-order-named.luau':'effect-order.luau').toString());
+    expect(original.trim().split('\n')).toEqual([
+      'true\tkey,value,tail\ttrue', 'false\tkey\ttrue',
+      'false\tkey,value\ttrue', 'false\tkey,value,tail\ttrue'
+    ]);
+    expect(run(r.source)).toBe(original);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
