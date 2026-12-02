@@ -12,6 +12,19 @@ return function(root, require, emit, _runtime)
     assert(Sift.Array.equals(filtered, mapped) and Sift.Array.equals(order, {1,2,3,4}))
     emit("sift.array", order, source, mapped, filtered)
 
+    -- The second length read only occurs on the true branch, and must not be
+    -- folded into the first: Luau tables can observe __len.
+    local lengthCalls = 0
+    local function sized(result)
+        return setmetatable({4,7}, {__len = function()
+            lengthCalls += 1
+            return result
+        end})
+    end
+    local nonTable, firstFalse, matchesArray = Sift.Array.is(4), Sift.Array.is(sized(0)), Sift.Array.is(sized(2))
+    assert(nonTable == false and firstFalse == false and matchesArray == true and lengthCalls == 3)
+    emit("sift.array-guard", nonTable, firstFalse, matchesArray, lengthCalls)
+
     local untouched = {1, 3}
     local middle = Sift.Array.insert(untouched, 2, 2, 8)
     local appended = Sift.Array.insert(untouched, 3, 4, 9)

@@ -138,3 +138,30 @@ for (const entry of manifest.entries) {
     expect([...analyzeBindings(result.ast.body).globals].sort()).toEqual(["debug", "print", "select", "setmetatable", "table", "tostring"]);
   });
 }
+
+it("recovers nested boolean guards with an exact false fallback and one final result", () => {
+  const asBoolean = (name: string):Expression => ({kind:"unary", op:"not", argument:ident(name)});
+  const subject = [local("result",lit(false)),guard(asBoolean("first"),[
+    assign(lit(false)), guard(asBoolean("second"),[assign(call("produce"))]),
+  ]),ret(ident("result"))];
+  const ast = recoverPrivateLogicalReturns(chunk([fn(subject)]));
+  const body = (ast.body.statements[0] as Extract<Statement,{kind:"function-decl"}>).body.statements;
+  expect(body).toHaveLength(1);
+  for (const first of [null,true]) for (const second of [null,true]) {
+    let calls = 0;
+    const result = evaluate((body[0] as Extract<Statement,{kind:"return"}>).values[0]!,
+      {first,second,produce:() => { calls++; return [null,22,44]; }});
+    expect(result).toBe(first || second ? false : null);
+    expect(calls).toBe(first || second ? 0 : 1);
+  }
+});
+
+it("does not substitute nil for false or remove a captured cell behind a boolean guard", () => {
+  const cmp: Expression = {kind:"binary",op:"==",left:ident("first"),right:lit(7)};
+  for (const prefix of [[],[{kind:"function-decl",name:"inspect",local:true,params:[],isVararg:false,
+    body:block([ret(ident("result"))])} as Statement]]) {
+    const test = prefix.length ? cmp : ident("first");
+    const subject = [local("result",lit(false)),...prefix,guard(test,[assign(call("produce"))]),ret(ident("result"))];
+    expect(printLuau(recoverPrivateLogicalReturns(chunk([fn(subject)])))).toContain("local result");
+  }
+});

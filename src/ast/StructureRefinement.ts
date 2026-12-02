@@ -326,6 +326,33 @@ class Refiner {
         }
         return undefined;
       };
+      // Independent boolean guard tests may reset a private cell to false
+      // before entering a nested test. Splice only exact false fallbacks:
+      // an arbitrary truthiness test could produce nil instead of false.
+      const boolean = (expr: Expression): boolean => expr.kind === "paren" ? boolean(expr.expression)
+        : expr.kind === "literal" ? typeof expr.value === "boolean"
+        : expr.kind === "unary" ? expr.op === "not"
+        : expr.kind === "binary" && (["==", "~=", "<", "<=", ">", ">="].includes(expr.op) ||
+          ((expr.op === "and" || expr.op === "or") && boolean(expr.left) && boolean(expr.right)));
+      const isFalse = (expr: Expression): boolean => expr.kind === "literal" && expr.value === false;
+      let falseBudget = 16;
+      const falseArm = (body: readonly Statement[]): Expression | undefined => {
+        if (--falseBudget < 0 || !body.length) return undefined;
+        const first = body[0]!;
+        const assigned = first.kind === "assign" ? singleStore(first) : undefined;
+        if (assigned?.name === name && safe(assigned.value)) {
+          if (body.length === 1) return scalar(assigned.value);
+          return isFalse(assigned.value) ? falseArm(body.slice(1)) : undefined;
+        }
+        if (body.length !== 1 || !isGuard(first) || !safe(first.test) || !boolean(first.test)) return undefined;
+        const right = falseArm(first.consequent.statements);
+        return right && conjunction(first.test, right);
+      };
+      if (isFalse(declaration.values[0]!) && returnsCell(statements.at(-1)) &&
+          isGuard(statements[index + 1])) {
+        const value = falseArm(statements.slice(index + 1, -1));
+        if (value) return [...statements.slice(0, index), {kind: "return", values: [value]}];
+      }
       const value = logical(statements.slice(index + 1), declaration.values[0]!);
       if (value) return [...statements.slice(0, index), {kind: "return", values: [value]}];
       // A complex remaining tail need not prevent joining a proved primitive
