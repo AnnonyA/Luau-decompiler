@@ -197,7 +197,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     const contextual = options.runtimeContext === false ? presented : applyRuntimeContext(presented, options.runtimeContext);
     const scoped = boundLocalLifetimes(releaseWeakResultScopes(styleLocalNames(recoverFunctionEvidence(contextual, {...options,nativeLocalNames:debugNames}), options), reconstructionModule), options);
     if (options.typeAnnotations !== "off") annotateNativeFormals(scoped, reconstructionModule);
-    if (!options.nameCasing || options.nameCasing === "preserve") restoreDebugShadowNames(scoped, reconstructionModule);
+    if (!options.nameCasing || options.nameCasing === "preserve") restoreDebugShadowNames(scoped, reconstructionModule, decoded.module);
     const scratch = options.foldSingleUseTemps === false ? scoped : recoverComparisonScratch(scoped, reconstructionModule);
     // Late role proofs do not override an explicit identifier style.
     const preserveCasing = !options.nameCasing || options.nameCasing === "preserve";

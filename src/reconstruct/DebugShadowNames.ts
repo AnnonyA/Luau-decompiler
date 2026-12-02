@@ -13,15 +13,17 @@ interface Rename {
 /** Internal SSA names must start unique. Once all structural and lifetime
  * passes are finished, restore exact debug spellings where reusing a name
  * leaves every declaration, captured cell, use and write bound as before. */
-export function restoreDebugShadowNames(ast: Chunk, module?: BytecodeModule): Chunk {
+export function restoreDebugShadowNames(ast: Chunk, module?: BytecodeModule, original?: BytecodeModule): Chunk {
   const pending: unknown[] = [ast.body];
   const canCheckFormals = !!module?.prototypes.some(proto => proto.numParams > 0 && proto.locals.some(local => local.startPc === 0));
+  const canCheckDefinitions = !!original?.prototypes.some(proto => proto.lineInfo && proto.locals.length);
   let candidate = false, budget = 45_000;
   while (pending.length > 0 && budget-- > 0) {
     const value = pending.pop();
     if (!value || typeof value !== 'object') continue;
     const node = value as {kind?:string; names?:string[]; params?:string[]; definition?:{debugName?:string}};
-    if (node.kind === 'local' && suffixed(node.names?.[0], node.definition?.debugName) ||
+    if (node.kind === 'local' && (suffixed(node.names?.[0], node.definition?.debugName) ||
+        canCheckDefinitions && node.definition?.debugName !== undefined && node.definition.debugName !== node.names?.[0]) ||
         canCheckFormals && (node.kind === 'function-decl' || node.kind === 'function-expr') &&
         node.params?.some(name => /[0-9]$/.test(name))) {
       candidate = true;
@@ -52,14 +54,33 @@ export function restoreDebugShadowNames(ast: Chunk, module?: BytecodeModule): Ch
     }
     return lanes.get(pc);
   }
+  // The final structural/name passes can replace a perfectly valid source
+  // stem (e.g. a loop's original start bound) with a scratch role. To restore
+  // a *different* stem, demand the original writer and precise raw lexical
+  // opening, rather than using the normalized slot or an unrelated string.
+  const producers = new Map<number,Map<number,Prototype['instructions'][number]>>();
+  function exactNativeDefinition(definition: {prototypeId:number;pc:number;register:number;debugName?:string}|undefined):boolean {
+    if (!definition?.debugName || !original) return false;
+    const proto=original.prototypes[definition.prototypeId];
+    if(!proto?.lineInfo)return false;
+    let index=producers.get(proto.id);
+    if(!index){index=new Map(proto.instructions.map(i=>[i.pc,i]));producers.set(proto.id,index);}
+    const writer=index.get(definition.pc);
+    if(!writer?.defs.includes(definition.register))return false;
+    const opened=writer.pc+writer.width;
+    const candidates=proto.locals.filter(l=>l.register===definition.register&&l.startPc<=opened&&l.endPc>opened);
+    return candidates.length===1&&candidates[0]!.startPc===opened&&candidates[0]!.name===definition.debugName;
+  }
   for (const binding of baseline.bindings) {
     const decl = binding.declaration;
     let original: string|undefined;
     let set: ((name: string)=>void)|undefined;
+    let exactOrigin = false;
     const index = binding.declarationIndex;
     if (decl.kind === 'local' && index === 0 && decl.names.length === 1 &&
         !decl.syntheticLoopTail && !decl.values.some(v=>v.kind==='function-expr')) {
       original = decl.definition?.debugName;
+      exactOrigin = exactNativeDefinition(decl.definition);
       set = name => { decl.names[0] = name; };
     } else if ((decl.kind === 'function-decl' || decl.kind === 'function-expr') &&
         binding.scope === decl.body && index !== undefined && decl.creationSite) {
@@ -69,7 +90,8 @@ export function restoreDebugShadowNames(ast: Chunk, module?: BytecodeModule): Ch
       original = debugNameAt(proto,index+implicit,0);
       set = name => { decl.params[index] = name; };
     }
-    if (!set || !suffixed(binding.name,original) || !isValidIdentifier(original!) || baseline.globals.has(original!)) continue;
+    if (!set || !original || binding.name===original || !isValidIdentifier(original) ||
+        (!exactOrigin && !suffixed(binding.name,original)) || baseline.globals.has(original)) continue;
     changes.push({binding,next:original!,write(name) {
       set(name);
       for (const ref of [...binding.reads,...binding.writes]) {
