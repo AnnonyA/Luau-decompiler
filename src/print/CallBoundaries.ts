@@ -1,9 +1,10 @@
 import { analyzeBindings, type LexicalBinding } from "../analysis/Bindings.js";
-import type { Block, CallExpression, Expression } from "../ast/Ast.js";
+import type { Block, CallExpression, Expression, FunctionDeclaration } from "../ast/Ast.js";
 
 export interface CallBoundaryPresentation {
   grouped: ReadonlySet<CallExpression>;
   direct: ReadonlySet<CallExpression>;
+  forward: ReadonlySet<FunctionDeclaration>;
 }
 
 /** Calls whose final source cannot reveal an inlineable literal to Luau.
@@ -31,7 +32,8 @@ export function analyzeCallBoundaries(body: Block): CallBoundaryPresentation {
     pending.push(...Object.values(value));
   }
   const grouped = new Set<CallExpression>();
-  if (!calls.length) return {grouped, direct: new Set()};
+  const forward = new Set<FunctionDeclaration>();
+  if (!calls.length) return {grouped, direct: new Set(), forward};
 
   const references = new Map<Expression, LexicalBinding | null>();
   const {bindings, globals, globalWrites} = analyzeBindings(body);
@@ -164,7 +166,27 @@ export function analyzeCallBoundaries(body: Block): CallBoundaryPresentation {
   for (const call of grouped) {
     if (runtimeTarget(call.callee, new Set())) direct.add(call);
   }
-  return {grouped, direct};
+  // A declaration followed by a named assignment has no literal initializer
+  // for getFunctionExpr to follow. One such boundary can preserve all direct
+  // calls of a private local. Captures or escaping aliases would change the
+  // compiler's cell/closure protocol, so keep their original representation.
+  const byCallee = new Map<Expression, CallExpression[]>();
+  for (const call of calls) {
+    if (grouped.has(call) || direct.has(call) || call.callee.kind !== "identifier") continue;
+    const group = byCallee.get(call.callee);
+    if (group) group.push(call);
+    else byCallee.set(call.callee, [call]);
+  }
+  for (const binding of bindings) {
+    const decl = binding.declaration;
+    if (decl.kind !== "function-decl" || !decl.local || binding.scope === decl.body ||
+        binding.captured || binding.writes.length || binding.reads.length < 2 ||
+        new Set(binding.reads.map(read => read.node)).size !== binding.reads.length ||
+        !binding.reads.every(read => references.get(read.node) === binding && byCallee.get(read.node)?.length === 1)) continue;
+    forward.add(decl);
+    for (const {node} of binding.reads) for (const call of byCallee.get(node)!) direct.add(call);
+  }
+  return {grouped, direct, forward};
 }
 
 export function groupedCallBoundaries(body: Block): ReadonlySet<CallExpression> {

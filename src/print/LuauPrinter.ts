@@ -120,7 +120,9 @@ class Printer {
         this.write(`${this.expr(statement.target)} ${statement.op}= ${this.scalarExpression(statement.value)}`, followsStatement);
         break;
       case "function-decl": {
-        this.namedFunction(statement, statement.name, statement.local);
+        const forward = this.callBoundaries.forward.has(statement);
+        if (forward) this.write(`local ${statement.name}`);
+        this.namedFunction(statement, statement.name, statement.local && !forward);
         break;
       }
       case "if": {

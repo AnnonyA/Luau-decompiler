@@ -127,3 +127,16 @@ it.each([undefined, "other", "run"])("preserves a table function's recorded debu
   const table: Expression = {kind: "table", fields: [{key: lit("run"), value}]};
   expect(output([], table)).toContain(debugName === "run" ? "run = function" : '["run"] = function');
 });
+
+it("represents repeated private calls with one forward declaration and preserves the function name", () => {
+  const f: Statement = {kind: "function-decl", local: true, name: "first", params: [], isVararg: false,
+    body: block([{kind: "return", values: [lit(null), lit(7)]}])};
+  const first = invoke(ident("first")), second = invoke(ident("first"));
+  const run: Statement = {kind: "expression-stmt", expression: first};
+  expect(output([f, run], second)).toBe("local first\nfunction first()\n    return nil, 7\nend\n\nfirst()\nreturn first()\n");
+  const escape: Statement = {kind: "local", names: ["other"], values: [ident("first")]};
+  expect(output([f, run, escape], second)).toContain("(true and first)()");
+  const capture: Statement = {kind: "function-decl", local: true, name: "later", params: [], isVararg: false,
+    body: block([{kind: "return", values: [invoke(ident("first"))]}])};
+  expect(output([f, run, capture], second)).toContain("(true and first)()");
+});

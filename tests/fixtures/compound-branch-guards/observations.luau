@@ -50,3 +50,21 @@ pack(choose(true, left, right))
 pack(choose(false, object("T", true), right))
 pack(choose(nil, left, right))
 print(table.concat(calls, ","))
+
+-- Calls into user code must still see the named caller and the same capture.
+local order = {}
+local function record(tag, ...)
+    table.insert(order, tag)
+    local caller = debug.info(2, "n")
+    return caller, select("#", ...), ...
+end
+local function read(input, a, b, c)
+    return record(input.field, a, b, c)
+end
+local receiver = setmetatable({}, {__index = function(_, key)
+    table.insert(order, key)
+    return "tag"
+end})
+pack(read(receiver, nil, false, nil))
+pack(read(receiver, 3, nil))
+print(table.concat(order, ","))
