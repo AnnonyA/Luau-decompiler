@@ -4,48 +4,23 @@ import {readFileSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {expect,it} from 'vitest';
-import {decodeOnly,decompile} from '../src/decompile.js';
-import {block,chunk,ident,lit} from '../src/ast/Ast.js';
-import {recoverDetachedLocalSpellings} from '../src/reconstruct/DetachedLocalSpellings.js';
-import type {BytecodeModule} from '../src/decode/Prototype.js';
-
+import {decompile} from '../src/decompile.js';
 const files=(name:string)=>readFileSync(new URL(`./fixtures/detached-local-spelling/${name}`,import.meta.url));
-const module=(...strings:string[]):BytecodeModule=>({version:14,typesVersion:3,strings,userdataTypes:[],prototypes:[],mainProtoId:0});
-const candidate=(name:string,sourceType?:string)=>chunk([
-  {kind:'local',names:['playersList'],values:[{kind:'property',object:ident('source'),name:'PlayersList'}],
-    types:sourceType?[sourceType]:undefined},
-  {kind:'return',values:[ident('playersList'),lit(name)]},
-]);
 it('pins true transformation-level fixtures, without using original source in the engine',()=>{
   for(const line of files('sha256.txt').toString().trim().split('\n')){
     const [hash,name]=line.split('  ');
     expect(createHash('sha256').update(files(name!)).digest('hex')).toBe(hash);
   }
 });
-it('rejects ambiguous spelling, irrelevant names, lexical conflicts and type references',()=>{
-  const input=candidate('unrelated');
-  const result=recoverDetachedLocalSpellings(input,module('players_list'));
-  const local=result.body.statements[0];
-  expect(local?.kind==='local'&&local.names).toEqual(['players_list']);
-  expect(recoverDetachedLocalSpellings(input,module('players_list','PLAYERS_LIST'))).toBe(input);
-  expect(recoverDetachedLocalSpellings(input,module('other_name'))).toBe(input);
-  const conflicting=structuredClone(input);
-  conflicting.body.statements.unshift({kind:'local',names:['players_list'],values:[lit(1)]});
-  expect(recoverDetachedLocalSpellings(conflicting,module('players_list'))).toBe(conflicting);
-  const typed=candidate('unrelated','typeof(playersList)');
-  expect(recoverDetachedLocalSpellings(typed,module('players_list'))).toBe(typed);
-  const scoped=chunk([{kind:'function-decl',local:true,name:'f',params:['players_list'],isVararg:false,body:block(input.body.statements)}]);
-  expect(recoverDetachedLocalSpellings(scoped,module('players_list'))).toBe(scoped);
-});
 it.each([
   ['orphan-role-x3.luauc','original.luau','players_list','PlayersList'],
   ['roster_cards-x5.luauc','roster_cards.luau','roster_cards','RosterCards'],
   ['orphan-role-x5.luauc','original.luau','players_list','PlayersList'],
-])('restores a corroborated debug spelling from %s without changing identity',(input,original,name,key)=>{
+])('preserves field behavior without assigning detached spellings in %s',(input,original,name,key)=>{
   const result=decompile(files(input),{opcodeEncoding:'official'});
   if(!result.ok)throw Error(result.error);
   expect(result.validation).toEqual([]);
-  expect(result.source).toContain(`local ${name} =`);
+  expect(result.module.strings).toContain(name);
   const vm=process.env.LUVEX_NATIVE_LUAU;
   if(!vm)return;
   const dir=mkdtempSync(join(tmpdir(),'luvex-detached-local-'));
@@ -59,48 +34,6 @@ it.each([
     expect(expected).toBe('7\t2\ntrue\n');
     expect(run(result.source)).toBe(expected);
   }finally{rmSync(dir,{recursive:true,force:true});}
-});
-
-it('renames separate fixed-width parallel field bindings without swapping them',()=>{
-  const original=chunk([
-    {kind:'local',names:['localLeft','localRight'],values:[
-      {kind:'property',object:ident('source'),name:'LocalLeft'},
-      {kind:'property',object:ident('source'),name:'LocalRight'},
-    ]},
-    {kind:'return',values:[ident('localRight'),ident('localLeft')]},
-  ]);
-  const result=recoverDetachedLocalSpellings(original,module('local_left','local_right'));
-  const [decl,exit]=result.body.statements;
-  expect(decl?.kind==='local'&&decl.names).toEqual(['local_left','local_right']);
-  expect(exit?.kind==='return'&&exit.values).toEqual([ident('local_right'),ident('local_left')]);
-  const open=structuredClone(original), first=open.body.statements[0];
-  if(first?.kind!=='local')throw Error('fixture');
-  first.values=[{kind:'call',callee:ident('source'),args:[],open:true}];
-  expect(recoverDetachedLocalSpellings(open,module('local_left','local_right'))).toBe(open);
-});
-
-
-it('does not reassign a valid debug spelling on a register that participates in bytecode',()=>{
-  const ast=candidate('unrelated');
-  const raw=decodeOnly(files('orphan-role-x5.luauc'),{opcodeEncoding:'official'}).module;
-  const p=raw.prototypes[0]!;
-  const live=p.instructions.find(i=>i.defs.length>0)!;
-  p.locals.push({name:'players_list',register:live.defs[0]!,startPc:live.pc,endPc:live.pc+live.width});
-  expect(recoverDetachedLocalSpellings(ast,raw)).toBe(ast);
-});
-
-it('does not infer a numeric induction spelling from a detached string alone',()=>{
-  const induction=():Extract<import('../src/ast/Ast.js').Statement,{kind:'numeric-for'}>=>({
-    kind:'numeric-for',name:'index',start:lit(1),stop:lit(3),
-    body:block([{kind:'expression-stmt',expression:{kind:'call',callee:ident('print'),args:[ident('index')],open:false}}]),
-  });
-  const ast=chunk([induction()]);
-  expect(recoverDetachedLocalSpellings(ast,module('i'))).toBe(ast);
-  expect(recoverDetachedLocalSpellings(ast,module('i','idx'))).toBe(ast);
-  const sibling=chunk([induction(),induction()]);
-  expect(recoverDetachedLocalSpellings(sibling,module('i'))).toBe(sibling);
-  const global=chunk([induction(),{kind:'return',values:[ident('i')]}]);
-  expect(recoverDetachedLocalSpellings(global,module('i'))).toBe(global);
 });
 
 it.each(['native','x3','x5'])('keeps numeric-loop behavior at %s without guessing from detached spellings',(profile)=>{
@@ -164,28 +97,11 @@ it.each(['O1g2+x3','O2g2+x5'])('keeps the additive binding behavior without gues
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
 
-it('corroborates qualified alias spellings only on an unshadowed field path',()=>{
-  const init={kind:'property' as const,name:'insert',object:ident('table')};
-  const decl={kind:'local' as const,names:['insert'],values:[init]};
-  const exit={kind:'return' as const,values:[ident('insert'),lit(null)]};
-  const root=chunk([decl,exit]);
-  const result=recoverDetachedLocalSpellings(root,module('table_insert'));
-  expect(result.body.statements[0]).toMatchObject({names:['table_insert']});
-  expect(result.body.statements[1]).toMatchObject({values:[ident('table_insert'),lit(null)]});
-  expect(recoverDetachedLocalSpellings(root,module('math_insert'))).toBe(root);
-  const shadow=chunk([{kind:'local',names:['table'],values:[ident('userTable')]},decl,exit]);
-  expect(recoverDetachedLocalSpellings(shadow,module('table_insert'))).toBe(shadow);
-  const replaced=chunk([{kind:'assign',targets:[ident('table')],values:[ident('userTable')]},decl,exit]);
-  expect(recoverDetachedLocalSpellings(replaced,module('table_insert'))).toBe(replaced);
-  const ambiguous=chunk([{...decl,names:['tmp']},{...exit,values:[ident('tmp')]}]);
-  expect(recoverDetachedLocalSpellings(ambiguous,module('table_insert','Insert'))).toBe(ambiguous);
-});
-
-it.each(['O1g2+x3','O2g2+x5'])('keeps the native qualified alias and return arity at %s',profile=>{
+it.each(['O1g2+x3','O2g2+x5'])('keeps qualified alias behavior and return arity at %s',profile=>{
   const r=decompile(files('qualified-alias-'+profile+'.luauc'),{opcodeEncoding:'official'});
   if(!r.ok)throw Error(r.error);
   expect(r.validation).toEqual([]);
-  expect(r.source).toContain('local table_insert = table.insert');
+  expect(r.source).toContain('= table.insert');
   const vm=process.env.LUVEX_NATIVE_LUAU;
   if(!vm)return;
   const dir=mkdtempSync(join(tmpdir(),'luvex-detached-qualified-'));
@@ -259,6 +175,32 @@ it.each(['O1g2+x3','O2g2+x5'])('does not steal an unrelated scalar spelling at %
       };
       expect(run(files(stem+'.luau').toString())).toBe(expected);
       expect(run(rebuilt.source)).toBe(expected);
+    }
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+
+it.each(['O1g2+x3','O2g2+x5'])('does not apply a different original local name to an unrelated matching role at %s',profile=>{
+  const vm=process.env.LUVEX_NATIVE_LUAU;
+  const dir=mkdtempSync(join(tmpdir(),'luvex-role-provenance-'));
+  try {
+    for(const [stem,spelling,forbidden,args,trace] of [
+      ['same-module-property','label_text',/local label_text = [a-zA-Z0-9_]+\.LabelText/,'{LabelText="the label"},-4','4\nthe label\t4\n'],
+      ['library-alias','table_insert',/local table_insert = table\.insert/,'-4','4\nentry\t4\n'],
+    ] as const) {
+      const r=decompile(files(stem+'-'+profile+'.luauc'),{opcodeEncoding:'official'});
+      if(!r.ok)throw Error(r.error);
+      expect(r.module.strings).toContain(spelling);
+      expect(r.validation).toEqual([]);
+      expect(r.source).not.toMatch(forbidden);
+      if(!vm)continue;
+      const run=(body:string)=>{
+        const file=join(dir,'witness.luau');
+        writeFileSync(file,`local f=function(...)\n${body}\nend\nf(${args})\n`);
+        return execFileSync(vm,[file],{encoding:'utf8',timeout:5000});
+      };
+      expect(run(files(stem+'.luau').toString())).toBe(trace);
+      expect(run(r.source)).toBe(trace);
     }
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
