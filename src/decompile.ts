@@ -1,5 +1,8 @@
 import { annotateNativeFormals } from "./reconstruct/NativeFormalTypes.js";
 import { restoreDebugShadowNames } from "./reconstruct/DebugShadowNames.js";
+import { recoverTestContextNames } from "./reconstruct/TestContextNames.js";
+import { recoverConstructorReceiverNames } from "./reconstruct/ConstructorReceiverNames.js";
+import { recoverFactoryVariantNames } from "./reconstruct/FactoryVariantNames.js";
 import { recoverPackageRootNames } from "./reconstruct/PackageRootNames.js";
 import { recoverNumericArrayRoles } from "./reconstruct/NumericArrayRoles.js";
 import { recoverCollectionCallbackNames } from "./reconstruct/CollectionCallbackNames.js";
@@ -190,9 +193,15 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     const scratch = options.foldSingleUseTemps === false ? scoped : recoverComparisonScratch(scoped, reconstructionModule);
     // Late role proofs do not override an explicit identifier style.
     const preserveCasing = !options.nameCasing || options.nameCasing === "preserve";
-    const roles = preserveCasing
-      ? recoverCollectionCallbackNames(recoverNumericArrayRoles(recoverPackageRootNames(scratch, debugNames), debugNames), debugNames)
-      : scratch;
+    let roles = scratch;
+    if (preserveCasing) {
+      roles = recoverPackageRootNames(roles, debugNames);
+      roles = recoverNumericArrayRoles(roles, debugNames);
+      roles = recoverCollectionCallbackNames(roles, debugNames);
+      roles = recoverFactoryVariantNames(roles, debugNames);
+      roles = recoverConstructorReceiverNames(roles, debugNames);
+      roles = recoverTestContextNames(roles, debugNames);
+    }
     const defaults = options.ifExpressions === false ? roles : recoverScalarDefaultValues(roles);
     const ast = recoverCommonTerminalTails(defaults);
     const validation = validateAst(ast);

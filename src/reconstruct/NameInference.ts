@@ -1480,7 +1480,7 @@ function pickHint(binding: Binding): string | undefined {
   if (binding.evidence) return binding.evidence.name;
   const role = nameFromUses(binding.uses);
   // Field reads describe a parameter's shape; a local already has an initializer to speak for it.
-  const shape = role === "data" || role === "state" || role === "object" || role === "options";
+  const shape = role === "data" || role === "state" || role === "object" || role === "options" || role === "virtualNode";
   if (role && !(shape && binding.kind !== "param")) {
     return role === "items" && binding.kind === "param" && binding.uses.associativeIteration ? "dictionary" : role;
   }
