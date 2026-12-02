@@ -220,3 +220,20 @@ it("infers both mapper result slots but keeps the original key in the fallback u
     .toContain("map<K, V, X, Y>(dictionary: { [K]: V }, mapper: (value: V, key: K, dictionary: { [K]: V }) -> (Y?, X?)): { [K | X]: Y }");
   expect(printLuau(recoverGenericArrayContracts(makeMapped(true)))).not.toContain("map<K");
 });
+
+it("names a proved fresh returned collector without renaming native or conflicting names",()=>{
+  const result=recoverGenericArrayContracts(make());
+  expect(validateAst(result)).toEqual([]);
+  expect(printLuau(result)).toContain("local result = {}");
+  expect(printLuau(result)).toContain("return result");
+  for(const unchanged of [
+    recoverGenericArrayContracts(make(),new Set(["output"])),
+    recoverGenericArrayContracts(make(),new Set(),false),
+    recoverGenericArrayContracts(make(undefined,[{
+      kind:"local",names:["result"],values:[lit(1)],
+    }])),
+    recoverGenericArrayContracts(make(undefined,[{
+      kind:"local",names:["typed"],values:[lit(1)],types:["typeof(output)"],
+    }])),
+  ])expect(printLuau(unchanged)).toContain("return output");
+});

@@ -284,6 +284,16 @@ export function recoverGenericArrayContracts(
     }
   }
   if(planned.size)planned.set(fn.params,params);
+  // The collector is fresh, noncaptured, and every use above was proved to
+  // construct or return this collection. Rename only its exact lexical uses.
+  const collectorName=mapper?"mapped":"result";
+  if(preserveCasing&&!occupied.has(collectorName)&&!nativeNames.has(out.name)&&!globals.has(out.name)&&
+     !hasTypeConflict(fn,out.name)&&!hasTypeConflict(fn,collectorName)&&
+     /^(?:list|map|items|data|value|output)\d*$/.test(out.name)&&
+     out.reads.every(r=>!r.declarationRoot&&owners.get(r.node)===out)){
+    planned.set(d.names,[collectorName]);
+    for(const {node} of out.reads)planned.set(node,{...node,name:collectorName});
+  }
   const paramTypes=fn.paramTypes?.slice()??[];
   paramTypes[input.declarationIndex!]=dictionary?(dictResult==="membership"?"{ [T]: any }":"{ [K]: V }"):"{ T }";
   if(mapper)paramTypes[mapper.declarationIndex!]=dictionary
