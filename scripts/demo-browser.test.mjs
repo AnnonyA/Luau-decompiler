@@ -115,7 +115,7 @@ test("static demo works under a repository subpath in Chromium", { timeout: 60_0
   assert.equal(benchmark.rows.length, 5);
   const projectRows = [...readme.matchAll(/^\| (Quick|Full|Hard Quick|Hard Full|Obfuscated) \| \*\*([\d,]+\/[\d,]+) \([\d.]+%\)\*\* \| ([\d.]+%)/gm)];
   assert.equal(projectRows.length, 5);
-  for (const [name, count, similarity] of projectRows) {
+  for (const [, name, count, similarity] of projectRows) {
     const row = benchmark.rows.find(cells => cells[0].startsWith(name));
     assert.ok(row, `missing benchmark tier ${name}`);
     assert.ok(row[1].replace(/\s/g, "").includes(count), name);
