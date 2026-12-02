@@ -38,7 +38,7 @@ export function recoverCommonTerminalTails(ast: Chunk): Chunk {
       return x ? !!y && (local.get(x) ?? x) === y : !y && a.name === b.name;
     }
     const binds = a.kind === 'local' || a.kind === 'numeric-for' || a.kind === 'generic-for';
-    const ignored = new Set(['definition','debugDeclaration','evaluation','nativeReturn']);
+    const ignored = new Set(['definition','slotDefinitions','debugDeclaration','evaluation','nativeReturn']);
     if (binds) {
       const x = declared.get(a), y = declared.get(b);
       if (!x || !y || x.length !== y.length ||

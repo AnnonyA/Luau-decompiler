@@ -46,6 +46,8 @@ export interface LocalDeclaration {
   syntheticLoopTail?: true;
   /** Producer ownership used to resolve debug names in their actual function. */
   definition?: { prototypeId: number; pc: number; register: number; debugName?: string };
+  /** Original writers of each adjacent, fixed scalar RHS of a debug group. */
+  slotDefinitions?: Array<LocalDeclaration['definition']>;
 }
 
 export interface Assignment {

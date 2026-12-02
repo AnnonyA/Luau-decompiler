@@ -1,7 +1,10 @@
-import type {Chunk} from '../ast/Ast.js';
+import type {Chunk,LocalDeclaration} from '../ast/Ast.js';
 import {analyzeBindings, type LexicalBinding, type Reference} from '../analysis/Bindings.js';
 import {Opcode} from '../decode/Opcode.js';
 import type {BytecodeModule, Prototype} from '../decode/Prototype.js';
+import {parallelLocalDefinitions} from './DebugDeclarations.js';
+import {buildControlFlowGraph} from '../cfg/ControlFlowGraph.js';
+import type {LocalDebugInfo} from '../decode/Prototype.js';
 import {debugNameAt,isValidIdentifier} from './Naming.js';
 
 interface Rename {
@@ -21,9 +24,10 @@ export function restoreDebugShadowNames(ast: Chunk, module?: BytecodeModule, ori
   while (pending.length > 0 && budget-- > 0) {
     const value = pending.pop();
     if (!value || typeof value !== 'object') continue;
-    const node = value as {kind?:string; names?:string[]; params?:string[]; definition?:{debugName?:string}};
+    const node = value as {kind?:string; names?:string[]; params?:string[]; definition?:{debugName?:string}; slotDefinitions?:LocalDeclaration['slotDefinitions']};
     if (node.kind === 'local' && (suffixed(node.names?.[0], node.definition?.debugName) ||
-        canCheckDefinitions && node.definition?.debugName !== undefined && node.definition.debugName !== node.names?.[0]) ||
+        canCheckDefinitions && (node.definition?.debugName !== undefined && node.definition.debugName !== node.names?.[0] ||
+        node.slotDefinitions?.some((d,i)=>d?.debugName!==undefined&&d.debugName!==node.names?.[i]))) ||
         canCheckFormals && (node.kind === 'function-decl' || node.kind === 'function-expr') &&
         node.params?.some(name => /[0-9]$/.test(name))) {
       candidate = true;
@@ -71,6 +75,18 @@ export function restoreDebugShadowNames(ast: Chunk, module?: BytecodeModule, ori
     const candidates=proto.locals.filter(l=>l.register===definition.register&&l.startPc<=opened&&l.endPc>opened);
     return candidates.length===1&&candidates[0]!.startPc===opened&&candidates[0]!.name===definition.debugName;
   }
+  const parallel = new Map<number,ReadonlyMap<string,LocalDebugInfo>>();
+  function exactNativeGroup(decl:LocalDeclaration,slot:number):string|undefined {
+    const proof=decl.debugDeclaration, def=decl.slotDefinitions?.[slot];
+    if(!proof||!def?.debugName||def.prototypeId!==proof.prototypeId||def.register!==proof.register+slot||
+      decl.slotDefinitions?.length!==decl.names.length||decl.names.length!==decl.values.length)return;
+    const p=original?.prototypes[proof.prototypeId];
+    if(!p?.lineInfo)return;
+    let writer=parallel.get(p.id);
+    if(!writer){writer=parallelLocalDefinitions(p,buildControlFlowGraph(p));parallel.set(p.id,writer);}
+    const local=writer.get(`${def.pc}:${def.register}`);
+    if(local?.name===def.debugName&&local.startPc===proof.startPc&&local.endPc===proof.endPc)return local.name;
+  }
   for (const binding of baseline.bindings) {
     const decl = binding.declaration;
     let original: string|undefined;
@@ -82,6 +98,11 @@ export function restoreDebugShadowNames(ast: Chunk, module?: BytecodeModule, ori
       original = decl.definition?.debugName;
       exactOrigin = exactNativeDefinition(decl.definition);
       set = name => { decl.names[0] = name; };
+    } else if (decl.kind==='local' && index!==undefined && decl.names.length>1 && !decl.syntheticLoopTail &&
+        !decl.values.some(v=>v.kind==='function-expr') && decl.slotDefinitions) {
+      original=exactNativeGroup(decl,index);
+      exactOrigin=original!==undefined;
+      if(exactOrigin)set=name=>{decl.names[index]=name;};
     } else if ((decl.kind === 'function-decl' || decl.kind === 'function-expr') &&
         binding.scope === decl.body && index !== undefined && decl.creationSite) {
       const proto = childAt(decl.creationSite.ownerProtoId,decl.creationSite.pc);
