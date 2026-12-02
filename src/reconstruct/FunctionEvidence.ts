@@ -6,6 +6,8 @@ import {
   lookupRobloxMethodResult, lookupRobloxProperty, lookupRobloxService, lookupRobloxStaticProperty, lookupRobloxStaticResult,
 } from './roblox-api-facts.js';
 
+type FunctionDeclarationLike = {body:Block};
+type FunctionExpressionLike = Extract<Expression,{kind:'function-expr'}>;
 type FunctionNode = Extract<Expression | Statement, {kind:'function-expr' | 'function-decl'}>;
 type Call = Extract<Expression, {kind:'call'}>;
 type MethodCall = Extract<Expression, {kind:'method-call'}>;
@@ -295,14 +297,41 @@ export function recoverFunctionEvidence(ast: Chunk, options: {typeAnnotations?: 
       return expr.kind === 'literal' && typeof expr.value === 'string'
         ? /^([A-Z][A-Za-z0-9_]*)[<({]/.exec(expr.value)?.[1] : undefined;
     }
-    const displayMethods = exportedBinding.reads.filter(r=>r.declarationRoot && r.statement.kind==='function-decl' &&
-      r.statement.name.endsWith(':__tostring') && r.statement.params.length===0 && !r.statement.isVararg);
-    if (displayMethods.length===1) {
-      const statement = displayMethods[0]!.statement as Extract<Statement,{kind:'function-decl'}>;
-      if (terminal(statement.body)) {
-        const leaves=returnStatements(statement.body);
-        const tag=leaves[0]?.values.length===1 ? displayPrefix(leaves[0].values[0]!) : undefined;
-        if (tag && leaves.every(ret=>ret.values.length===1 && displayPrefix(ret.values[0]!)===tag)) prefixes.add(tag);
+    const takeDisplay = (fn:FunctionDeclarationLike): void => {
+      if (!terminal(fn.body)) return;
+      const leaves=returnStatements(fn.body);
+      const tag=leaves[0]?.values.length===1 ? displayPrefix(leaves[0].values[0]!) : undefined;
+      if (tag && leaves.every(ret=>ret.values.length===1 && displayPrefix(ret.values[0]!)===tag)) prefixes.add(tag);
+    };
+    const ownerMethods = exportedBinding.reads.flatMap(r=>r.declarationRoot && r.statement.kind==='function-decl'
+      ? [r.statement] : []);
+    const displayMethods = ownerMethods.filter(s=>s.name.endsWith(':__tostring') && s.params.length===0 && !s.isVararg);
+    if (displayMethods.length===1) takeDisplay(displayMethods[0]!);
+    // A factory may attach its label to the exact returned table rather
+    // than to the namespace itself. Establish the construction/receiver
+    // relationship through an unshadowed setmetatable call on both bindings.
+    const factories = ownerMethods.filter(s=>/[.:]new$/.test(s.name));
+    if (factories.length===1) {
+      const body=factories[0]!.body;
+      const tail=body.statements.at(-1);
+      const object=tail?.kind==='return' && tail.values.length===1 ? owners.get(tail.values[0]!) : undefined;
+      if (object?.scope===body && !object.writes.length && object.declaration.kind==='local' &&
+          object.declaration.values[object.declarationIndex!]?.kind==='table') {
+        let metaInstalled=false;
+        const labels:FunctionExpressionLike[]=[];
+        for(const s of body.statements) {
+          const call=s.kind==='expression-stmt' ? s.expression : undefined;
+          if (call?.kind==='call' && builtin(call.callee)==='setmetatable' && !call.open &&
+              call.args.length===2 && owners.get(call.args[0]!)===object && owners.get(call.args[1]!)===exportedBinding)
+            metaInstalled=true;
+          if (s.kind==='assign' && s.targets.length===1 && s.values.length===1) {
+            const field=memberOf(s.targets[0]);
+            const fn=s.values[0];
+            if (field?.member==='__tostring' && owners.get(field.receiver)===object && fn?.kind==='function-expr')
+              labels.push(fn);
+          }
+        }
+        if (metaInstalled && labels.length===1) takeDisplay(labels[0]!);
       }
     }
     const [chosen] = prefixes;

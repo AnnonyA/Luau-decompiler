@@ -34,6 +34,7 @@ def sha(data):
 
 def inventory(upstream):
     files = []
+    support = []
     for project in LOCK["projects"]:
         repo = upstream / project["id"]
         if not repo.exists():
@@ -50,7 +51,14 @@ def inventory(upstream):
         if not chosen or any(p.is_symlink() or not p.is_file() or ".." in p.relative_to(repo).parts for p in chosen):
             raise RuntimeError(f"Invalid fixture inventory for {project['id']}")
         files += [(project["id"], p, p.relative_to(repo).as_posix()) for p in chosen]
-    return files
+        for rel in project.get("runtime_deps", []):
+            dep = repo / rel
+            if Path(rel).is_absolute() or ".." in Path(rel).parts or dep.is_symlink() or dep in chosen or not dep.is_file():
+                raise RuntimeError(f"Invalid runtime-only dependency: {rel}")
+            if checked(["git", "ls-files", "--", rel], cwd=repo).decode().strip() != rel:
+                raise RuntimeError(f"Runtime-only dependency not pinned: {rel}")
+            support.append((project["id"], dep, rel))
+    return files, support
 
 
 def tokens(host, path):
@@ -100,7 +108,7 @@ def main():
     profiles = [(o,g) for o,g in LOCK["profiles"] if args.profiles is None or f"O{o}g{g}" in args.profiles]
     if not profiles or (args.profiles is not None and set(args.profiles) != {f"O{o}g{g}" for o,g in profiles}):
         cli.error("unknown or empty compiler profile selection")
-    files = inventory(up)
+    files, support = inventory(up)
     licenses = {}
     for project in LOCK["projects"]:
         project_id = project["id"]
@@ -166,10 +174,23 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         rows = list(pool.map(one, ((entry, profile) for entry in files for profile in profiles)))
     scenarios = []
+    runtime_dependencies = []
     for o,g in profiles:
         name = f"O{o}g{g}"
         subset = [r for r in rows if r["profile"] == name]
         names = [f"{r['project']}/{r['file']}" for r in subset if r.get("bytecode_sha256")]
+        for group, path, rel in support:
+            fixture = f"{group}/{rel}"
+            bytecode = checked([compiler, "--binary", f"-O{o}", f"-g{g}", path])
+            if not bytecode:
+                raise RuntimeError(f"Empty runtime-only bytecode: {fixture}")
+            for side in ("original", "rebuilt"):
+                target = out / name / side / (fixture + ".luac")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(bytecode)
+            names.append(fixture)
+            runtime_dependencies.append({"project":group,"file":rel,"profile":name,
+                                         "source_sha256":sha(path.read_bytes()),"bytecode_sha256":sha(bytecode)})
         for project, scenario_name in ((p, s) for p in LOCK["projects"] for s in
                                        (p.get("scenarios") or ([p["scenario"]] if p.get("scenario") else []))):
             picked = scenario_dir / f"{scenario_name}.luau"
@@ -213,7 +234,7 @@ def main():
               "compiler_sha256":compiler_sha,"upstream":LOCK["projects"],"license_files":licenses,
               "similarity_definition":"Luau compiler lexer; comments and whitespace excluded. 2 × exact longest common token subsequence divided by total token count; shape normalizes identifiers and simple literals. Scores cover syntactic round trips only.",
               "summary":summarize(rows),"by_project":{p["id"]:summarize([r for r in rows if r["project"]==p["id"]]) for p in LOCK["projects"]},
-              "rows":rows,"scenarios":scenarios}
+              "rows":rows,"scenarios":scenarios,"runtime_dependencies":runtime_dependencies}
     (out/"results.json").write_text(json.dumps(report, indent=2)+"\n")
     for name, row in report["by_project"].items():
         print(name, json.dumps(row))

@@ -81,3 +81,21 @@ it('uses a consistent class label from every direct tostring exit without trusti
  expect(render('Widget<')).toContain('function Widget:__tostring()');
  expect(render('Other<')).toContain('function module:__tostring()');
 });
+
+it('uses a returned table label only when its factory installs the exported class as metatable',()=>{
+ const object:Expression={kind:'table',fields:[]};
+ const label:Expression={kind:'function-expr',params:[],isVararg:false,
+   body:block([{kind:'return',values:[lit('Widget<Ready>')]}])};
+ const render=(meta:string)=>printLuau(recoverFunctionEvidence(chunk([
+   {kind:'local',names:['module'],values:[object]},
+   {kind:'function-decl',name:'module.new',local:false,params:[],isVararg:false,body:block([
+     {kind:'local',names:['value'],values:[object]},
+     {kind:'assign',targets:[{kind:'index',table:ident('value'),key:lit('__tostring')}],values:[label]},
+     {kind:'expression-stmt',expression:call('setmetatable',ident('value'),ident(meta))},
+     {kind:'return',values:[ident('value')]},
+   ])},
+   {kind:'return',values:[ident('module')]},
+ ])));
+ expect(render('module')).toContain('function Widget.new()');
+ expect(render('different')).toContain('function module.new()');
+});

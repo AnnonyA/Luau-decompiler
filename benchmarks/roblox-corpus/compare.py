@@ -20,6 +20,8 @@ def compare(before, after):
     for witness in ("schema", "compiler_commit", "compiler_sha256", "harness_sha256", "upstream"):
         if before[witness] != after[witness]:
             raise ValueError(f"different {witness}; benchmark reports are not comparable")
+    if before.get("runtime_dependencies", []) != after.get("runtime_dependencies", []):
+        raise ValueError("different runtime-only dependency inputs")
     fields = ("project", "file", "profile")
     old, new = (keyed(report["rows"], fields) for report in (before, after))
     if not old or old.keys() != new.keys():

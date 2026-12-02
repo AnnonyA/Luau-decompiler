@@ -38,3 +38,10 @@ class Comparison(unittest.TestCase):
         self.after["rows"][0]["source_similarity"] = 100
         self.after["scenarios"][0]["status"] = "trace_mismatch"
         self.assertEqual(compare(self.before, self.after)["behavior_regressions"], [["p", "O2g2"]])
+
+
+    def test_rejects_different_runtime_only_dependencies(self):
+        self.before["runtime_dependencies"] = [{"profile": "O2g2", "bytecode_sha256": "old"}]
+        self.after["runtime_dependencies"] = [{"profile": "O2g2", "bytecode_sha256": "new"}]
+        with self.assertRaisesRegex(ValueError, "runtime-only dependency"):
+            compare(self.before, self.after)

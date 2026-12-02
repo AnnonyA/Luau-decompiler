@@ -32,7 +32,12 @@ not run Obfuscated or modify Rosetta.
   only the matchers they use. The two upstream Knit play scripts execute in
   the simulated server/client realms with real Comm and Promise. Fusion covers
   dynamic dependencies, observer callbacks, keyed updates and nested cleanup,
-  not rendering or engine timing. This is not a full TestEZ or Studio run. Other
+  not rendering or engine timing. RbxUtil Component exercises tagged construction,
+  start and stop using deterministic CollectionService and Instance shims.
+  Any pinned runtime-only dependency (for example Symbol for Component) is loaded
+  from identical upstream bytecode on both sides and kept in a separate report
+  inventory, not counted as an engine round trip or source similarity sample.
+  This is not a full TestEZ or Studio run. Other
   specs are round-tripped only; some files have no runtime coverage at all.
 
 ## Run
