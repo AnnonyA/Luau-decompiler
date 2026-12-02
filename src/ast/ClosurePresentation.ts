@@ -117,6 +117,7 @@ function mergeForwardDeclarations(
           // `local function f` is defined as exactly this pair of statements.
           out.push({
             kind: "function-decl", local: true, name, params: fn.params, paramTypes: fn.paramTypes,
+            firstParameterDebugName: fn.firstParameterDebugName,
             returnType: fn.returnType, isVararg: fn.isVararg, body: fn.body, line: fn.line,
             closureIdentity: fn.closureIdentity,
             creationSite: fn.creationSite,
