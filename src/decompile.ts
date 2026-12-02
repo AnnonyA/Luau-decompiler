@@ -1,3 +1,4 @@
+import {recoverDirectModuleReturn} from "./reconstruct/DirectModuleReturn.js";
 import {recoverCallArgumentScratch} from "./reconstruct/CallArgumentScratch.js";
 import {removeImpossibleLoopGuards} from "./reconstruct/ImpossibleLoopGuards.js";
 import { annotateNativeFormals } from "./reconstruct/NativeFormalTypes.js";
@@ -221,6 +222,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverCollectionPredicateContracts(ast, debugNames, preserveCasing);
       ast = recoverEqualitySearchContracts(ast, debugNames, preserveCasing);
     }
+    if (options.foldSingleUseTemps !== false) ast = recoverDirectModuleReturn(ast, reconstructionModule, decoded.module);
     const validation = validateAst(ast);
     for (const failure of validation) {
       diagnostics.error(failure.code, failure.message);
