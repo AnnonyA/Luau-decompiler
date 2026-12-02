@@ -168,3 +168,19 @@ it.each([0,1,2].flatMap(o=>[1,2].map(g=>({o,g}))))("keeps original identity and 
     expect(run(r.source)).toBe(original);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+it("gives a proved slice its collection and limit roles while retaining native or custom casing",()=>{
+  const makeRange=()=>chunk([{
+    kind:"function-decl",local:true,name:"slice",params:["list","index","total"],isVararg:false,body:block([
+      {kind:"local",names:["output"],values:[{kind:"table",fields:[]}]},
+      {kind:"numeric-for",name:"i",start:ident("index"),stop:ident("total"),body:block([append(element("list"))])},
+      {kind:"return",values:[ident("output")]},
+    ]),
+  },{kind:"return",values:[ident("slice")]}]);
+  expect(printLuau(recoverGenericArrayContracts(makeRange())))
+    .toContain("slice<T>(array: { T }, from, to): { T }");
+  expect(printLuau(recoverGenericArrayContracts(makeRange(),new Set(["list","index","total"]))))
+    .toContain("slice<T>(list: { T }, index, total): { T }");
+  expect(printLuau(recoverGenericArrayContracts(makeRange(),new Set(),false)))
+    .toContain("slice<T>(list: { T }, index, total): { T }");
+});

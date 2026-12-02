@@ -82,6 +82,17 @@ return function(root, require, emit, _runtime)
     assert(projectedRecord[opaqueKey] == opaqueValue and projectedRecord[false] == false and projectedRecord.skip == nil)
     emit("sift.generic-dictionary", projectedRecord[opaqueKey] == opaqueValue, projectedRecord[false], projectedRecord.skip == nil)
 
+    local truthInputs, truthCalls = {false, 1, "x"}, {}
+    local everything = Sift.Array.filter(truthInputs)
+    local any = Sift.Array.some(truthInputs, function(item, index, owner)
+        assert(owner == truthInputs and owner[index] == item)
+        table.insert(truthCalls, index)
+        if index == 2 then return 0, "unused" end
+        return nil, true
+    end)
+    assert(Sift.Array.equals(everything, truthInputs) and any == true and Sift.Array.equals(truthCalls, {1, 2}))
+    emit("sift.generic-predicate", everything, any, truthCalls)
+
     local untouched = {1, 3}
     local middle = Sift.Array.insert(untouched, 2, 2, 8)
     local appended = Sift.Array.insert(untouched, 3, 4, 9)

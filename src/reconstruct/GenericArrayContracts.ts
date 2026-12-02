@@ -1,4 +1,4 @@
-import {analyzeBindings,type LexicalBinding} from "../analysis/Bindings.js";
+import {analyzeBindings,replaceReferences,type LexicalBinding} from "../analysis/Bindings.js";
 import type {Chunk,Expression,Statement} from "../ast/Ast.js";
 
 type Node=Expression|Statement;
@@ -7,7 +7,9 @@ type Call=Extract<Expression,{kind:"call"}>;
 /** Present a generic input/output relation only when every entry in a fresh
  * returned collection comes from a single formal's traversal. This runs after
  * all runtime recovery. Type names never become optimizer evidence. */
-export function recoverGenericArrayContracts(ast:Chunk):Chunk {
+export function recoverGenericArrayContracts(
+  ast:Chunk, nativeNames:ReadonlySet<string>=new Set(), preserveCasing=true,
+):Chunk {
   const top=ast.body.statements.at(-1);
   if(top?.kind!=="return"||top.values.length!==1)return ast;
   const {bindings,globals,globalWrites}=analyzeBindings(ast.body);
@@ -202,6 +204,48 @@ export function recoverGenericArrayContracts(ast:Chunk):Chunk {
   }))return ast;
   if(copiesPack&&(dictionary||mapper))return ast;
   if(mapper&&hasTypeConflict(fn,"U")||dictionary&&(hasTypeConflict(fn,"K")||hasTypeConflict(fn,"V")))return ast;
+  const planned=new Map<object,object>(), occupied=new Set([...globals,...bindings.map(b=>b.name)]);
+  const params=fn.params.slice();
+  function nameFormal(b:LexicalBinding,name:string):void{
+    if(!preserveCasing||occupied.has(name)||nativeNames.has(b.name)||globals.has(b.name)||b.captured||
+       b.declaration!==fn||b.scope!==fn.body||b.declarationIndex===undefined||
+       hasTypeConflict(fn,b.name)||hasTypeConflict(fn,name)||
+       !/^(?:value|list|items|data|arg|p|a|b|c|index|total|count|start|stop|limit)\d*$/.test(b.name)||
+       [...b.reads,...b.writes].some(r=>r.declarationRoot||owners.get(r.node)!==b))return;
+    params[b.declarationIndex]=name;
+    occupied.add(name);
+    for(const {node} of [...b.reads,...b.writes]) planned.set(node,{...node,name});
+  }
+  nameFormal(input,dictionary?"dictionary":"array");
+  if(fn.kind==="function-decl"&&/^(?:slice|splice)$/.test(fn.name)&&!dictionary&&!mapper){
+    const loops=new Set<Extract<Statement,{kind:"numeric-for"}>>();
+    for(const {node} of input.reads){
+      const access=parents.get(node);
+      if(access?.kind!=="index"||access.table!==node)continue;
+      const i=owners.get(access.key);
+      if(i?.declaration.kind==="numeric-for"&&!i.writes.length)loops.add(i.declaration);
+    }
+    const bound=(value:Expression,op?:"+"|"-")=>{
+      if(op){
+        if(value.kind!=="binary"||value.op!==op||value.right.kind!=="literal"||value.right.value!==1)return;
+        value=value.left;
+      }
+      return value.kind==="identifier"?owners.get(value):undefined;
+    };
+    let first:LexicalBinding|null|undefined,last:LexicalBinding|null|undefined;
+    if(fn.name==="slice"&&loops.size===1){
+      const loop=[...loops][0]!;
+      first=bound(loop.start);last=bound(loop.stop);
+    }else if(fn.name==="splice"&&loops.size===2&&copiesPack){
+      const starts=[...loops].map(loop=>bound(loop.start,"+")).filter(Boolean);
+      const stops=[...loops].map(loop=>bound(loop.stop,"-")).filter(Boolean);
+      if(starts.length===1&&stops.length===1){first=stops[0];last=starts[0];}
+    }
+    if(first?.declarationIndex===1&&last?.declarationIndex===2&&first!==last&&first!==input&&last!==input){
+      nameFormal(first,"from");nameFormal(last,"to");
+    }
+  }
+  if(planned.size)planned.set(fn.params,params);
   const paramTypes=fn.paramTypes?.slice()??[];
   paramTypes[input.declarationIndex!]=dictionary?"{ [K]: V }":"{ T }";
   if(mapper)paramTypes[mapper.declarationIndex!]=`(value: T, index: number, array: { T }) -> U${optional?"?":""}`;
@@ -209,5 +253,5 @@ export function recoverGenericArrayContracts(ast:Chunk):Chunk {
   fn.paramTypes=paramTypes;
   if(copiesPack)fn.varargType="T";
   fn.returnType=dictionary?"{ [K]: V }":mapper?"{ U }":"{ T }";
-  return ast;
+  return planned.size?replaceReferences(ast,planned):ast;
 }
