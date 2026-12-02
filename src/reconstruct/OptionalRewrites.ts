@@ -53,7 +53,7 @@ export function applyOptionalRewrites(ast: Chunk, options: OptionalRewriteOption
   const canAddLocals=rewriteRegisterCount(bindings, result.body)<180;
   if(options.rerollUnrolledLoops && canAddLocals)reroll(blocks,bindings,fresh);
   if(options.keepDeadFunctions===false)removeDeadFunctions(blocks,bindings);
-  if(options.unfoldModuleTables===true)unfoldTables(blocks);
+  if(options.unfoldModuleTables===true)unfoldTables(blocks,result.body);
   if(options.mathConstants && canAddLocals) {
     // Re-enumerate after structural changes: do not count removed literals or
     // introduce a constant declaration based on a dead helper's body.
@@ -88,11 +88,34 @@ function removeDeadFunctions(blocks: readonly Block[], bindings: readonly Lexica
   for(const body of blocks)body.statements=body.statements.filter(statement=>!removable.has(statement));
 }
 
-function unfoldTables(blocks: readonly Block[]): void {
+const metatableEntries=new Set([
+  '__index','__newindex','__call','__iter','__len','__eq','__lt','__le','__tostring',
+  '__add','__sub','__mul','__div','__idiv','__mod','__pow','__unm','__concat','__metatable','__mode',
+]);
+
+function unfoldTables(blocks: readonly Block[], root: Block): void {
+  let nativeBindings: ReturnType<typeof analyzeBindings>|undefined;
+  function constructorArgument(decl: Statement):boolean {
+    nativeBindings ??= analyzeBindings(root);
+    const binding=nativeBindings.bindings.find(b=>b.declaration===decl&&b.declarationIndex===0);
+    if(!binding||binding.scope===root||binding.captured||binding.writes.length||binding.reads.length!==1)return false;
+    const read=binding.reads[0]!;
+    if(read.scope!==binding.scope||read.statement.kind!=='return'||read.statement.values.length!==1)return false;
+    let expr=read.statement.values[0]!;
+    while(expr.kind==='paren')expr=expr.expression;
+    return expr.kind==='call'&&expr.callee.kind==='identifier'&&expr.callee.name==='setmetatable'&&
+      !nativeBindings.globalWrites.has('setmetatable')&&
+      !nativeBindings.bindings.some(b=>b.reads.some(r=>r.node===expr.callee))&&
+      expr.args.length===2&&expr.args[1]===read.node;
+  }
   for(const body of blocks)body.statements=body.statements.flatMap((statement):Statement[]=>{
     if(statement.kind!=='local' || statement.names.length!==1 || statement.values.length!==1)return [statement];
     const table=statement.values[0],name=statement.names[0]!;
     if(table?.kind!=='table' || !table.fields.some(field=>field.value.kind==='function-expr'))return [statement];
+    // A linked metamethod record is data for a metatable, not a public
+    // module API. Keep the literal and its authentic closure debug names.
+    if(table.fields.every(field=>field.name!==undefined && metatableEntries.has(field.name) &&
+      (field.value.kind==='literal' || field.value.kind==='function-expr' && field.value.debugName===field.name)) && constructorArgument(statement))return [statement];
     const names=new Set<string>();
     for(const field of table.fields) {
       if(field.list || field.key || !field.name || !isValidIdentifier(field.name) || names.has(field.name) ||
