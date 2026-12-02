@@ -91,3 +91,45 @@ it("recovers only key types for membership callbacks, not the ignored input valu
   expect(printLuau(recoverCollectionPredicateContracts(ast)))
     .toContain("hasMatch<T>(items: { [T]: any }, predicate: (item: T, set: { [T]: any }) -> any): boolean");
 });
+
+it("recovers a nullable search index from the exact numerical loop and element",()=>{
+  const makeSearch=(swapped=false)=>chunk([{
+    kind:"function-decl",local:true,name:"findMatch",params:["array","predicate"],isVararg:false,body:block([
+      {kind:"numeric-for",name:"i",start:lit(1),stop:{kind:"unary",op:"#",argument:ident("array")},body:block([
+        {kind:"if",test:call("predicate",[{kind:"index",table:ident("array"),key:swapped?lit(9):ident("i")},ident("i"),ident("array")]),
+          consequent:block([{kind:"return",values:[ident("i")]}]),branches:[]},
+      ])},
+      {kind:"return",values:[lit(null)]},
+    ]),
+  },{kind:"return",values:[ident("findMatch")]}]);
+  expect(printLuau(recoverCollectionPredicateContracts(makeSearch())))
+    .toContain("findMatch<T>(array: { T }, predicate: (value: T, index: number, array: { T }) -> any): number?");
+  expect(printLuau(recoverCollectionPredicateContracts(makeSearch(true)))).not.toContain("findMatch<T>");
+});
+
+const searchBytes=(name:string)=>readFileSync(new URL(`./fixtures/predicate-search-contract/${name}`,import.meta.url));
+it("pins the exact native search profiles",()=>{
+  for(const line of searchBytes("sha256.txt").toString().trim().split("\n")){
+    const [hash,name]=line.split("  ");
+    expect(createHash("sha256").update(searchBytes(name!)).digest("hex")).toBe(hash);
+  }
+});
+it.each([0,1,2].flatMap(o=>[1,2].map(g=>({o,g}))))("keeps default/offset order and no-return arity at O$o g$g",({o,g})=>{
+  const r=decompile(searchBytes(`O${o}g${g}.luauc`),{opcodeEncoding:"official"});
+  if(!r.ok)throw Error(r.error);
+  expect(r.validation).toEqual([]);
+  expect(r.source).toMatch(/findMatch<T>\(/);
+  expect(r.source).toContain("): number?");
+  if(!native)return;
+  const dir=mkdtempSync(join(tmpdir(),"luvex-search-contract-"));
+  try{
+    writeFileSync(join(dir,"run.luau"),searchBytes("run.luau"));
+    const run=(subject:Buffer|string)=>{
+      writeFileSync(join(dir,"subject.luau"),subject);
+      return execFileSync(native,[`-O${o}`,`-g${g}`,join(dir,"run.luau")],{encoding:"utf8",timeout:5000});
+    };
+    const baseline=run(searchBytes("original.luau"));
+    expect(baseline).toBe("2\t2\t0\t1,2,2\n");
+    expect(run(r.source)).toBe(baseline);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});

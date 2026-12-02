@@ -139,6 +139,26 @@ return function(root, require, emit, _runtime)
     assert(membershipOutput[membershipKey] == true and membershipOutput[false] == true)
     emit("sift.generic-count-membership", numericCount, countCalls, memberCount, membershipOutput[false])
 
+    local searchInput, searchOrder = {1, 2, 3}, {}
+    local match = Sift.Array.findWhere(searchInput, function(value, index, owner)
+        assert(owner == searchInput)
+        table.insert(searchOrder, index)
+        return value == 2
+    end, -1)
+    local last = Sift.Array.findWhereLast(searchInput, function(v) return v == 3 end, "default")
+    local noMatch = table.pack(Sift.Array.findWhere(searchInput, function() return nil, true end))
+    assert(match == 2 and last == 3 and noMatch.n == 0 and Sift.Array.equals(searchOrder, {2}))
+    emit("sift.generic-search", match, last, noMatch.n, searchOrder)
+
+    local needle = {}
+    local equalityInput = {false, needle, false}
+    local forward = Sift.Array.find(equalityInput, false, 2)
+    local backward = Sift.Array.findLast(equalityInput, false, -1)
+    local identityIndex = Sift.Array.find(equalityInput, needle)
+    local noEquality = table.pack(Sift.Array.findLast(equalityInput, {}))
+    assert(forward == 3 and backward == 1 and identityIndex == 2 and noEquality.n == 0)
+    emit("sift.generic-equality-search", forward, backward, identityIndex, noEquality.n)
+
     local untouched = {1, 3}
     local middle = Sift.Array.insert(untouched, 2, 2, 8)
     local appended = Sift.Array.insert(untouched, 3, 4, 9)

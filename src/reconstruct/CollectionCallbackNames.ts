@@ -3,7 +3,7 @@ import type {Chunk,Expression,Statement} from "../ast/Ast.js";
 
 type Node=Expression|Statement;
 type Call=Extract<Expression,{kind:"call"}>;
-const predicateOperators=new Set(["filter","count","some","every","findIf","partition","takeWhile","dropWhile"]);
+const predicateOperators=new Set(["filter","count","some","every","findIf","findWhere","findWhereLast","partition","takeWhile","dropWhile"]);
 function roleOf(name:string):"predicate"|"mapper"|"reducer"|"comparator"|undefined {
   const tail=name.split(/[.:]/).at(-1)??"";
   return predicateOperators.has(tail)?"predicate":tail==="map"?"mapper":tail==="reduce"?"reducer":tail==="sort"?"comparator":undefined;

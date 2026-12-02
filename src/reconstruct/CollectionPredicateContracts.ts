@@ -50,7 +50,34 @@ export function recoverCollectionPredicateContracts(ast:Chunk):Chunk {
     }
     return true;
   }
-  const returnType=fn.returnType??(provedCounter()?"number":undefined);
+  function provedOptionalIndex():boolean {
+    const terminal=fn.body.statements.at(-1);
+    // A missing match may fall through, return no values, or return one nil.
+    // Type presentation never inserts or changes any of those returns.
+    if(terminal?.kind!=="numeric-for"&&
+       !(terminal?.kind==="return"&&(terminal.values.length===0||
+         terminal.values.length===1&&terminal.values[0]?.kind==="literal"&&terminal.values[0].value===null)))return false;
+    const todo:unknown[]=[fn.body];
+    let found=false;
+    while(todo.length){
+      const child=todo.pop();
+      if(!child||typeof child!=="object")continue;
+      const n=child as Node;
+      if(n.kind==="function-decl"||n.kind==="function-expr")continue;
+      if(n.kind==="return"){
+        const e=n.values[0];
+        if(n.values.length>1)return false;
+        if(e&&(e.kind!=="literal"||e.value!==null)){
+          const b=e&&owners.get(e);
+          if(!b||b.captured||b.writes.length||b.declaration.kind!=="numeric-for")return false;
+          found=true;
+        }
+      }
+      todo.push(...Object.values(child));
+    }
+    return found;
+  }
+  const returnType=fn.returnType??(provedCounter()?"number":provedOptionalIndex()?"number?":undefined);
   if(!returnType)return ast;
 
   const parents=new Map<object,Node>(), ambiguous=new Set<object>();
@@ -99,6 +126,10 @@ export function recoverCollectionPredicateContracts(ast:Chunk):Chunk {
     if(call.args.length!==3)return;
     const [value,key,array]=call.args;
     const v=owners.get(value!),k=owners.get(key!),a=owners.get(array!);
+    if(value?.kind==="index"&&k?.declaration.kind==="numeric-for"&&!k.writes.length&&!k.captured&&
+       owners.get(value.key)===k&&a&&owners.get(value.table)===a&&a.declaration===fn&&
+       a.scope===fn.body&&!a.writes.length&&a.declarationIndex!==undefined)
+      return {source:a,dictionary:false};
     if(!v||!k||!a||v.captured||k.captured||v.writes.length||k.writes.length||
       v.declarationIndex!==1||k.declarationIndex!==0||
       v.declaration!==k.declaration||k.declaration.kind!=="generic-for"||
@@ -145,7 +176,7 @@ export function recoverCollectionPredicateContracts(ast:Chunk):Chunk {
     const sourceIndex=source.declarationIndex!;
     if(fn.genericParams){
       if(fn.genericParams.join(",")!==generics.join(",")||fn.paramTypes?.[sourceIndex]!==aggregate)continue;
-    }else if(generics.some(n=>usedTypes.has(n))||fn.paramTypes?.[sourceIndex]||returnType!=="boolean"&&returnType!=="number")continue;
+    }else if(generics.some(n=>usedTypes.has(n))||fn.paramTypes?.[sourceIndex]||returnType!=="boolean"&&returnType!=="number"&&returnType!=="number?")continue;
     const signature=keyOnly?"(item: T, set: { [T]: any }) -> any":dictionary?"(value: V, key: K, dictionary: { [K]: V }) -> any":"(value: T, index: number, array: { T }) -> any";
     const params=fn.paramTypes?.slice()??[];
     params[sourceIndex]=aggregate;
