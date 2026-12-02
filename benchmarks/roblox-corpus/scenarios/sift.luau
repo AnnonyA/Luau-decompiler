@@ -65,6 +65,23 @@ return function(root, require, emit, _runtime)
     assert(Sift.Array.equals(callbackOrder, {1, 2, 3}))
     emit("sift.generic-projection", callbackOrder, projected[1], projected[2] == targetIdentity)
 
+    local base = {1, 2, 3}
+    local pushed = Sift.Array.push(base, false, nil, 5)
+    local inserted = Sift.Array.insert(base, 2, "new")
+    local unchanged = Sift.Array.insert(base, 10, "ignored")
+    assert(Sift.Array.equals(pushed, {1, 2, 3, false}))
+    assert(Sift.Array.equals(inserted, {1, "new", 2, 3}) and unchanged == base)
+    emit("sift.generic-pack", pushed, inserted, unchanged == base)
+
+    local opaqueKey, opaqueValue = {}, {}
+    local record = {[opaqueKey] = opaqueValue, [false] = false, skip = true}
+    local projectedRecord = Sift.Dictionary.filter(record, function(v, key, owner)
+        assert(owner == record and owner[key] == v)
+        return key ~= "skip"
+    end)
+    assert(projectedRecord[opaqueKey] == opaqueValue and projectedRecord[false] == false and projectedRecord.skip == nil)
+    emit("sift.generic-dictionary", projectedRecord[opaqueKey] == opaqueValue, projectedRecord[false], projectedRecord.skip == nil)
+
     local untouched = {1, 3}
     local middle = Sift.Array.insert(untouched, 2, 2, 8)
     local appended = Sift.Array.insert(untouched, 3, 4, 9)

@@ -78,3 +78,93 @@ it("tracks a consistent mapper input and only credits an explicit matching nil g
   expect(printLuau(recoverGenericArrayContracts(make([mapped,gate,append(element())]))))
     .not.toContain("copySlice<T");
 });
+
+it("retains dictionary key and value types only when their own iterator slots stay paired",()=>{
+  const makeDictionary=(iterator:string,reversed=false)=>chunk([{
+    kind:"function-decl",local:true,name:"pick",params:["dict"],isVararg:false,body:block([
+      {kind:"local",names:["output"],values:[{kind:"table",fields:[]}]},
+      {kind:"generic-for",names:["key","value"],iterators:[{kind:"call",callee:ident(iterator),args:[ident("dict")],open:false}],
+        body:block([{kind:"assign",targets:[{kind:"index",table:ident("output"),key:ident(reversed?"value":"key")}],
+          values:[ident(reversed?"key":"value")]}])},
+      {kind:"return",values:[ident("output")]},
+    ]),
+  },{kind:"return",values:[ident("pick")]}]);
+  expect(printLuau(recoverGenericArrayContracts(makeDictionary("pairs"))))
+    .toContain("pick<K, V>(dict: { [K]: V }): { [K]: V }");
+  expect(printLuau(recoverGenericArrayContracts(makeDictionary("pairs",true))))
+    .not.toContain("pick<K, V>");
+  expect(printLuau(recoverGenericArrayContracts(makeDictionary("custom"))))
+    .not.toContain("pick<K, V>");
+});
+
+const recordBytes=(name:string)=>readFileSync(new URL(`./fixtures/generic-dictionary-contract/${name}`,import.meta.url));
+it("pins the exact dictionary constructor inputs",()=>{
+  for(const line of recordBytes("sha256.txt").toString().trim().split("\n")){
+    const [hash,name]=line.split("  ");
+    expect(createHash("sha256").update(recordBytes(name!)).digest("hex")).toBe(hash);
+  }
+});
+it.each([0,1,2].flatMap(o=>[1,2].map(g=>({o,g}))))("keeps an opaque key, false and independent table at O$o g$g",({o,g})=>{
+  const input=recordBytes(`O${o}g${g}.luauc`);
+  const r=decompile(input,{opcodeEncoding:"official"});
+  if(!r.ok)throw Error(r.error);
+  expect(r.validation).toEqual([]);
+  expect(r.source).toMatch(/duplicateMap<K, V>\(\w+: \{ \[K\]: V \}\): \{ \[K\]: V \}/);
+  if(!native)return;
+  const dir=mkdtempSync(join(tmpdir(),"luvex-dictionary-contract-"));
+  try{
+    writeFileSync(join(dir,"run.luau"),recordBytes("run.luau"));
+    const run=(subject:Buffer|string)=>{
+      writeFileSync(join(dir,"subject.luau"),subject);
+      return execFileSync(native,[`-O${o}`,`-g${g}`,join(dir,"run.luau")],{encoding:"utf8",timeout:5000});
+    };
+    const original=run(recordBytes("original.luau"));
+    expect(original).toBe("true\ttrue\ttrue\t7\n");
+    expect(run(r.source)).toBe(original);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+it("ties the vararg element type to projected fixed-array values without changing the pack",()=>{
+  const packLoop:Statement={kind:"generic-for",names:["_","item"],iterators:[{
+    kind:"call",callee:ident("ipairs"),open:false,args:[{kind:"table",fields:[{value:{kind:"vararg"}}]}],
+  }],body:block([append(ident("item"))])};
+  const ast=make(undefined,[packLoop]);
+  const fn=ast.body.statements[0];
+  if(fn?.kind!=="function-decl")throw Error("fixture");
+  fn.isVararg=true;
+  const result=recoverGenericArrayContracts(ast);
+  expect(validateAst(result)).toEqual([]);
+  expect(printLuau(result)).toContain("copySlice<T>(array: { T }, other, ...: T): { T }");
+  expect(printLuau(result)).toContain("ipairs({ ... })");
+  const unproved=make();
+  const blind=unproved.body.statements[0];
+  if(blind?.kind!=="function-decl")throw Error("fixture");
+  blind.isVararg=true;
+  expect(printLuau(recoverGenericArrayContracts(unproved))).not.toContain("...: T");
+});
+
+const packBytes=(name:string)=>readFileSync(new URL(`./fixtures/generic-vararg-contract/${name}`,import.meta.url));
+it("pins the exact generic vararg constructor inputs",()=>{
+  for(const line of packBytes("sha256.txt").toString().trim().split("\n")){
+    const [hash,name]=line.split("  ");
+    expect(createHash("sha256").update(packBytes(name!)).digest("hex")).toBe(hash);
+  }
+});
+it.each([0,1,2].flatMap(o=>[1,2].map(g=>({o,g}))))("keeps original identity and the first nil pack hole at O$o g$g",({o,g})=>{
+  const r=decompile(packBytes(`O${o}g${g}.luauc`),{opcodeEncoding:"official"});
+  if(!r.ok)throw Error(r.error);
+  expect(r.validation).toEqual([]);
+  expect(r.source).toMatch(/appendItems<T>\([^\n]+\.\.\.: T\): \{ T \}/);
+  if(!native)return;
+  const dir=mkdtempSync(join(tmpdir(),"luvex-vararg-contract-"));
+  try{
+    writeFileSync(join(dir,"run.luau"),packBytes("run.luau"));
+    const run=(subject:Buffer|string)=>{
+      writeFileSync(join(dir,"subject.luau"),subject);
+      return execFileSync(native,[`-O${o}`,`-g${g}`,join(dir,"run.luau")],{encoding:"utf8",timeout:5000});
+    };
+    const original=run(packBytes("original.luau"));
+    expect(original).toBe("true\ttrue\t3\ttrue\ttrue\tfirst\n");
+    expect(run(r.source)).toBe(original);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});

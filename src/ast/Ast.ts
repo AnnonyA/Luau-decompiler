@@ -72,6 +72,7 @@ export interface FunctionDeclaration {
   paramTypes?: Array<string | undefined>;
   returnType?: string;
   isVararg: boolean;
+  varargType?: string;
   body: Block;
   /** Source line from the prototype's `lineDefined`, when present. */
   line?: number;
@@ -257,6 +258,7 @@ export interface FunctionExpression {
   paramTypes?: Array<string | undefined>;
   returnType?: string;
   isVararg: boolean;
+  varargType?: string;
   body: Block;
   /** Source line from the prototype's `lineDefined`, when present. */
   line?: number;

@@ -45,6 +45,7 @@ function visitStatement(statement: Statement, scopes: string[][], loopDepth: num
       break;
     case "function-decl":
       validateGenerics(statement.genericParams, failures);
+      if (statement.varargType && !statement.isVararg) failures.push({ code: "ast-vararg-type", message: "Type annotation on an absent vararg" });
       if (statement.local) {
         declare(statement.name, scopes, failures);
       }
@@ -170,6 +171,7 @@ function visitExpr(expression: Expression, scopes: string[][], failures: Validat
       break;
     case "function-expr":
       validateGenerics(expression.genericParams, failures);
+      if (expression.varargType && !expression.isVararg) failures.push({ code: "ast-vararg-type", message: "Type annotation on an absent vararg" });
       scopes.push([]);
       for (const param of expression.params) {
         declare(param, scopes, failures);

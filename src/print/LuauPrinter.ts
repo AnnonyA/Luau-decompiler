@@ -260,7 +260,7 @@ class Printer {
       case "table":
         return this.table(expression.fields);
       case "function-expr": {
-        const text = `function${formatGenerics(expression.genericParams)}(${formatParams(expression.params, expression.isVararg, expression.paramTypes)})${
+        const text = `function${formatGenerics(expression.genericParams)}(${formatParams(expression.params, expression.isVararg, expression.paramTypes, expression.varargType)})${
           expression.returnType ? `: ${expression.returnType}` : ""
         }\n${this.nested(expression)}end`;
         return parent > 0 ? `(${text})` : text;
@@ -362,7 +362,7 @@ class Printer {
   }
 
   private namedFunction(fn: PrintedFunction, name: string, local: boolean): void {
-    this.write(`${local ? "local function " : "function "}${name}${formatGenerics(fn.genericParams)}(${formatParams(fn.params, fn.isVararg, fn.paramTypes)})${
+    this.write(`${local ? "local function " : "function "}${name}${formatGenerics(fn.genericParams)}(${formatParams(fn.params, fn.isVararg, fn.paramTypes, fn.varargType)})${
       fn.returnType ? `: ${fn.returnType}` : ""}`);
     this.indentLevel += 1;
     this.functionComments(fn);
@@ -423,13 +423,13 @@ function formatGenerics(names: readonly string[] | undefined): string {
   return names?.length ? `<${names.join(", ")}>` : "";
 }
 
-function formatParams(params: string[], isVararg: boolean, types?: Array<string | undefined>): string {
+function formatParams(params: string[], isVararg: boolean, types?: Array<string | undefined>, varargType?: string): string {
   const list = params.map((name, index) => {
     const type = types?.[index];
     return type ? `${name}: ${type}` : name;
   });
   if (isVararg) {
-    list.push("...");
+    list.push(varargType ? `...: ${varargType}` : "...");
   }
   return list.join(", ");
 }
