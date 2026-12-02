@@ -179,3 +179,39 @@ it("absorbs a two-stage boolean selection into its private initializer without m
   expect(source).toContain(use);
   expect(source.indexOf('first()')).toBeLessThan(source.indexOf(use));
 });
+
+it("reconstructs staged boolean exits with a scalar tail without advancing its effects", () => {
+  const not = (value: Expression): Expression => ({kind:"unary",op:"not",argument:value});
+  const subject = [local("result",lit(true)),guard(not(call("firstEffect")),[ret(ident("result"))]),
+    assign(lit(false)),guard(call("secondEffect"),[ret(ident("result"))]),
+    assign(call("produce")),ret(ident("result"))];
+  const ast = recoverPrivateLogicalReturns(chunk([fn(subject)]));
+  const body = (ast.body.statements[0] as Extract<Statement,{kind:"function-decl"}>).body.statements;
+  expect(body).toHaveLength(1);
+  const expression = (body[0] as Extract<Statement,{kind:"return"}>).values[0]!;
+  for (const first of [true,false,null]) for (const second of [true,false,null]) {
+    const calls:string[]=[];
+    expect(evaluate(expression,{
+      firstEffect:() => (calls.push("first"),[first]),
+      secondEffect:() => (calls.push("second"),[second]),
+      produce:() => (calls.push("final"),[null,23,42]),
+    })).toBe(!first ? true : second ? false : null);
+    expect(calls).toEqual(!first ? ["first"] : second ? ["first","second"] : ["first","second","final"]);
+  }
+  const control = subject.slice();
+  control[1] = guard(call("firstEffect"),[ret(ident("result"))]);
+  expect(printLuau(recoverPrivateLogicalReturns(chunk([fn(control)])))).toContain("local result");
+});
+
+it("does not turn a false staged return into nil while negating a truthiness test", () => {
+  const not = (value: Expression): Expression => ({kind:"unary",op:"not",argument:value});
+  const subject = [local("result",lit(true)),guard(not(call("firstEffect")),[ret(ident("result"))]),
+    assign(lit(false)),guard(not(call("secondEffect")),[ret(ident("result"))]),
+    assign(call("produce")),ret(ident("result"))];
+  const result = recoverPrivateLogicalReturns(chunk([fn(subject)]));
+  const body = (result.body.statements[0] as Extract<Statement,{kind:"function-decl"}>).body.statements;
+  expect(body).toHaveLength(1);
+  const expr = (body[0] as Extract<Statement,{kind:"return"}>).values[0]!;
+  expect(evaluate(expr,{firstEffect:()=>[true],secondEffect:()=>[null],
+    produce:()=>{throw new Error("false guard must suppress final call");}})).toBe(false);
+});

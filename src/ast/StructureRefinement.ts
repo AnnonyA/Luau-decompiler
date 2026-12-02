@@ -386,6 +386,31 @@ class Refiner {
         const value = falseArm(statements.slice(index + 1, -1));
         if (value) return [...statements.slice(0, index), {kind: "return", values: [value]}];
       }
+      // Some compiler layouts return a staged boolean on each independent
+      // guard, then assign the final value. The staged cell holds primitives
+      // only, and each predicate still runs once in the same short-circuit
+      // order; the tail retains assignment's single-result adjustment.
+      const start = declaration.values[0]!;
+      if (start.kind === "literal" && typeof start.value === "boolean" && returnsCell(statements.at(-1))) {
+        const guards: Array<{test: Expression; value: boolean}> = [];
+        let staged = start.value, at = index + 1;
+        for (; at + 1 < statements.length - 1 && guards.length < 8; at += 2) {
+          const guard = statements[at], next = statements[at + 1];
+          const store = next?.kind === "assign" ? singleStore(next) : undefined;
+          if (!isGuard(guard) || guard.consequent.statements.length !== 1 ||
+              !returnsCell(guard.consequent.statements[0]) || !safe(guard.test) ||
+              (staged && !booleanResult(guard.test)) || store?.name !== name || !safe(store.value)) break;
+          guards.push({test: guard.test, value: staged});
+          if (at + 1 === statements.length - 2 && guards.length >= 2) {
+            const result = guards.reduceRight((tail, guard) => guard.value
+              ? disjunction(guard.test, tail)
+              : conjunction(simplifyExpression({kind: "unary", op: "not", argument: guard.test}), tail), scalar(store.value));
+            return [...statements.slice(0, index), {kind: "return", values: [result]}];
+          }
+          if (store.value.kind !== "literal" || typeof store.value.value !== "boolean") break;
+          staged = store.value.value;
+        }
+      }
       const value = logical(statements.slice(index + 1), declaration.values[0]!);
       if (value) return [...statements.slice(0, index), {kind: "return", values: [value]}];
       // A complex remaining tail need not prevent joining a proved primitive

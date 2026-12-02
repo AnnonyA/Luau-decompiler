@@ -79,17 +79,53 @@ export function analyzePrinterBindings(root: Block, preferConst: boolean, upvalu
   return result;
 }
 
-/** An immutable parameter of a colon method or variadic function has no
- * constant initializer, and Luau cannot inline the caller's argument into
- * that function. A single AST node may occur in multiple lexical scopes. */
-function runtimeFormatArguments({bindings, globals}: ReturnType<typeof analyzeBindings>): Set<Expression> {
+/** Compiler evidence that a scalar binding cannot propagate a string
+ * constant into interpolation. In addition to noninlined formal inputs, a
+ * call through an immutable result of the global require is opaque: neither
+ * the pinned compiler nor its inliner knows the imported function body.
+ * A single AST node may occur in multiple lexical scopes. */
+function runtimeFormatArguments({bindings, globals, globalWrites}: ReturnType<typeof analyzeBindings>): Set<Expression> {
   const runtime = new Set<Expression>();
   const ambiguous = new Set<Expression>();
+  const owner = new Map<Expression, LexicalBinding | null>();
+  for (const binding of bindings) for (const {node} of binding.reads) {
+    if (!owner.has(node)) owner.set(node,binding);
+    else if (owner.get(node)!==binding) owner.set(node,null);
+  }
+  const initializer = (binding: LexicalBinding): Expression | undefined => {
+    const d=binding.declaration;
+    if (d.kind!=="local" || d.names.length!==1 || d.values.length!==1 || binding.writes.length) return;
+    let value=d.values[0]!;
+    for (let depth=0; depth<8 && value.kind==="paren"; depth++) value=value.expression;
+    return value;
+  };
+  const opaqueImports=new Set<LexicalBinding>();
   for (const binding of bindings) {
-    const fn = binding.declaration;
-    const parameter = (fn.kind === "function-expr" || fn.kind === "function-decl") &&
-      binding.scope === fn.body && (fn.isVararg || (fn.kind === "function-decl" && fn.name.includes(":")));
-    const target = parameter && !binding.writes.length && !globals.has(binding.name) ? runtime : ambiguous;
+    const init=initializer(binding);
+    if (init?.kind!=="call" || init.callee.kind!=="identifier" || init.callee.name!=="require" ||
+        !globals.has("require") || globalWrites.has("require") || owner.has(init.callee)) continue;
+    opaqueImports.add(binding);
+  }
+  // Variadic bodies and functions assigned by a named member declaration
+  // are not inlined by the pinned compilers. A member declaration lowers to
+  // an assignment, not a function inside a constant table constructor.
+  const runtimeFormal=(binding:LexicalBinding):boolean => {
+    const fn=binding.declaration;
+    return (fn.kind==="function-expr" || fn.kind==="function-decl") && binding.scope===fn.body &&
+      (fn.isVararg || (fn.kind==="function-decl" && /[.:]/.test(fn.name))) &&
+      binding.writes.length===0 && !globals.has(binding.name);
+  };
+  for (const binding of bindings) {
+    const init=initializer(binding);
+    const callee=init?.kind==="call" && init.callee.kind==="identifier" ? owner.get(init.callee) : undefined;
+    let receiver=init;
+    for(let depth=0;depth<8 && (receiver?.kind==="property" || receiver?.kind==="index" || receiver?.kind==="paren");depth++) {
+      receiver=receiver.kind==="property" ? receiver.object : receiver.kind==="index" ? receiver.table : receiver.expression;
+    }
+    const object = init!==receiver && receiver?.kind==="identifier" ? owner.get(receiver) : undefined;
+    const opaqueScalar=(!!callee && opaqueImports.has(callee) && !globals.has(callee.name)) ||
+      (!!object && runtimeFormal(object));
+    const target=(runtimeFormal(binding) || opaqueScalar) && !binding.writes.length && !globals.has(binding.name) ? runtime : ambiguous;
     for (const {node} of binding.reads) target.add(node);
   }
   for (const node of ambiguous) runtime.delete(node);

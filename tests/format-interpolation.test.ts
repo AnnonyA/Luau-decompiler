@@ -84,3 +84,30 @@ for (const input of manifest.inputs) it(`validates ${manifest.source} at ${input
   else expect(result.source).toContain("{({ marker = 11 })}");
 });
 }
+
+it("recovers scalar interpolation of an opaque imported call result only before any reassignment", () => {
+  const load:Expression={kind:"call",callee:ident("require"),args:[ident("modulePath")],open:false};
+  const value:Expression={kind:"call",callee:ident("render"),args:[ident("input")],open:false};
+  const importStatement={kind:"local" as const,names:["render"],values:[load]};
+  const use=local(method("value %*",[ident("label")])).body.statements;
+  const assignment={kind:"assign" as const,targets:[ident("render")],values:[ident("another")]};
+  const shadow={kind:"local" as const,names:["require"],values:[ident("other")]};
+  const build=(head:typeof importStatement[]|[])=>[...head,importStatement,...local(value,["label"]).body.statements,...use];
+  expect(printLuau(chunk(build([])))).toContain("`value {label}`");
+  expect(printLuau(chunk(build([shadow])))).toContain(":format(label)");
+  expect(printLuau(chunk([importStatement,assignment,...build([]).slice(1)]))).toContain(":format(label)");
+});
+
+it("recovers a named member's runtime inputs without folding properties of static tables", () => {
+  const table:Expression={kind:"table",fields:[{name:"Text",value:lit("constant")}]};
+  const body=block([...local({kind:"property",object:ident("object"),name:"Text"},["label"]).body.statements,
+    ...local(method("%* %*",[ident("label"),ident("key")])).body.statements]);
+  const methodName:FunctionDeclaration={kind:"function-decl",local:false,name:"render.labels",
+    params:["object","key"],isVararg:false,body};
+  expect(printLuau(chunk([{kind:"local",names:["render"],values:[table]},methodName]))).toContain("`{label} {key}`");
+  const plain={...methodName,local:true,name:"labels"};
+  expect(printLuau(chunk([plain]))).toContain(":format(label, key)");
+  const tableLabel=local({kind:"property",object:ident("object"),name:"Text"},["label"]).body.statements;
+  expect(printLuau(chunk([...local(table,["object"]).body.statements,...tableLabel,
+    ...local(method("%*",[ident("label")])).body.statements]))).toContain(":format(label)");
+});

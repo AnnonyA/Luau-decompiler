@@ -69,6 +69,44 @@ return function(root, require, emit, runtime)
     assert(math.abs(inverse.G - 0.4) < 1e-12 and math.abs(inverse.B - 0.85) < 1e-12)
     emit("fusion.inlined-colour", reads, converted, inverse)
 
+    local isSimilar = require(root.src.Utility.isSimilar)
+    local nan = 0 / 0
+    local mutable = {}
+    local frozen = table.freeze({})
+    local calls = 0
+    local mt = {__eq = function(a, b)
+        calls += 1
+        return a.id == b.id
+    end}
+    local left = setmetatable({id = 1}, mt)
+    local right = setmetatable({id = 1}, mt)
+    local other = setmetatable({id = 2}, mt)
+    local observations = {
+        isSimilar(nan, nan), isSimilar(nan, 1), isSimilar(nil, nil),
+        isSimilar(mutable, mutable), isSimilar(frozen, frozen),
+        isSimilar(left, right), isSimilar(left, other),
+    }
+    assert(observations[1] and not observations[2] and observations[3])
+    assert(not observations[4] and observations[5] and observations[6] and not observations[7] and calls == 2)
+    emit("fusion.similarity", observations, calls)
+
+    local formatters = require(root.src.Memory.checkLifetime).formatters
+    local attributeReads = {}
+    local instance = setmetatable({}, {__index = function(_, key)
+        table.insert(attributeReads, key)
+        return if key == "Name" then "counter" else nil
+    end})
+    local bound = setmetatable({}, {__index = function(_, key)
+        table.insert(attributeReads, key)
+        return if key == "name" then "score" else nil
+    end})
+    local attr = table.pack(formatters.boundAttribute(instance, bound, "points"))
+    local param = table.pack(formatters.parameter({name = "player"}, {name = "count"}, false))
+    assert(attr.n == 2 and attr[1] == "The score (bound to the points attribute)" and attr[2] == "the counter instance")
+    assert(param.n == 2 and param[1] == "The count parameter" and param[2] == "the player that it was used for")
+    assert(#attributeReads == 3 and attributeReads[1] == "Name" and attributeReads[2] == "name" and attributeReads[3] == "name")
+    emit("fusion.formatter", attr, param, attributeReads)
+
     local cleanup = {}
     table.insert(scope, function() table.insert(cleanup, "outer") end)
     local child = Fusion.innerScope(scope)
