@@ -130,9 +130,18 @@ export function recoverInlineCalls(ast: Chunk, evidence: ReadonlySet<number>, re
     const declaration = binding.declaration;
     seen.add(binding);
     const value = declaration.kind === 'local' ? declaration.values[binding.declarationIndex!] : undefined;
-    const result = declaration.kind === 'numeric-for' || !!value && numeric(value, seen);
+    // This fact is about the value *after* a local initializer has run.
+    // Its guard can read a property or call out; the guard isn't substituted.
+    const result = declaration.kind === 'numeric-for' || !!value && numericResult(value, seen);
     seen.delete(binding); numericBindings.set(binding, result);
     return result;
+  }
+  function numericResult(expression: Expression, seen:Set<LexicalBinding>):boolean {
+    if (--budget<0)return false;
+    const e=unparen(expression);
+    if(e.kind!=='if-expr')return numeric(e,seen);
+    return numericResult(e.consequent,seen) && numericResult(e.alternate,seen) &&
+      e.branches.every(branch=>numericResult(branch.value,seen));
   }
   let stateBindings:ReadonlySet<LexicalBinding>|undefined;
   const numericState=()=>stateBindings ??= numericStateBindings(bindings,owners,numeric,()=>--budget>=0);
@@ -308,7 +317,7 @@ export function recoverInlineCalls(ast: Chunk, evidence: ReadonlySet<number>, re
       const binding=owners.get(v),declaration=binding?.declaration;
       if(declaration?.kind==='local') {
         const init=declaration.values[binding!.declarationIndex!];
-        if(init)return match(p,init,candidate,args);
+        if(init && unparen(init).kind!=='if-expr')return match(p,init,candidate,args);
       }
     }
     if (p.kind === 'literal' && v.kind === 'literal') return Object.is(p.value,v.value);
