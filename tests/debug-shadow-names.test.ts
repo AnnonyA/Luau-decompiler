@@ -33,3 +33,19 @@ it("rejects a rename that turns a global reference into a local read",()=>{
   const ast = make([local("part2","part"),sink("part","part2")]);
   expect(printLuau(restoreDebugShadowNames(ast))).toContain("sink(part, part2)");
 });
+
+it("recovers a method parameter only from its actual native entry slot", async () => {
+  const {readFileSync} = await import('node:fs');
+  const {decompile} = await import('../src/decompile.ts');
+  const {analyzeBindings} = await import('../src/analysis/Bindings.ts');
+  const bytes = readFileSync(new URL('./fixtures/native-formal-types/O2g2.luauc',import.meta.url));
+  const result = decompile(bytes);
+  if (!result.ok) throw new Error(result.error);
+  const formal = analyzeBindings(result.ast.body).bindings.find(binding =>
+    binding.name === 'active' && binding.declaration.kind === 'function-decl' && binding.declaration.name.endsWith(':read'));
+  if (!formal || formal.declaration.kind !== 'function-decl') throw new Error('expected explicit method parameter');
+  formal.declaration.params[formal.declarationIndex!] = 'active2';
+  for (const reference of [...formal.reads,...formal.writes]) reference.node.name = 'active2';
+  const rebuilt = printLuau(restoreDebugShadowNames(result.ast,result.module));
+  expect(rebuilt).toMatch(/object:read\(at: number\?, active: boolean, other\)/);
+});

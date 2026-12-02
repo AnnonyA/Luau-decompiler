@@ -3062,7 +3062,11 @@ class SourceBuilder {
     for (let n = firstInstructionAtOrAfter(lane, allocation.pc + allocation.width); n < lane.length; n++) {
       const i = lane[n]!;
       if (i.pc >= entry) break;
-      if (i.jumpTarget !== undefined || i.defs.includes(allocation.a) || i.call ||
+      // An ordinary call above the private table cannot consume or overwrite
+      // its slot. The prior instructions have not leaked a reference to it.
+      const overlapsCall = i.call && (i.a <= allocation.a ||
+        i.call.argumentCount === "multret" || i.call.resultCount === "multret");
+      if (i.jumpTarget !== undefined || i.defs.includes(allocation.a) || overlapsCall ||
           i.opcode === Opcode.NATIVECALL || i.opcode === Opcode.BREAK ||
           (i.capture && i.capture.type !== CaptureType.UPVAL && i.capture.source === allocation.a) ||
           (i.opcode === Opcode.GETVARARGS && i.b === 0 && i.a <= allocation.a)) return allocation.pc;
@@ -4055,6 +4059,7 @@ class SourceBuilder {
     const fn: Expression = {
       kind: "function-expr",
       debugName: child.debugName,
+      firstParameterDebugName: child.numParams > 0 ? debugNameAt(child, 0, 0) : undefined,
       params: reconstructed.params,
       isVararg: child.isVararg,
       body: reconstructed.body,
@@ -5852,9 +5857,14 @@ function fuseGuardChain(statement: Statement): Statement {
   };
 }
 
-function firstParamIsReceiver(fn: { params: string[]; body: Block }): boolean {
+function firstParamIsReceiver(fn: { params: string[]; body: Block; firstParameterDebugName?: string }): boolean {
   const first = fn.params[0];
   if (!first) {
+    return false;
+  }
+  // A named argument (e.g. rgb.R) is not an implicit receiver merely
+  // because its value has fields. When entry metadata exists, preserve it.
+  if (fn.firstParameterDebugName !== undefined && fn.firstParameterDebugName !== "self") {
     return false;
   }
   let receiver = false;

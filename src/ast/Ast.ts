@@ -66,6 +66,8 @@ export interface FunctionDeclaration {
   local: boolean;
   name: string;
   params: string[];
+  /** Original slot-zero formal name at prototype entry, before uniquing. */
+  firstParameterDebugName?: string;
   paramTypes?: Array<string | undefined>;
   returnType?: string;
   isVararg: boolean;
@@ -248,6 +250,8 @@ export interface FunctionExpression {
   /** Actual prototype debug name, never an inferred binding name. */
   debugName?: string;
   params: string[];
+  /** Original slot-zero formal name at prototype entry, before uniquing. */
+  firstParameterDebugName?: string;
   paramTypes?: Array<string | undefined>;
   returnType?: string;
   isVararg: boolean;

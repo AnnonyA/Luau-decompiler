@@ -14,7 +14,7 @@ export function namedClosureDeclaration(fn: FunctionExpression): FunctionDeclara
   const free = analyzeBindings(block([{kind: 'return', values: [fn]}])).globals;
   if (free.has(fn.debugName)) return undefined;
   return {kind: 'function-decl', local: true, name: fn.debugName,
-    params: fn.params, paramTypes: fn.paramTypes, returnType: fn.returnType,
+    params: fn.params, firstParameterDebugName: fn.firstParameterDebugName, paramTypes: fn.paramTypes, returnType: fn.returnType,
     isVararg: fn.isVararg, body: fn.body, line: fn.line,
     closureIdentity: fn.closureIdentity, creationSite: fn.creationSite};
 }

@@ -153,6 +153,7 @@ function liftLocalFunctions(statements: Statement[]): Statement[] {
       local: true,
       name: statement.names[0]!,
       params: value.params,
+      firstParameterDebugName: value.firstParameterDebugName,
       paramTypes: value.paramTypes,
       returnType: value.returnType,
       isVararg: value.isVararg,
@@ -377,6 +378,7 @@ function asFunctionExpr(statement: Statement): FunctionExpression | undefined {
       kind: "function-expr",
       debugName: declarationTail(statement.name),
       params: statement.params,
+      firstParameterDebugName: statement.firstParameterDebugName,
       paramTypes: statement.paramTypes,
       returnType: statement.returnType,
       isVararg: statement.isVararg,
@@ -529,6 +531,9 @@ function countNameUses(statements: Statement[], name: string, ignored: Set<State
 function firstParamIsReceiver(fn: FunctionExpression): boolean {
   const first = fn.params[0];
   if (!first) {
+    return false;
+  }
+  if (fn.firstParameterDebugName !== undefined && fn.firstParameterDebugName !== "self") {
     return false;
   }
   let receiver = false;

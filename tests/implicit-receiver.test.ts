@@ -27,3 +27,15 @@ it("refuses to shadow a distinct self formal or a free self binding", () => {
   expect(canIntroduceImplicitSelf({params:["object"], body:block([{kind:"return", values:[ident("self")]}])})).toBe(false);
   expect(canIntroduceImplicitSelf({params:["object"], body:block([{kind:"return", values:[ident("object")]}])})).toBe(true);
 });
+
+it.each([0, 1, 2])("keeps a source-named data argument distinct from self at O%s", level => {
+  const file = new URL(`./fixtures/receiver-entry-evidence/O${level}g2.luauc`, import.meta.url);
+  const result = decompile(readFileSync(file), {opcodeEncoding:"official"});
+  if (!result.ok) throw new Error(result.error);
+  expect(result.validation).toEqual([]);
+  expect(result.source).toMatch(/function API\.sample\(point\)/);
+  expect(result.source).toContain("return point.X, point.Y");
+  expect(result.source).toMatch(/function API:count\(\)/);
+  expect(result.source).toContain("return self.total");
+  expect(result.source).toMatch(/function API\.unused\(self, result\)/);
+});

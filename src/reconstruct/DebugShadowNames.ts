@@ -1,6 +1,8 @@
 import type {Chunk} from '../ast/Ast.js';
 import {analyzeBindings, type LexicalBinding, type Reference} from '../analysis/Bindings.js';
-import {isValidIdentifier} from './Naming.js';
+import {Opcode} from '../decode/Opcode.js';
+import type {BytecodeModule, Prototype} from '../decode/Prototype.js';
+import {debugNameAt,isValidIdentifier} from './Naming.js';
 
 interface Rename {
   binding: LexicalBinding;
@@ -11,14 +13,17 @@ interface Rename {
 /** Internal SSA names must start unique. Once all structural and lifetime
  * passes are finished, restore exact debug spellings where reusing a name
  * leaves every declaration, captured cell, use and write bound as before. */
-export function restoreDebugShadowNames(ast: Chunk): Chunk {
+export function restoreDebugShadowNames(ast: Chunk, module?: BytecodeModule): Chunk {
   const pending: unknown[] = [ast.body];
+  const canCheckFormals = !!module?.prototypes.some(proto => proto.numParams > 0 && proto.locals.some(local => local.startPc === 0));
   let candidate = false, budget = 45_000;
   while (pending.length > 0 && budget-- > 0) {
     const value = pending.pop();
     if (!value || typeof value !== 'object') continue;
-    const node = value as {kind?:string; names?:string[]; definition?:{debugName?:string}};
-    if (node.kind === 'local' && suffixed(node.names?.[0], node.definition?.debugName)) {
+    const node = value as {kind?:string; names?:string[]; params?:string[]; definition?:{debugName?:string}};
+    if (node.kind === 'local' && suffixed(node.names?.[0], node.definition?.debugName) ||
+        canCheckFormals && (node.kind === 'function-decl' || node.kind === 'function-expr') &&
+        node.params?.some(name => /[0-9]$/.test(name))) {
       candidate = true;
       break;
     }
@@ -28,14 +33,45 @@ export function restoreDebugShadowNames(ast: Chunk): Chunk {
   const baseline = analyzeBindings(ast.body);
   if (baseline.bindings.length > 1500) return ast;
   const changes: Rename[] = [];
+  const childAtSite = new Map<number,Map<number,Prototype>>();
+  function childAt(ownerId: number, pc: number): Prototype|undefined {
+    if (!module) return;
+    let lanes = childAtSite.get(ownerId);
+    if (!lanes) {
+      const owner = module.prototypes[ownerId];
+      if (!owner) return;
+      lanes = new Map();
+      for (const insn of owner.instructions) {
+        const constant = insn.opcode === Opcode.DUPCLOSURE ? owner.constants[insn.d] : undefined;
+        const child = constant?.kind === 'closure' ? constant.protoId
+          : insn.opcode === Opcode.NEWCLOSURE ? owner.childProtoIds[insn.d] : undefined;
+        const proto = child === undefined ? undefined : module.prototypes[child];
+        if (proto) lanes.set(insn.pc,proto);
+      }
+      childAtSite.set(ownerId,lanes);
+    }
+    return lanes.get(pc);
+  }
   for (const binding of baseline.bindings) {
     const decl = binding.declaration;
-    if (decl.kind !== 'local' || binding.declarationIndex !== 0 ||
-        decl.names.length !== 1 || decl.syntheticLoopTail || decl.values.some(v=>v.kind==='function-expr')) continue;
-    const original = decl.definition?.debugName;
-    if (!suffixed(binding.name,original) || !isValidIdentifier(original!)) continue;
+    let original: string|undefined;
+    let set: ((name: string)=>void)|undefined;
+    const index = binding.declarationIndex;
+    if (decl.kind === 'local' && index === 0 && decl.names.length === 1 &&
+        !decl.syntheticLoopTail && !decl.values.some(v=>v.kind==='function-expr')) {
+      original = decl.definition?.debugName;
+      set = name => { decl.names[0] = name; };
+    } else if ((decl.kind === 'function-decl' || decl.kind === 'function-expr') &&
+        binding.scope === decl.body && index !== undefined && decl.creationSite) {
+      const proto = childAt(decl.creationSite.ownerProtoId,decl.creationSite.pc);
+      const implicit = decl.kind === 'function-decl' && decl.name.includes(':') ? 1 : 0;
+      if (proto?.numParams !== decl.params.length + implicit) continue;
+      original = debugNameAt(proto,index+implicit,0);
+      set = name => { decl.params[index] = name; };
+    }
+    if (!set || !suffixed(binding.name,original) || !isValidIdentifier(original!) || baseline.globals.has(original!)) continue;
     changes.push({binding,next:original!,write(name) {
-      decl.names[0] = name;
+      set(name);
       for (const ref of [...binding.reads,...binding.writes]) {
         if (ref.declarationRoot && ref.statement.kind === 'function-decl') {
           const separator = ref.statement.name.search(/[.:]/);

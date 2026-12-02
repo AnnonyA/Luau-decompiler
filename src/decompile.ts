@@ -181,7 +181,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     const contextual = options.runtimeContext === false ? presented : applyRuntimeContext(presented, options.runtimeContext);
     const scoped = boundLocalLifetimes(releaseWeakResultScopes(styleLocalNames(recoverFunctionEvidence(contextual, options), options), reconstructionModule), options);
     if (options.typeAnnotations !== "off") annotateNativeFormals(scoped, reconstructionModule);
-    if (!options.nameCasing || options.nameCasing === "preserve") restoreDebugShadowNames(scoped);
+    if (!options.nameCasing || options.nameCasing === "preserve") restoreDebugShadowNames(scoped, reconstructionModule);
     const ast = recoverCommonTerminalTails(scoped);
     const validation = validateAst(ast);
     for (const failure of validation) {
