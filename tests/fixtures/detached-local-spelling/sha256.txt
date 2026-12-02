@@ -1,0 +1,3 @@
+6d8967d660d6f4026cae6adcc96d07fabf0264a712486169f048cce58b3dd8a3  orphan-role-x3.luauc
+bbd5d77b0a2174249e4b11d0a36bc38358ff4c548a7c54ce5fc76e0b2708c762  orphan-role-x5.luauc
+bf2d5890ebee32a7544e5f2ab69df14d6d05e19af925e7141eaf33bf8e6070a3  roster_cards-x5.luauc

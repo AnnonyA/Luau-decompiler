@@ -1,3 +1,4 @@
+import { recoverDetachedLocalSpellings } from "./reconstruct/DetachedLocalSpellings.js";
 import { normalizeControlFlow } from "./decode/NormalizeControlFlow.js";
 import { applyOptionalRewrites } from "./reconstruct/OptionalRewrites.js";
 import { boundLocalLifetimes } from "./reconstruct/LocalLifetimes.js";
@@ -175,7 +176,9 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     }) : recovered;
     const presented = options.foldSingleUseTemps === false ? rewritten : presentNamedTableClosures(rewritten);
     const contextual = options.runtimeContext === false ? presented : applyRuntimeContext(presented, options.runtimeContext);
-    const ast = boundLocalLifetimes(styleLocalNames(recoverFunctionEvidence(contextual, options), options), options);
+    const evidenced=recoverFunctionEvidence(contextual,options);
+    const named=(!options.nameCasing||options.nameCasing==="preserve")?recoverDetachedLocalSpellings(evidenced,decoded.module):evidenced;
+    const ast = boundLocalLifetimes(styleLocalNames(named, options), options);
     const validation = validateAst(ast);
     for (const failure of validation) {
       diagnostics.error(failure.code, failure.message);
