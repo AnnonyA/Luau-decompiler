@@ -196,3 +196,40 @@ it.each(['O1g2+x3','O2g2+x5'])('recovers the original additive binding at %s and
     expect(run(result.source)).toBe(expected);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+it('corroborates qualified alias spellings only on an unshadowed field path',()=>{
+  const init={kind:'property' as const,name:'insert',object:ident('table')};
+  const decl={kind:'local' as const,names:['insert'],values:[init]};
+  const exit={kind:'return' as const,values:[ident('insert'),lit(null)]};
+  const root=chunk([decl,exit]);
+  const result=recoverDetachedLocalSpellings(root,module('table_insert'));
+  expect(result.body.statements[0]).toMatchObject({names:['table_insert']});
+  expect(result.body.statements[1]).toMatchObject({values:[ident('table_insert'),lit(null)]});
+  expect(recoverDetachedLocalSpellings(root,module('math_insert'))).toBe(root);
+  const shadow=chunk([{kind:'local',names:['table'],values:[ident('userTable')]},decl,exit]);
+  expect(recoverDetachedLocalSpellings(shadow,module('table_insert'))).toBe(shadow);
+  const replaced=chunk([{kind:'assign',targets:[ident('table')],values:[ident('userTable')]},decl,exit]);
+  expect(recoverDetachedLocalSpellings(replaced,module('table_insert'))).toBe(replaced);
+  const ambiguous=chunk([{...decl,names:['tmp']},{...exit,values:[ident('tmp')]}]);
+  expect(recoverDetachedLocalSpellings(ambiguous,module('table_insert','Insert'))).toBe(ambiguous);
+});
+
+it.each(['O1g2+x3','O2g2+x5'])('keeps the native qualified alias and return arity at %s',profile=>{
+  const r=decompile(files('qualified-alias-'+profile+'.luauc'),{opcodeEncoding:'official'});
+  if(!r.ok)throw Error(r.error);
+  expect(r.validation).toEqual([]);
+  expect(r.source).toContain('local table_insert = table.insert');
+  const vm=process.env.LUVEX_NATIVE_LUAU;
+  if(!vm)return;
+  const dir=mkdtempSync(join(tmpdir(),'luvex-detached-qualified-'));
+  try{
+    const run=(body:string)=>{
+      const file=join(dir,'test.luau');
+      writeFileSync(file,`local f=function(...)\n${body}\nend\nlocal r=table.pack(f())\nprint(r.n,r[1],r[2],r[3])`);
+      return execFileSync(vm,[file],{encoding:'utf8',timeout:5000});
+    };
+    const expected=run(files('qualified-alias.luau').toString());
+    expect(expected).toBe('3\tinitial\tnil\tnext\n');
+    expect(run(r.source)).toBe(expected);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});

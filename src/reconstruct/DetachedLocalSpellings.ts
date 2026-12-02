@@ -79,6 +79,20 @@ export function recoverDetachedLocalSpellings(ast:Chunk,module:BytecodeModule):C
     if(e.kind==='unary'&&e.op==='#'&&e.argument.kind==='identifier'&&owners.get(e.argument))
       return e.argument.name+'Length';
   }
+  function qualifiedField(e:Expression):string|undefined {
+    while(e.kind==='paren')e=e.expression;
+    const parts:string[]=[];
+    while(e.kind==='property'||e.kind==='index'){
+      if(parts.length===2)return;
+      const part=e.kind==='property'?e.name:text(e.key);
+      if(!part||!isValidIdentifier(part))return;
+      parts.unshift(part);
+      e=e.kind==='property'?e.object:e.table;
+    }
+    if(!parts.length||e.kind!=='identifier'||owners.has(e)||globalWrites.has(e.name)||
+      !['table','string','math','buffer','utf8','bit32','coroutine','task','Vector3','CFrame','Instance'].includes(e.name))return;
+    return e.name+'_'+parts.join('_');
+  }
   const loopBlocks=new Set<Block>();
   const work:unknown[]=[ast.body];
   for(let fuel=160_000;work.length&&fuel>0;--fuel){
@@ -152,9 +166,17 @@ export function recoverDetachedLocalSpellings(ast:Chunk,module:BytecodeModule):C
       d.names.length>1&&retained.has(b.name))continue;
     const hint=role(d.values[slot]!);
     if(!hint)continue;
-    const replacement=spellings.get(shape(hint));
+    const qualified=qualifiedField(d.values[slot]!);
+    const direct=spellings.get(shape(hint));
+    const prefixed=qualified?spellings.get(shape(qualified)):undefined;
+    // An already inferred exact shape can disambiguate; otherwise an
+    // unqualified and qualified spelling are equally plausible.
+    if(direct&&prefixed&&direct!==prefixed&&shape(b.name)!==shape(hint)&&shape(b.name)!==shape(qualified!))continue;
+    const useQualified=qualified&&prefixed&&
+      (shape(b.name)===shape(qualified)||(direct===undefined&&shape(b.name)===shape(hint)));
+    const replacement=useQualified?prefixed:direct;
     if(!replacement||occupied.has(replacement))continue;
-    if(shape(b.name)!==shape(hint)&&!/^(?:p|arg|val|value|result|tmp|r|item|list|data|length|size|count)\d*$/.test(b.name))continue;
+    if(!useQualified&&shape(b.name)!==shape(hint)&&!/^(?:p|arg|val|value|result|tmp|r|item|list|data|length|size|count)\d*$/.test(b.name))continue;
     eligible.set(replacement,eligible.has(replacement)?null:b);
   }
   if(!eligible.size)return ast;
