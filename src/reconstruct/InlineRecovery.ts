@@ -18,7 +18,7 @@ const evidenceOpcodes = new Set([Opcode.ADD, Opcode.SUB, Opcode.MUL, Opcode.DIV,
 
 /** Line overlap admits a candidate; it never proves that a rewrite is safe.
  * Stripped/ambiguous metadata simply leaves the original expression in place. */
-export function inlineHelperLines(module: BytecodeModule): Set<number> {
+export function inlineHelperLines(module: BytecodeModule,readOnly=false): Set<number> {
   const owners = new Map<number, Set<number>>(), bodyLines = new Map<number, Set<number>>();
   const definitions = new Map<number, number>();
   for (const proto of module.prototypes) {
@@ -28,7 +28,7 @@ export function inlineHelperLines(module: BytecodeModule): Set<number> {
     if (!proto.lineInfo) continue;
     const lines = new Set<number>();
     for (const instruction of proto.instructions) {
-      if (!evidenceOpcodes.has(instruction.opcode)) continue;
+      if (!evidenceOpcodes.has(instruction.opcode) && !(readOnly && [Opcode.GETUPVAL,Opcode.GETTABLEKS,Opcode.JUMPIF,Opcode.JUMPIFNOT].includes(instruction.opcode))) continue;
       const line = lineAt(proto, instruction.pc);
       if (line === undefined) continue;
       lines.add(line);
@@ -313,12 +313,32 @@ export function recoverInlineCalls(ast: Chunk, evidence: ReadonlySet<number>, re
     }
     if (p.kind === 'literal' && v.kind === 'literal') return Object.is(p.value,v.value);
     if (p.kind === 'unary' && v.kind === 'unary') return p.op === v.op && match(p.argument,v.argument,candidate,args);
-    if(p.kind==='if-expr' && v.kind==='if-expr') return p.branches.length===v.branches.length &&
-      match(p.test,v.test,candidate,args) && match(p.consequent,v.consequent,candidate,args) &&
-      p.branches.every((b,i)=>match(b.test,v.branches[i]!.test,candidate,args) && match(b.value,v.branches[i]!.value,candidate,args)) &&
-      match(p.alternate,v.alternate,candidate,args);
-    return p.kind === 'binary' && v.kind === 'binary' && p.op === v.op &&
-      match(p.left,v.left,candidate,args) && match(p.right,v.right,candidate,args);
+    if(p.kind==='if-expr' && v.kind==='if-expr'){
+      // CFG reconstruction may expose the same ordered tests as an
+      // elseif ladder or as a right-nested conditional expression.
+      const ladder=(e:Extract<Expression,{kind:'if-expr'}>)=>{
+        const arms:typeof e.branches=[];
+        let rest:Expression=e;
+        while(rest.kind==='if-expr'){
+          if(--budget<0||arms.length+rest.branches.length>=16)return;
+          arms.push({test:rest.test,value:rest.consequent},...rest.branches);
+          rest=unparen(rest.alternate);
+        }
+        return {arms,rest};
+      };
+      const a=ladder(p),b=ladder(v);
+      return !!a&&!!b&&a.arms.length===b.arms.length&&
+        a.arms.every((arm,i)=>match(arm.test,b.arms[i]!.test,candidate,args)&&match(arm.value,b.arms[i]!.value,candidate,args))&&
+        match(a.rest,b.rest,candidate,args);
+    }
+    if(p.kind!=='binary'||v.kind!=='binary')return false;
+    if(p.op===v.op)return match(p.left,v.left,candidate,args)&&match(p.right,v.right,candidate,args);
+    // The two order spellings dispatch the same VM operation with the
+    // same operands. Only exact primitive numeric proofs may be commuted:
+    // never reorder the evaluation of opaque or metamethod-backed inputs.
+    const reverse=p.op==='<'?'>':p.op==='>'?'<':p.op==='<='?'>=':p.op==='>='?'<=':undefined;
+    return reverse===v.op&&numeric(v.left)&&numeric(v.right)&&
+      match(p.left,v.right,candidate,args)&&match(p.right,v.left,candidate,args);
   }
   const replacements = new Map<object,object>();
   function continues(body: Block): boolean {

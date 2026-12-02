@@ -19,7 +19,14 @@ for (const entry of manifest.entries) {
     expect(result.validation).toEqual([]);
     expect(result.diagnostics.filter(item => item.severity === 'error')).toEqual([]);
     expect([...analyzeBindings(result.ast.body).globals].sort()).toEqual(['debug', 'print', 'select', 'setmetatable', 'table']);
-    expect(result.source).not.toContain('--!optimize');
+    // This sealed control must never require re-inlining a helper.
+    // Original O0 mode replay is not evidence of a reconstructed inline
+    // call; no optimized mode is permitted for an O0 native artifact.
+    if(entry.profile.startsWith('O0')) {
+      expect(result.source).not.toMatch(/^--!optimize [12]/m);
+    } else {
+      expect(result.source).not.toContain('--!optimize');
+    }
   });
 }
 it('recovers the authored scalar regions only when the option permits them', () => {

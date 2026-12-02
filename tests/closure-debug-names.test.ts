@@ -3,6 +3,7 @@ import {expect,it} from 'vitest';
 import {decompile} from '../src/decompile.ts';
 import {analyzeBindings} from '../src/analysis/Bindings.ts';
 import {printWithoutCallBoundaries} from './helpers.ts';
+import {printLuau} from '../src/print/LuauPrinter.ts';
 import type {AstNode, Expression, FunctionDeclaration, FunctionExpression} from '../src/ast/Ast.ts';
 it.each([0,1,2])('protects a prototype name from earlier fallback temporaries at O%s',level=>{
   const bytes=readFileSync(new URL(`./fixtures/rewrites/reassigned-function-name-O${level}.luauc`,import.meta.url));
@@ -23,8 +24,14 @@ it.each([0,1,2])('protects a prototype name from earlier fallback temporaries at
   const named=bindings.find(binding=>binding.declaration.kind==='function-decl'&&binding.name==='result');
   expect(named).toBeDefined();
   for(const call of calls)expect(bindings.find(binding=>binding.reads.some(read=>read.node===call.args[0]))).toBe(named);
-  // O0 reaches debug.info through GETTABLEKS; retain both indirect CALLs.
-  if(level===0)expect(result.source.match(/\(debug\.info\)\(result, "n"\)/g)).toHaveLength(2);
+  // O0 reaches debug.info through GETTABLEKS. The portable printer
+  // must keep both indirect CALLs; a certified mode can enforce the
+  // same native lookup while printing the original ungrouped callee.
+  if(level===0){
+    expect(printLuau(result.ast).match(/\(debug\.info\)\(result, "n"\)/g)).toHaveLength(2);
+    expect(result.source).toMatch(/^--!optimize 0\n/);
+    expect(result.source.match(/debug\.info\(result, "n"\)/g)).toHaveLength(2);
+  }
 });
 
 // The immutable originals first exposed a pre-existing debug-name regression.

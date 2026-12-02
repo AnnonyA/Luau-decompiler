@@ -328,5 +328,5 @@ function containsFunction(body: Block): boolean {
 
 function comparable(value: unknown): string {
   return JSON.stringify(value, (key, child: unknown) =>
-    ['closureIdentity', 'creationSite', 'evaluation', 'debugName', 'line', 'paramTypes', 'returnType'].includes(key) ? undefined : child);
+    ['closureIdentity', 'creationSite', 'evaluation', 'debugName', 'line', 'paramTypes', 'returnType', 'nativeExit', 'nativeFixedExit', 'nativeInlinePrimitiveGuard', 'nativeBranchReturn', 'nativeWrite'].includes(key) ? undefined : child);
 }

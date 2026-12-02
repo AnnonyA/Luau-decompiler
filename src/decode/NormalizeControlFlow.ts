@@ -1,3 +1,4 @@
+import {hasUnoptimizedLayout} from "./SourceCompilerMode.js";
 import { isReservedKeyword } from "../reconstruct/Naming.js";
 import { findNaturalLoops, type NaturalLoop } from "../cfg/NaturalLoops.js";
 import { computeDominators, computePostDominators } from "../cfg/Dominators.js";
@@ -26,9 +27,12 @@ export function normalizationSource(prototype: Prototype): Prototype {
 
 /** Keep the decoder and public disassembly faithful to the supplied bytes. */
 export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
+  const retainValueGuards=hasUnoptimizedLayout(module);
   const prototypes = module.prototypes.map(prototype => {
     const source = hasUnusableLocalDebugInfo(prototype) ? { ...prototype, locals: [] } : prototype;
-    const compact = normalizePrototype(source, module.prototypes);
+    const allowSourceGuards = source.lineInfo !== undefined && source.feedback.length === 0 && layoutControlFlow(source) === source;
+    const retained = new Set<number>();
+    const compact = normalizePrototype(source, module.prototypes, false, allowSourceGuards ? retained : undefined,retainValueGuards);
     const laidOut = layoutControlFlow(compact);
     const normalizedLayout = laidOut === compact ? compact : normalizePrototype(laidOut, module.prototypes);
     const laidOutNormalized = laidOut !== compact && normalizedLayout.locals.length === 0 && normalizedLayout.feedback.length === 0 &&
@@ -2441,7 +2445,7 @@ function successors(insn: DecodedInstruction, next: number | undefined, decision
 
 // An executable-edge constant propagation. Incoming states only lose facts as
 // additional predecessors become executable; unknown branches retain both arms.
-function constantsAt(proto: Prototype): Map<number, Facts> {
+function constantsAt(proto: Prototype, retain?: ReadonlySet<number>): Map<number, Facts> {
   const insns = proto.instructions, byPc = new Map(insns.map((insn, index) => [insn.pc, index]));
   // An unreachable numeric step can still carry a preparation's structural
   // exit through a locally constant guard. Analyze those marker paths with
@@ -2458,7 +2462,7 @@ function constantsAt(proto: Prototype): Map<number, Facts> {
     const pc = work[cursor++]!; queued.delete(pc);
     const index = byPc.get(pc)!;
     const insn = insns[index]!, state = new Map(incoming.get(pc)!);
-    const decision = branchOf(insn, state, proto);
+    const decision = retain?.has(pc) ? undefined : branchOf(insn, state, proto);
     transfer(insn, state, proto, captured);
     for (const target of successors(insn, insns[index + 1]?.pc, decision)) {
       if (!byPc.has(target)) continue;
@@ -2555,16 +2559,603 @@ function deadResults(proto: Prototype, insns: DecodedInstruction[], facts: Map<n
   return budget < 0 ? new Set() : dead;
 }
 
-function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], allocationSuffixesOnly = false): Prototype {
+/** A physically emitted literal-true guard may have a full dormant
+ * alternate. Keep it only when both original structured intervals can
+ * enter through this exact native test and can leave only via their
+ * normal shared continuation (or a physical fixed RETURN). */
+function retainNativeLiteralAlternates(proto:Prototype,prototypes:readonly Prototype[],facts:Map<number,Facts>,keep:Set<number>,keepCompound=false):void{
+  const ops=proto.instructions,at=new Map(ops.map((op,i)=>[op.pc,i])),incoming=new Map<number,number[]>();
+  if(ops.length>20_000||!proto.lineInfo||proto.feedback.length)return;
+  for(let i=0;i<ops.length;i++){
+    const o=ops[i]!;
+    for(const next of successors(o,ops[i+1]?.pc)){
+      const list=incoming.get(next)??[];list.push(o.pc);incoming.set(next,list);
+    }
+  }
+  const refs=new Set(ops.flatMap(op=>op.capture?.type===CaptureType.REF?[op.capture.source]:[]));
+  const refBefore=new Map<string,boolean>();
+  function reachesOpenReference(pc:number,reg:number):boolean{
+    if(!refs.has(reg))return false;
+    const key=pc+":"+reg,memo=refBefore.get(key);
+    if(memo!==undefined)return memo;
+    const seen=new Set<number>(),todo=[...incoming.get(pc)??[]];
+    let unsafe=false;
+    while(todo.length){
+      const n=todo.pop()!;
+      if(seen.has(n))continue;
+      seen.add(n);
+      const op=ops[at.get(n)??-1];
+      if(!op||seen.size>2048||op.capture?.type===CaptureType.REF&&op.capture.source===reg){
+        unsafe=true;break;
+      }
+      // Closing at or below the lane establishes a fresh VM cell on
+      // this path. Later unrelated register reuse cannot reach the guard.
+      if(op.opcode!==Opcode.CLOSEUPVALS||op.a>reg)todo.push(...incoming.get(n)??[]);
+    }
+    refBefore.set(key,unsafe);return unsafe;
+  }
+  // Track possibly open VM top, not a common base. A preserving guard
+  // must never move an opposing path's pack into the shared continuation.
+  const mayOpen=new Map<number,boolean>([[ops[0]!.pc,false]]),pending=[ops[0]!.pc];
+  const openOut=new Set<number>();
+  for(let q=0;q<pending.length;q++){
+    const pc=pending[q]!,i=at.get(pc);
+    if(i===undefined)continue;
+    const op=ops[i]!,before=mayOpen.get(pc)===true;
+    const after=op.call?op.call.resultCount==="multret":op.opcode===Opcode.GETVARARGS?op.b===0:
+      op.opcode===Opcode.SETLIST&&op.c===0?false:before;
+    if(after)openOut.add(pc);
+    for(const next of successors(op,ops[i+1]?.pc)){
+      const prior=mayOpen.get(next);
+      if(prior===undefined||after&&!prior){mayOpen.set(next,after);pending.push(next);}
+    }
+  }
+  const scalarOps=new Set([Opcode.LOADNIL,Opcode.LOADB,Opcode.LOADN,Opcode.LOADK,Opcode.LOADKX,
+    Opcode.MOVE,Opcode.NOT,Opcode.MINUS,Opcode.ADD,Opcode.SUB,Opcode.MUL]);
+  function scalarPrelude(test:DecodedInstruction,index:number,line:number):number|undefined{
+    // A known test copied from earlier state is not evidence for a source
+    // statement here. Walk independently from each test operand back to
+    // its exact same-line closed scalar computation.
+    if(!proto.locals.length||!test.uses.length||test.uses.length>2)return;
+    const need=new Set(test.uses),seen=new Set<number>();
+    let first=index;
+    for(let k=index-1;k>=0&&index-k<=16&&need.size;k--){
+      const op=ops[k]!,state=facts.get(op.pc);
+      if(lineAt(proto,op.pc)!==line||op.jumpTarget!==undefined||!scalarOps.has(op.opcode)||
+         op.defs.length!==1||!state||resultOf(op,state,proto)===unknown)return;
+      if(!need.delete(op.a))return;
+      for(const r of op.uses)need.add(r);
+      seen.add(op.a);first=k;
+    }
+    if(need.size||first===index)return;
+    for(let j=first+1;j<=index;j++)
+      if(incoming.get(ops[j]!.pc)?.some(pc=>pc!==ops[j-1]!.pc))return;
+    if(proto.locals.some(l=>seen.has(l.register)&&l.startPc<=test.pc&&l.endPc>ops[first]!.pc))return;
+    return Math.min(...seen);
+  }
+  /** The operand setup of a source guard may be a same-line short-
+   * circuit expression. Prove its result from an empty register state,
+   * not from a value left by an enclosing branch or loop. */
+  function scalarDag(test:DecodedInstruction,last:number,line:number,expected:boolean):number|undefined{
+    if(!test.uses.length||test.uses.length>2)return;
+    let first=last;
+    while(first>0&&lineAt(proto,ops[first-1]!.pc)===line){
+      if(last-first===24)return;
+      first--;
+    }
+    if(first===last||!ops.slice(first,last).some(op=>op.jumpTarget!==undefined))return;
+    const lower=ops[first]!.pc;
+    const defs=new Set<number>(), emptyRefs=new Set<number>();
+    for(let j=first;j<=last;j++){
+      const op=ops[j]!;
+      if(j>first&&incoming.get(op.pc)?.some(pc=>pc<lower||pc>=op.pc))return;
+      if(j===last)break;
+      // Forward in-packet control only: no VM interrupt, close, hidden
+      // pack lane, writes outside the packet, or native helper call.
+      if(successors(op,ops[j+1]?.pc).some(pc=>pc<=op.pc||pc>test.pc||!at.has(pc)))return;
+      if(op.jumpTarget!==undefined){
+        if(![Opcode.JUMP,Opcode.JUMPIF,Opcode.JUMPIFNOT,Opcode.JUMPIFEQ,Opcode.JUMPIFNOTEQ,
+          Opcode.JUMPIFLE,Opcode.JUMPIFLT,Opcode.JUMPIFNOTLE,Opcode.JUMPIFNOTLT,Opcode.LOADB].includes(op.opcode))return;
+      }else if(!scalarOps.has(op.opcode)&&op.opcode!==Opcode.DIV)return;
+      if(op.defs.length>1)return;
+      for(const r of op.defs)defs.add(r);
+    }
+    if(!defs.size||proto.locals.some(l=>defs.has(l.register)&&l.startPc<=test.pc&&l.endPc>lower))return;
+    // Register numbers can have earlier unrelated owners. Walk incoming raw
+    // edges backward for the few shadowed slots, cutting a path only at
+    // a physically witnessed close of that cell.
+    const refSlots=new Set(ops.flatMap(op=>op.capture?.type===CaptureType.REF?[op.capture.source]:[]));
+    for(const reg of defs){
+      if(!refSlots.has(reg))continue;
+      const todo=[...incoming.get(lower)??[]], seen=new Set<number>();
+      while(todo.length){
+        const pc=todo.pop()!;
+        if(seen.has(pc))continue;
+        seen.add(pc);if(seen.size>2048)return;
+        const op=ops[at.get(pc)??-1];
+        if(!op||op.capture?.type===CaptureType.REF&&op.capture.source===reg)return;
+        if(op.opcode!==Opcode.CLOSEUPVALS||op.a>reg)todo.push(...incoming.get(pc)??[]);
+      }
+    }
+    if(!proto.locals.length){
+      // With stripped binding evidence, every packet register must be
+      // dead after the guard in both arms until its next physical write.
+      // Treat any unknown-top consumer as reading its full input lane.
+      for(const reg of defs){
+        const todo=successors(test,ops[last+1]?.pc), seen=new Set<number>();
+        while(todo.length){
+          const pc=todo.pop()!;
+          if(seen.has(pc))continue;
+          seen.add(pc);if(seen.size>512)return;
+          const index=at.get(pc),op=index===undefined?undefined:ops[index];
+          if(!op||index===undefined)return;
+          const consumesOpen=op.call?.argumentCount==="multret"||
+            op.opcode===Opcode.RETURN&&op.b===0||op.opcode===Opcode.SETLIST&&op.c===0;
+          const base=op.opcode===Opcode.SETLIST?op.b:op.a;
+          if(op.uses.includes(reg)||op.capture?.type!==CaptureType.UPVAL&&op.capture?.source===reg||
+             consumesOpen&&reg>=base)return;
+          if(!op.defs.includes(reg))todo.push(...successors(op,ops[index+1]?.pc));
+        }
+      }
+    }
+    const pure=new Map<number,Scalar>();
+    let j=first;
+    for(let budget=last-first+1;budget>0;budget--){
+      const op=ops[j]!;
+      if(j===last)return branchOf(test,pure,proto)===expected?Math.min(...defs):undefined;
+      if(op.uses.some(r=>!pure.has(r)))return;
+      const decision=branchOf(op,pure,proto);
+      if(op.jumpTarget!==undefined&&!unconditional(op)&&decision===undefined)return;
+      if(op.opcode===Opcode.DIV){
+        const b=pure.get(op.b),c=pure.get(op.c);
+        if(typeof b!=="number"||typeof c!=="number")return;
+        pure.set(op.a,b/c);
+      }else{
+        if(op.defs.length&&resultOf(op,pure,proto)===unknown)return;
+        transfer(op,pure,proto,emptyRefs);
+      }
+      const to=successors(op,ops[j+1]?.pc,decision)[0];
+      if(to===undefined)return;
+      const k=at.get(to);
+      if(k===undefined||k<=j||k>last)return;
+      j=k;
+    }
+    return;
+  }
+  // On a certified never-executed arm, a read-only capture of an outer
+  // stack cell is evidence for the original lexical source, not an
+  // active write to that cell. A child can forward the cell to another
+  // function: prove the entire capture chain before widening the CFG.
+  type CaptureOwner={child:Prototype;slot:number};
+  const captureCache=new Map<Prototype,Map<number,CaptureOwner>>();
+  function captureOwners(owner:Prototype):Map<number,CaptureOwner>{
+    if(captureCache.has(owner))return captureCache.get(owner)!;
+    const result=new Map<number,CaptureOwner>();
+    captureCache.set(owner,result);
+    const code=owner.instructions;
+    if(code.length>20_000)return result;
+    for(let n=0;n<code.length;n++){
+      const create=code[n]!,constant=owner.constants[create.d];
+      const id=create.opcode===Opcode.NEWCLOSURE?owner.childProtoIds[create.d]:
+        create.opcode===Opcode.DUPCLOSURE&&constant?.kind==="closure"?constant.protoId:undefined;
+      const child=id===undefined?undefined:prototypes[id];
+      if(!child||!child.numUpvalues)continue;
+      const records=code.slice(n+1,n+1+child.numUpvalues);
+      if(records.length!==child.numUpvalues||records.some(insn=>insn.opcode!==Opcode.CAPTURE||!insn.capture))continue;
+      for(const [slot,cap] of records.entries())result.set(cap.pc,{child,slot});
+      n+=records.length;
+    }
+    return result;
+  }
+  const readCache=new Map<string,boolean>();
+  function readOnly(owner:Prototype,slot:number,depth:number):boolean{
+    if(depth>16||owner.instructions.length>20_000||slot<0||slot>=owner.numUpvalues)return false;
+    const key=owner.id+":"+slot, prior=readCache.get(key);
+    if(prior!==undefined)return prior;
+    if(readCache.size>=512)return false;
+    readCache.set(key,false); // cycles or malformed forwarders are not proved
+    for(const op of owner.instructions){
+      if(op.opcode===Opcode.SETUPVAL&&op.b===slot)return false;
+      if(op.capture?.type!==CaptureType.UPVAL||op.capture.source!==slot)continue;
+      const nested=captureOwners(owner).get(op.pc);
+      if(!nested||!readOnly(nested.child,nested.slot,depth+1))return false;
+    }
+    readCache.set(key,true);
+    return true;
+  }
+  for(let i=1;i+3<ops.length&&keep.size<96;i++){
+    const prev=ops[i-1]!,test=ops[i]!;
+    if(keep.has(test.pc))continue;
+    const alt=at.get(test.jumpTarget??-1),line=lineAt(proto,test.pc);
+    const decision=branchOf(test,facts.get(test.pc)??new Map(),proto);
+    if(decision===undefined||!line||mayOpen.get(test.pc)!==false||
+       alt===undefined||alt<=i+1||(lineAt(proto,ops[alt]!.pc)??0)<=line)continue;
+    const nextLine=lineAt(proto,ops[i+1]!.pc)??0, compound=nextLine===line;
+    if(compound?(!keepCompound||!decision||!proto.locals.length):nextLine<=line)continue;
+    const literal=prev.opcode===Opcode.LOADB&&prev.c===0&&
+      (test.opcode===Opcode.JUMPIFNOT||test.opcode===Opcode.JUMPIF)&&test.a===prev.a&&
+      lineAt(proto,prev.pc)===line&&!incoming.get(test.pc)?.some(pc=>pc!==prev.pc);
+    const scratch=literal?prev.a:scalarPrelude(test,i,line)??scalarDag(test,i,line,decision);
+    if(scratch===undefined)continue;
+    if(compound){
+      // An early predicate with a constant true jump may short-circuit
+      // a longer source condition. Keep only same-line, single-entry
+      // packets whose last comparison has the identical false route.
+      // No unknown-top transfer or write to a live lexical cell occurs
+      // in the condition, including an earlier surviving REF capture.
+      let body=i+1;
+      while(body<alt&&body-i<=24&&lineAt(proto,ops[body]!.pc)===line)body++;
+      const last=ops[body-1]!,entry=ops[i+1]!.pc,bodyPc=ops[body]?.pc;
+      if(body>=alt||body-i>24||bodyPc===undefined||
+         (lineAt(proto,bodyPc)??0)<=line||last.jumpTarget!==test.jumpTarget||
+         unconditional(last)||last.opcode===Opcode.LOADB||last.call)continue;
+      const own=ops.slice(i+1,body).every((op,k)=>{
+        if(incoming.get(op.pc)?.some(pc=>pc!==test.pc&&(pc<entry||pc>=op.pc))||
+           op.defs.some(r=>r<scratch||reachesOpenReference(entry,r)||proto.locals.some(l=>l.register===r&&l.startPc<=op.pc&&l.endPc>op.pc))||
+           op.capture||op.opcode===Opcode.CLOSEUPVALS||op.opcode===Opcode.SETUPVAL||op.opcode===Opcode.SETGLOBAL||
+           op.opcode===Opcode.SETLIST||op.opcode===Opcode.COVERAGE||op.opcode===Opcode.RETURN||
+           op.opcode===Opcode.JUMPX||op.call?.argumentCount==="multret"||op.call?.resultCount==="multret"||
+           op.opcode===Opcode.GETVARARGS&&op.b===0)return false;
+        return successors(op,ops[i+2+k]?.pc).every(pc=>
+          pc===test.jumpTarget||pc>op.pc&&pc<=bodyPc);
+      });
+      if(!own)continue;
+    }
+    const skip=ops[alt-1]!;
+    const explicit=skip.opcode===Opcode.JUMP||skip.opcode===Opcode.JUMPX;
+    const candidate=explicit?at.get(skip.jumpTarget??-1):undefined;
+    const split=candidate!==undefined&&candidate>alt;
+    // With no lexical alternate, falling through to the raw branch
+    // target is the shared continuation. A backward/nonlocal terminal
+    // transfer isn't a substitute for a witnessed source endpoint.
+    if(explicit&&!split)continue;
+    const end=split?candidate:alt;
+    if(end-i>900||split&&(end<=alt+1||(lineAt(proto,ops[end]!.pc)??0)<=(lineAt(proto,ops[alt]!.pc)??0)))continue;
+    const left=ops[i+1]!.pc,right=ops[alt]!.pc,exit=ops[end]!.pc;
+    let closed=true;
+    for(let j=i+1;j<end;j++){
+      const op=ops[j]!,first=j<alt?left:right,last=j<alt?right:exit,max=ops[j+1]?.pc;
+      const source=lineAt(proto,op.pc);
+      if(!source||source<line||incoming.get(op.pc)?.some(pc=>pc!==test.pc&&(pc<first||pc>=last))||
+         successors(op,max).some(pc=>pc===exit?openOut.has(op.pc):pc<first||pc>=last)||
+         op.opcode===Opcode.RETURN&&op.b===0||
+         op.opcode===Opcode.CLOSEUPVALS&&op.a<scratch){
+        closed=false;break;
+      }
+      if(op.capture?.type===CaptureType.REF&&op.capture.source<scratch){
+        const dormant=split?(j<alt)===decision:decision;
+        const owned=dormant?captureOwners(proto).get(op.pc):undefined;
+        if(!owned||!readOnly(owned.child,owned.slot,0)){closed=false;break;}
+      }
+    }
+    if(closed)keep.add(test.pc);
+  }
+}
+/** Keep a compiler-emitted source decision only in a distinct-line,
+ * forward single-entry region whose arms converge normally. No loop entry,
+ * capture, allocation, field mutation or open VM top may participate. */
+function sourceGuards(proto:Prototype, facts:ReadonlyMap<number,Facts>, retained:Set<number>):void {
+  const ops=proto.instructions;
+  if(ops.length>20_000)return;
+  const idx=new Map(ops.map((op,i)=>[op.pc,i]));
+  const incoming=new Map<number,number[]>();
+  const loopIntervals:Array<[number,number]>=[];
+  let hasOpenList=false;
+  for(const [i,op] of ops.entries()){
+    for(const to of successors(op,ops[i+1]?.pc)){
+      const parents=incoming.get(to)??[];
+      parents.push(op.pc);
+      incoming.set(to,parents);
+      if(to<=op.pc){if(loopIntervals.length>=64)return;loopIntervals.push([to,op.pc]);}
+    }
+    // If a table constructor stretches across a decision, keep the
+    // existing lowering; field insertion order may itself be observable.
+    if(op.opcode===Opcode.SETLIST&&op.c===0)hasOpenList=true;
+  }
+  // A physically emitted false statement guard is stronger evidence than
+  // value propagation. Its entire empty-runtime arm can survive only if
+  // every native entry and exit stays in the same witnessed source region.
+  for(const [i,guard] of ops.entries()){
+    if(retained.size>=24)break;
+    if((guard.opcode!==Opcode.JUMPIFNOT&&guard.opcode!==Opcode.JUMPIF)||i<1||guard.jumpTarget===undefined)continue;
+    const previous=ops[i-1]!,alternate=idx.get(guard.jumpTarget),line=lineAt(proto,guard.pc);
+    if(previous.opcode!==Opcode.LOADB||previous.c!==0||previous.a!==guard.a||
+       Boolean(previous.b)!==(guard.opcode===Opcode.JUMPIF)||
+       previous.pc+previous.width!==guard.pc||!line||lineAt(proto,previous.pc)!==line||
+       alternate===undefined||alternate<=i+1||alternate-i>128||(lineAt(proto,ops[alternate]!.pc)??0)<=line||
+       incoming.get(guard.pc)?.some(pc=>pc!==previous.pc)||
+       loopIntervals.some(([a,b])=>guard.pc>=a&&guard.pc<=b))continue;
+    let last=alternate;
+    const skip=ops[alternate-1]!;
+    if((skip.opcode===Opcode.JUMP||skip.opcode===Opcode.JUMPX)&&skip.jumpTarget!==undefined&&skip.jumpTarget>guard.jumpTarget){
+      const join=idx.get(skip.jumpTarget);
+      if(join===undefined||join-alternate>48||join-i>128||
+         (lineAt(proto,ops[join]!.pc)??0)<=(lineAt(proto,ops[alternate]!.pc)??0))continue;
+      last=join;
+    }
+    const begin=ops[i+1]!.pc,end=ops[last]!.pc;
+    let inside=false,valid=true;
+    for(let j=i+1;j<last;j++){
+      const op=ops[j]!,localLine=lineAt(proto,op.pc);
+      if(!localLine||localLine<line||incoming.get(op.pc)?.some(pc=>pc!==guard.pc&&(pc<begin||pc>=end))||
+         op.jumpTarget!==undefined&&(op.jumpTarget<begin||op.jumpTarget>end||
+           last!==alternate&&op!==skip&&(j<alternate?op.jumpTarget>guard.jumpTarget:op.jumpTarget<guard.jumpTarget))||
+         op.opcode===Opcode.SETGLOBAL||op.opcode===Opcode.SETUPVAL||op.opcode===Opcode.CAPTURE||
+         op.opcode===Opcode.NEWCLOSURE||op.opcode===Opcode.DUPCLOSURE||
+         op.opcode===Opcode.CLOSEUPVALS||op.opcode===Opcode.SETLIST&&op.c===0){
+        valid=false;break;
+      }
+      inside||=localLine>line;
+    }
+    if(valid&&inside)retained.add(guard.pc);
+  }
+  if(hasOpenList)return;
+  const closed=new Set([Opcode.MOVE,Opcode.LOADNIL,Opcode.LOADB,Opcode.LOADN,Opcode.LOADK,Opcode.LOADKX,
+    Opcode.GETUPVAL,Opcode.GETIMPORT,Opcode.GETGLOBAL,Opcode.NOT]);
+  for(const [i,guard] of ops.entries()){
+    if(retained.size>=64)break;
+    const target=guard.jumpTarget===undefined?undefined:idx.get(guard.jumpTarget);
+    if(target===undefined||target<i+2||target-i>48||guard.jumpTarget!<=guard.pc||
+       branchOf(guard,facts.get(guard.pc)??new Map(),proto)===undefined||
+       loopIntervals.some(([a,b])=>guard.pc>=a&&guard.pc<=b))continue;
+    const next=ops[i+1], firstElse=ops[target], lastThen=ops[target-1];
+    const line=lineAt(proto,guard.pc), inner=next&&lineAt(proto,next.pc);
+    if(!line||!inner||inner<=line||!firstElse||!lastThen)continue;
+    let finish=target;
+    if(lastThen.opcode===Opcode.JUMP&&lastThen.jumpTarget!==undefined){
+      const end=idx.get(lastThen.jumpTarget);
+      if(end===undefined||end<=target||end-i>48||(lineAt(proto,firstElse.pc)??0)<=line)continue;
+      finish=end;
+    }
+    const legal=ops.slice(i+1,finish).every((op,k)=>{
+      const pos=i+1+k, pred=ops[pos-1]!;
+      if(incoming.get(op.pc)?.some(pc=>pc!==pred.pc&&!(pos===target&&pc===guard.pc)))return false;
+      if(op===lastThen&&finish!==target)return op.opcode===Opcode.JUMP;
+      if(op.jumpTarget!==undefined)return false;
+      return (op.call!==undefined&&op.call.argumentCount!=="multret"&&op.call.resultCount!=="multret")||
+        closed.has(op.opcode);
+    });
+    if(!legal||loopIntervals.some(([a,b])=>a<ops[finish]!.pc&&b>guard.pc))continue;
+    retained.add(guard.pc);
+  }
+}
+
+interface NativeDeclaredValueGuard {register:number;joinPc:number}
+const nativeDeclaredValueGuards=new WeakMap<Prototype,Map<number,NativeDeclaredValueGuard>>();
+export function nativeDeclaredValueGuard(prototype:Prototype,guardPc:number):NativeDeclaredValueGuard|undefined{
+  return nativeDeclaredValueGuards.get(normalizationSource(prototype))?.get(guardPc);
+}
+
+/** Keep the actual source-level lazy value in a physically witnessed
+ * O0 packet. The conditional tests its own single result register and
+ * may skip a closed, same-line right-operand calculation. Do not make a
+ * new source expression from folded-through or unrelated locals. */
+function retainNativeLazyValueGuards(proto:Prototype,facts:Map<number,Facts>,keep:Set<number>,sourceValues:Set<number>):void{
+  const ops=proto.instructions;
+  if(!proto.lineInfo||proto.feedback.length||ops.length>18_000)return;
+  const idx=new Map(ops.map((op,i)=>[op.pc,i]));
+  const pred=new Map<number,number[]>();
+  const refs=new Set<number>(),constructor=new Map<number,number>();
+  const protectedStarts=new Int32Array(ops.length+1);
+  for(const [i,op] of ops.entries()){
+    // An open SETLIST demands the table's original VM top in the same
+    // constructor. New decisions inside that interval can cause a field
+    // allocation to materialize separately before the open tail.
+    if(op.opcode===Opcode.SETLIST&&op.c===0){
+      const begin=constructor.get(op.a);
+      if(begin===undefined)return;
+      protectedStarts[begin]!++;protectedStarts[i+1]!--;
+    }
+    for(const reg of op.defs)constructor.delete(reg);
+    if(op.opcode===Opcode.NEWTABLE||op.opcode===Opcode.DUPTABLE)constructor.set(op.a,i);
+    if(op.capture?.type===CaptureType.REF)refs.add(op.capture.source);
+    for(const pc of successors(op,ops[i+1]?.pc)){
+      const old=pred.get(pc)??[];old.push(op.pc);pred.set(pc,old);
+    }
+  }
+  const protectedPc=new Uint8Array(ops.length);
+  for(let i=0,active=0;i<ops.length;i++){active+=protectedStarts[i]!;protectedPc[i]=active>0?1:0;}
+  const scalar=new Set([Opcode.LOADB,Opcode.LOADNIL,Opcode.LOADN,Opcode.LOADK,Opcode.LOADKX,Opcode.MOVE,
+    Opcode.NOT,Opcode.MINUS,Opcode.ADD,Opcode.SUB,Opcode.MUL,Opcode.DIV,Opcode.MOD,Opcode.POW,Opcode.IDIV,
+    Opcode.AND,Opcode.OR,Opcode.CONCAT]);
+  const control=new Set([Opcode.JUMP,Opcode.JUMPIF,Opcode.JUMPIFNOT,Opcode.JUMPIFEQ,Opcode.JUMPIFNOTEQ,
+    Opcode.JUMPIFLE,Opcode.JUMPIFLT,Opcode.JUMPIFNOTLE,Opcode.JUMPIFNOTLT,
+    Opcode.JUMPXEQKNIL,Opcode.JUMPXEQKB,Opcode.JUMPXEQKN,Opcode.JUMPXEQKS]);
+  const readOps=new Set([Opcode.GETGLOBAL,Opcode.GETUPVAL,Opcode.GETTABLE,Opcode.GETTABLEKS,Opcode.GETTABLEN,Opcode.LENGTH]);
+  function valueOp(op:DecodedInstruction,result:number):boolean {
+    if(scalar.has(op.opcode)||control.has(op.opcode)||readOps.has(op.opcode))return true;
+    return op.opcode===Opcode.CALL&&op.a>=result&&
+      typeof op.call?.argumentCount==="number"&&op.call.argumentCount<=6&&op.call.resultCount===1;
+  }
+  function consumes(reg:number,end:number):boolean{
+    const next=[end],seen=new Set<number>();
+    while(next.length&&seen.size<48){
+      const j=next.pop()!,op=ops[j]!;
+      if(seen.has(j)||j<end||j>end+64)continue;
+      seen.add(j);
+      if(op.uses.includes(reg)){
+        // A guarded callee occupies the physical CALL base rather than
+        // a source value argument. The printer's separate boundary mode
+        // owns this packet; do not turn it into a value selection.
+        if(op.call&&op.a===reg)continue;
+        return true;
+      }
+      if(op.defs.includes(reg)||op.call?.argumentCount==="multret"||op.opcode===Opcode.GETVARARGS&&op.b===0)continue;
+      for(const dst of successors(op,ops[j+1]?.pc)){
+        const k=idx.get(dst);
+        if(k!==undefined&&k>j)next.push(k);
+      }
+    }
+    return false;
+  }
+  const authored=(reg:number,index:number):boolean=>{
+    const join=ops[index]!.pc;
+    return proto.locals.some(l=>l.register===reg&&l.startPc===join&&l.endPc>join);
+  };
+  function keepAuthored(reg:number,join:number,first:number,guardPc:number){
+    if(!authored(reg,join))return;
+    const claims=nativeDeclaredValueGuards.get(proto)??new Map<number,NativeDeclaredValueGuard>();
+    claims.set(guardPc,{register:reg,joinPc:ops[join]!.pc});
+    nativeDeclaredValueGuards.set(proto,claims);
+    for(let j=first;j<join;j++){
+      const op=ops[j]!;
+      if(op.defs.length)sourceValues.add(op.pc);
+    }
+  }
+  // A physically present conditional expression has two independent
+  // producers for one scratch result. Do not infer an alternative from
+  // differing operands or from a shared external write.
+  function diamond(test:DecodedInstruction,i:number,alt:number,line:number):boolean{
+    const jump=ops[alt-1]!;
+    if(jump.opcode!==Opcode.JUMP||jump.jumpTarget===undefined)return false;
+    const join=idx.get(jump.jumpTarget);
+    if(join===undefined||join<=alt||join-i>44||alt<=i+2||protectedPc.slice(i,join).some(Boolean))return false;
+    const left=ops[alt-2]!,right=ops[join-1]!,result=left.defs[0];
+    if(result===undefined||result<proto.numParams||refs.has(result)||left.defs.length!==1||right.defs.length!==1||
+       right.defs[0]!==result||!valueOp(left,result)||!valueOp(right,result)||
+       left.jumpTarget!==undefined||right.jumpTarget!==undefined||!consumes(result,join)&&!authored(result,join))return false;
+    const start=ops[i+1]!.pc,mid=ops[alt]!.pc,end=ops[join]!.pc;
+    const writes=new Set<number>();
+    for(let j=i+1;j<join;j++){
+      const op=ops[j]!,first=j<alt?start:mid,last=j<alt?mid:end;
+      if(lineAt(proto,op.pc)!==line||pred.get(op.pc)?.some(pc=>pc!==test.pc&&(pc<first||pc>=last))||
+         !valueOp(op,result)||op.defs.some(reg=>reg<result||refs.has(reg))||
+         successors(op,ops[j+1]?.pc).some(pc=>pc<=op.pc||pc!==end&&(pc<first||pc>=last)))return false;
+      for(const reg of op.defs)writes.add(reg);
+    }
+    // Result allocation begins at the join. An overlapping, existing
+    // debug local is not a fresh conditional-value slot.
+    if(proto.locals.some(local=>writes.has(local.register)&&local.startPc<=test.pc&&local.endPc>test.pc))return false;
+    keepAuthored(result,join,i+1,test.pc);
+    return true;
+  }
+  let added=0;
+  for(let i=1;i+1<ops.length&&added<180;i++){
+    const guard=ops[i]!,prior=ops[i-1]!;
+    if(keep.has(guard.pc)||guard.opcode!==Opcode.JUMPIF&&guard.opcode!==Opcode.JUMPIFNOT||
+       branchOf(guard,facts.get(guard.pc)??new Map(),proto)===undefined)continue;
+    const end=idx.get(guard.jumpTarget??-1),line=lineAt(proto,guard.pc);
+    if(end===undefined||end<=i+1||end-i>32||!line||lineAt(proto,ops[i+1]!.pc)!==line||
+       protectedPc.slice(i-1,end).some(Boolean))continue;
+    if(diamond(guard,i,end,line)){keep.add(guard.pc);added++;continue;}
+    if(guard.a<proto.numParams||refs.has(guard.a)||prior.a!==guard.a||prior.defs.length!==1||
+       !scalar.has(prior.opcode)||prior.jumpTarget!==undefined||pred.get(guard.pc)?.some(pc=>pc!==prior.pc)||
+       lineAt(proto,prior.pc)!==line)continue;
+    const result=guard.a,start=ops[i+1]!.pc,join=ops[end]!.pc;
+    let valid=true, produced=false;
+    const written=new Set<number>([result]);
+    for(let j=i+1;j<end;j++){
+      const op=ops[j]!;
+      if(lineAt(proto,op.pc)!==line||pred.get(op.pc)?.some(pc=>pc!==guard.pc&&(pc<start||pc>=join))||
+         !valueOp(op,result)||op.defs.some(reg=>reg<result||refs.has(reg))||
+         successors(op,ops[j+1]?.pc).some(pc=>pc<=op.pc||pc>join)){
+        valid=false;break;
+      }
+      for(const reg of op.defs)written.add(reg);
+      produced||=op.defs.includes(result);
+    }
+    if(!valid||!produced||proto.locals.some(local=>written.has(local.register)&&local.startPc<=guard.pc&&local.endPc>prior.pc))continue;
+    // The physical edge actually supplies a value to the continuation.
+    // A pure skipped expression with no value dependency is not proof.
+    if(!consumes(result,end)&&!authored(result,end))continue;
+    keepAuthored(result,end,i-1,guard.pc);
+    keep.add(guard.pc);added++;
+  }
+}
+
+const nativeInlineGuards=new WeakMap<Prototype,Set<number>>();
+export function nativeInlinePrimitiveGuard(prototype:Prototype,guardPc:number):boolean{
+  return nativeInlineGuards.get(normalizationSource(prototype))?.has(guardPc)===true;
+}
+
+/** Preserve a physically bounded conditional write on one source line.
+ * This is distinct from a fresh value phi: the witness is an already
+ * live debug local and each arm either writes a primitive or keeps it.
+ * Do not guess where an erased or effectful source statement belonged. */
+function retainInlinePrimitiveGuards(proto:Prototype,facts:Map<number,Facts>,keep:Set<number>):void{
+  const ops=proto.instructions;
+  if(!proto.lineInfo||!proto.locals.length||proto.feedback.length||ops.length>18_000)return;
+  const labels=new Map<number,number[]>(),refs=new Set<number>();
+  for(let i=0;i<ops.length;i++){
+    const op=ops[i]!;
+    if(op.capture?.type===CaptureType.REF)refs.add(op.capture.source);
+    for(const next of successors(op,ops[i+1]?.pc)){
+      const entries=labels.get(next)??[];entries.push(op.pc);labels.set(next,entries);
+    }
+  }
+  const branch=new Set([Opcode.JUMPIF,Opcode.JUMPIFNOT,Opcode.JUMPIFEQ,Opcode.JUMPIFNOTEQ,
+    Opcode.JUMPXEQKNIL,Opcode.JUMPXEQKB,Opcode.JUMPXEQKN,Opcode.JUMPXEQKS]);
+  const literal=new Set([Opcode.LOADN,Opcode.LOADNIL,Opcode.LOADB,Opcode.LOADK,Opcode.LOADKX]);
+  let changed=0;
+  for(let start=0;start+3<ops.length&&changed<96;){
+    const line=lineAt(proto,ops[start]!.pc);
+    let end=start+1;
+    while(end<ops.length&&lineAt(proto,ops[end]!.pc)===line)end++;
+    const left=start;start=end;
+    if(!line||end>=ops.length||end-left<3||end-left>24)continue;
+    const first=ops[left]!.pc,exit=ops[end]!.pc;
+    const active=new Map<number,number>();
+    for(const local of proto.locals)if(local.startPc<=first&&local.endPc>=exit)
+      active.set(local.register,(active.get(local.register)??0)+1);
+    const guards:number[]=[],written=new Set<number>();
+    let known=false,valid=true;
+    for(let j=left;j<end;j++){
+      const op=ops[j]!;
+      if(j>left&&labels.get(op.pc)?.some(source=>source<first||source>=exit)||
+         successors(op,ops[j+1]?.pc).some(next=>next<=op.pc||next>exit)){
+        valid=false;break;
+      }
+      if(branch.has(op.opcode)){
+        guards.push(op.pc);
+        known||=branchOf(op,facts.get(op.pc)??new Map(),proto)!==undefined;
+        continue;
+      }
+      if(op.opcode===Opcode.JUMP&&op.jumpTarget===exit)continue;
+      if(!literal.has(op.opcode)||op.defs.length!==1||refs.has(op.a)||op.jumpTarget!==undefined||
+         resultOf(op,new Map(),proto)===unknown){valid=false;break;}
+      if(active.has(op.a))written.add(op.a);
+    }
+    if(!valid||written.size!==1||guards.length===0||guards.length>8)continue;
+    const result=[...written][0]!;
+    if(active.get(result)!==1||proto.locals.some(l=>l.register===result&&l.startPc>first&&l.startPc<exit))continue;
+    // Each data operation writes the same established declaration. No
+    // good-looking extra local, constant or alias is needed for this proof.
+    if(ops.slice(left,end).some(op=>op.defs.some(reg=>reg!==result)||op.uses.includes(result)))continue;
+    const evidence=nativeInlineGuards.get(proto)??new Set<number>();
+    evidence.add(guards[0]!);
+    nativeInlineGuards.set(proto,evidence);
+    changed++;
+    if(known)for(const pc of guards)keep.add(pc);
+  }
+}
+
+function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], allocationSuffixesOnly = false, retained?:Set<number>, retainValueGuards=false): Prototype {
   if (proto.instructions.length === 0) return proto;
   // The allocation pass is a factoring-only cleanup of the already
   // normalized graph. Do not use it as another round of constant/DCE proofs.
-  const facts = allocationSuffixesOnly ? undefined : constantsAt(proto);
+  let facts = allocationSuffixesOnly ? undefined : constantsAt(proto);
+  const sourceValues=new Set<number>();
+  if(facts?.size&&retained){
+    sourceGuards(proto,facts,retained);
+    if(retainValueGuards){
+      retainNativeLazyValueGuards(proto,facts,retained,sourceValues);
+      retainInlinePrimitiveGuards(proto,facts,retained);
+    }
+    retainNativeLiteralAlternates(proto,prototypes,facts,retained,retainValueGuards);
+    if(retained.size){
+      facts=constantsAt(proto,retained);
+      // The first alternate may make a second physical guard visible
+      // to the analysis. Run a bounded additional admission round.
+      const prior=retained.size;
+      retainNativeLiteralAlternates(proto,prototypes,facts,retained,retainValueGuards);
+      if(retained.size!==prior)facts=constantsAt(proto,retained);
+    }
+  }
   if (facts?.size === 0) return proto;
   const original = proto.instructions;
   const rewritten = facts === undefined ? [...original] : original.map(insn => {
     const decision = branchOf(insn, facts.get(insn.pc) ?? new Map(), proto);
-    if (decision !== undefined) {
+    if (decision !== undefined && !retained?.has(insn.pc)) {
       if (decision) return { ...insn, opcode: Opcode.JUMP, rawWord: encodeAd(Opcode.JUMP, 0, 0), width: 1, aux: undefined, uses: [], defs: [] };
       return { ...insn, opcode: Opcode.NOP, rawWord: 0, width: 1, aux: undefined, jumpTarget: undefined, uses: [], defs: [] };
     }
@@ -2574,6 +3165,101 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
     return insn;
   });
   const dead = facts === undefined ? new Set<number>() : deadResults(proto, rewritten, facts);
+  for(const pc of sourceValues)dead.delete(pc);
+  // Preserve an actual debug-proven non-nil declaration, not a reused
+  // slot or synthetic initializer carrying an inlined callee's line.
+  if(retained&&dead.size&&proto.locals.length&&proto.lineInfo){
+    const initial=new Map(proto.locals.map(local=>[local.startPc+":"+local.register,local]));
+    for(let j=0;j+1<original.length;j++){
+      const op=original[j]!,next=original[j+1]!;
+      if(!dead.has(op.pc)||next.pc!==op.pc+op.width||
+         ![Opcode.LOADN,Opcode.LOADK,Opcode.LOADKX,Opcode.LOADB].includes(op.opcode))continue;
+      const result=resultOf(op,new Map(),proto);
+      if(result===unknown||result===null)continue;
+      const local=initial.get(next.pc+":"+op.a),line=lineAt(proto,op.pc),nextLine=lineAt(proto,next.pc);
+      if(!local||local.endPc<=next.pc||line===undefined||nextLine===undefined||
+         nextLine<=line||line<proto.lineDefined)continue;
+      if(proto.locals.some(other=>other!==local&&other.register===op.a&&other.startPc<=op.pc&&
+          other.endPc>op.pc))continue;
+      dead.delete(op.pc);
+    }
+    // Keep an exact authored initializer, including its physically
+    // present scalar computation, only when the source local begins at
+    // the next raw instruction. Being inferred dead is not itself proof
+    // that an authored source declaration should disappear.
+    const arithmetic=new Set([Opcode.MINUS,Opcode.NOT,Opcode.ADD,Opcode.SUB,Opcode.MUL]);
+    const leaf=new Set([Opcode.LOADN,Opcode.LOADK,Opcode.LOADKX,Opcode.LOADB,Opcode.LOADNIL]);
+    const labels=new Set(original.flatMap(i=>i.jumpTarget===undefined?[]:[i.jumpTarget]));
+    const capturedPcs=new Map<number,number[]>(),localsByReg=new Map<number,typeof proto.locals>();
+    for(const op of original)if(op.capture?.type===CaptureType.REF){
+      const reg=op.capture.source,rows=capturedPcs.get(reg)??[];rows.push(op.pc);capturedPcs.set(reg,rows);
+    }
+    for(const l of proto.locals){
+      const rows=localsByReg.get(l.register)??[];rows.push(l);localsByReg.set(l.register,rows);
+    }
+    for(let j=1;j+1<original.length&&original.length<=20_000;j++){
+      const end=original[j]!,next=original[j+1]!,local=initial.get(next.pc+":"+end.a),line=lineAt(proto,end.pc);
+      if(!dead.has(end.pc)||!arithmetic.has(end.opcode)||!local||local.endPc<=next.pc||
+         line===undefined||line<proto.lineDefined||(lineAt(proto,next.pc)??-1)<=line||
+         capturedPcs.get(end.a)?.some(pc=>pc>=next.pc&&pc<local.endPc))continue;
+      const need=new Set(end.uses),matched=[end];
+      let good=true;
+      for(let i=j-1;i>=0&&j-i<=12&&need.size;i--){
+        const op=original[i]!;
+        if(lineAt(proto,op.pc)!==line||op.jumpTarget!==undefined||op.defs.length!==1||
+           !arithmetic.has(op.opcode)&&!leaf.has(op.opcode)||!need.delete(op.a)){
+          good=false;break;
+        }
+        matched.unshift(op);for(const r of op.uses)need.add(r);
+      }
+      if(!good||need.size||matched.length<2||matched.slice(1).some(op=>labels.has(op.pc))||
+         matched.some(op=>{
+           const f=facts?.get(op.pc);
+           return !f||resultOf(op,f,proto)===unknown||localsByReg.get(op.a)?.some(other=>
+             other!==local&&other.startPc<=op.pc&&other.endPc>op.pc);
+         }))continue;
+      for(const op of matched)dead.delete(op.pc);
+    }
+  }
+  // Without names, keep only a physically witnessed complete pure
+  // authored scalar evaluation followed by allocation of the next live
+  // stack slot. Do not create a named source binding from a dead register.
+  if(retained&&facts&&dead.size&&!proto.locals.length&&proto.lineInfo&&original.length<=20_000){
+    const scalar=new Set([Opcode.MINUS,Opcode.NOT,Opcode.ADD,Opcode.SUB,Opcode.MUL]);
+    const literals=new Set([Opcode.LOADNIL,Opcode.LOADB,Opcode.LOADN,Opcode.LOADK,Opcode.LOADKX]);
+    const nextProducer=new Set([...literals,Opcode.GETGLOBAL,Opcode.GETIMPORT]);
+    const jumps=new Set(original.flatMap(op=>op.jumpTarget===undefined?[]:[op.jumpTarget]));
+    const ref=new Set(original.flatMap(op=>op.capture?.type===CaptureType.REF?[op.capture.source]:[]));
+    for(let j=1;j+1<original.length;j++){
+      const op=original[j]!,next=original[j+1]!,line=lineAt(proto,op.pc);
+      if(!dead.has(op.pc)||!scalar.has(op.opcode)||op.a<proto.numParams||ref.has(op.a)||jumps.has(op.pc)||
+         next.jumpTarget!==undefined||jumps.has(next.pc)||next.a!==op.a+1||
+         !nextProducer.has(next.opcode)||next.defs.length!==1||dead.has(next.pc)||
+         !line||(lineAt(proto,next.pc)??0)<=line)continue;
+      let read=false,defined=false;
+      for(let k=j+2;k<Math.min(original.length,j+10);k++){
+        const use=original[k]!;
+        if(use.jumpTarget!==undefined||jumps.has(use.pc)||use.defs.includes(op.a))break;
+        if(use.uses.includes(next.a)){read=true;break;}
+        if(use.defs.includes(next.a)){defined=true;break;}
+      }
+      if(!read||defined)continue;
+      const selected=[op],needed=new Set(op.uses);
+      let good=true;
+      for(let k=j-1;k>=0&&j-k<=12&&needed.size;k--){
+        const input=original[k]!;
+        if(lineAt(proto,input.pc)!==line||input.jumpTarget!==undefined||ref.has(input.a)||
+           input.a<op.a||input.defs.length!==1||!needed.delete(input.a)||
+           !scalar.has(input.opcode)&&!literals.has(input.opcode)){
+          good=false;break;
+        }
+        selected.unshift(input);for(const r of input.uses)needed.add(r);
+      }
+      if(!good||needed.size||selected.length<2||selected.slice(1).some(x=>jumps.has(x.pc))||
+         selected.some(x=>resultOf(x,facts.get(x.pc)??new Map(),proto)===unknown))continue;
+      for(const native of selected)dead.delete(native.pc);
+    }
+  }
   for (let index = 0; index < rewritten.length; index++) {
     const insn = rewritten[index]!;
     if (dead.has(insn.pc)) rewritten[index] = { ...insn, opcode: Opcode.NOP, rawWord: 0, width: 1, aux: undefined,

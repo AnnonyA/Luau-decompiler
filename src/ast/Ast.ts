@@ -44,17 +44,26 @@ export interface LocalDeclaration {
   debugDeclaration?: { prototypeId: number; startPc: number; endPc: number; register: number };
   /** Private control flag inserted for a loop's distinct normal-exit tail. */
   syntheticLoopTail?: true;
+  /** Physical arithmetic discard (not proof of an authored local). */
+  discardedRegister?: {prototypeId:number;pc:number;register:number};
   /** Producer ownership used to resolve debug names in their actual function. */
   definition?: { prototypeId: number; pc: number; register: number; debugName?: string };
+  /** Original ordered scalar writes already certified as one stripped tuple. */
+  nativeDeclarationSlots?: readonly {prototypeId:number;pc:number;register:number}[];
 }
 
-export interface Assignment {
+interface NativeWrite {
+  nativeWrite?: {prototypeId: number; pc: number; register: number};
+}
+
+export interface Assignment extends NativeWrite {
   kind: "assign";
+  nativeTableStore?: {prototypeId:number;pc:number};
   targets: Expression[];
   values: Expression[];
 }
 
-export interface CompoundAssignment {
+export interface CompoundAssignment extends NativeWrite {
   kind: "compound-assign";
   target: Expression;
   op: CompoundOperator;
@@ -66,6 +75,8 @@ export interface FunctionDeclaration {
   local: boolean;
   name: string;
   params: string[];
+  /** Explicit @native flag from this function’s original prototype. */
+  nativeAttribute?: true;
   paramTypes?: Array<string | undefined>;
   returnType?: string;
   isVararg: boolean;
@@ -91,6 +102,7 @@ export interface ClosureIdentity {
 
 export interface IfStatement {
   kind: "if";
+  nativeInlinePrimitiveGuard?: true;
   test: Expression;
   consequent: Block;
   branches: Array<{ test: Expression; body: Block }>;
@@ -128,6 +140,10 @@ export interface GenericForStatement {
 export interface ReturnStatement {
   kind: "return";
   values: Expression[];
+  /** Physical two-to-four-slot RETURN, excluding an open result pack. */
+  nativeFixedExit?: {prototypeId:number;pc:number;register:number;arity:number};
+  /** Original debug line of a physical one-value RETURN, not a synthesized join. */
+  nativeExit?: {prototypeId: number; pc: number; line: number; register: number; noFoldedJumps?: true};
 }
 
 export interface BreakStatement {
@@ -145,6 +161,8 @@ export interface ExpressionStatement {
 
 export interface DoStatement {
   kind: "do";
+  /** Temporary pressure-scope provenance, consumed before presentation. */
+  registerPressure?: true;
   body: Block;
 }
 
@@ -186,6 +204,10 @@ export interface UnaryExpression {
 
 export interface BinaryExpression {
   kind: "binary";
+  /** The native VM comparison read its operands in the witnessed order. */
+  nativeOrderedComparison?: true;
+  nativeBooleanResult?: {prototypeId:number;pc:number;register:number};
+  nativeComparisonOrigin?: {prototypeId:number;pc:number};
   op: BinaryOperator;
   left: Expression;
   right: Expression;
@@ -199,8 +221,22 @@ export interface CallExpression {
   /** Preserve a bytecode CALL whose activation can observe an environment or
    * own a closure cache. Lowered only by the printer, after cleanup. */
   preserveBoundary?: boolean;
+  /** A physically open CALL result, not merely an open argument list. */
+  nativeOpenResults?: true;
+  /** A scalar decision reconstructed from a sealed native region. */
+  nativeRestoredDecision?: true;
+  /** Exact original append/forward region; not a materialized CALL PC. */
+  nativeRestoredAppend?: {prototypeId:number;writePc:number;copyPc:number};
+  /** Complete original inline guard region, with an exclusive native end. */
+  nativeGuardRegion?: {ownerProtoId:number;helperProtoId:number;firstPc:number;endPc:number};
+  /** Recovered complete native iterator query, not an ordinary CALL PC. */
+  nativeInlineIteratorQuery?: {ownerProtoId:number;helperProtoId:number;firstPc:number;endPc:number};
+  /** Complete scalar native equality guard and method, not a physical CALL. */
+  nativeRestoredScalarGuard?: {ownerProtoId:number;helperProtoId:number;firstPc:number;endPc:number};
   /** A deliberately recovered factory whose inlining is part of its contract. */
   inlineForIdentity?: boolean;
+  /** Exact one-formal one-result retained native callback wrapper. */
+  nativeScalarWrapper?: true;
   /** SSA evaluation points for callee and each source argument, before
    * closure presentation. Missing entries do not prove evaluation order. */
   evaluation?: {ownerProtoId: number; pc: number; operandPcs: readonly (number | undefined)[]};
@@ -241,6 +277,12 @@ export interface TableExpression {
   fields: TableField[];
   /** Exact one-key DUPTABLE reservation; unrelated later stores stay explicit. */
   templateKeys?: readonly [string];
+  /** Bytecode owner and native table-allocation site. */
+  allocationSite?: {ownerProtoId:number;pc:number;register:number};
+  /** An explicit source empty initializer is already complete. */
+  closedEmpty?: true;
+  /** Complete named fields from one native record template. */
+  exactRecord?: true;
 }
 
 export interface FunctionExpression {
@@ -248,6 +290,8 @@ export interface FunctionExpression {
   /** Actual prototype debug name, never an inferred binding name. */
   debugName?: string;
   params: string[];
+  /** Explicit @native flag from this function’s original prototype. */
+  nativeAttribute?: true;
   paramTypes?: Array<string | undefined>;
   returnType?: string;
   isVararg: boolean;
@@ -265,6 +309,8 @@ export interface IfExpressionBranch {
 
 export interface IfExpression {
   kind: "if-expr";
+  /** Statement exits proven before canonical helper matching. */
+  nativeBranchReturn?: true;
   test: Expression;
   consequent: Expression;
   branches: IfExpressionBranch[];

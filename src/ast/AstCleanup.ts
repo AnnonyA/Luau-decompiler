@@ -153,6 +153,7 @@ function liftLocalFunctions(statements: Statement[]): Statement[] {
       local: true,
       name: statement.names[0]!,
       params: value.params,
+      nativeAttribute: value.nativeAttribute,
       paramTypes: value.paramTypes,
       returnType: value.returnType,
       isVararg: value.isVararg,
@@ -349,7 +350,8 @@ function foldCompoundAssigns(statements: Statement[]): Statement[] {
     if (!isSafeCompoundTarget(target) || !sameCompoundTarget(target, value.left)) {
       return statement;
     }
-    return { kind: "compound-assign", target, op: value.op as CompoundOperator, value: value.right };
+    return { kind: "compound-assign", target, op: value.op as CompoundOperator, value: value.right,
+      ...(statement.nativeWrite ? {nativeWrite:statement.nativeWrite} : {}) };
   });
 }
 
@@ -377,6 +379,7 @@ function asFunctionExpr(statement: Statement): FunctionExpression | undefined {
       kind: "function-expr",
       debugName: declarationTail(statement.name),
       params: statement.params,
+      nativeAttribute: statement.nativeAttribute,
       paramTypes: statement.paramTypes,
       returnType: statement.returnType,
       isVararg: statement.isVararg,
@@ -486,6 +489,7 @@ function liftExportedFunctions(statements: Statement[]): Statement[] {
       local: false,
       name: `${table}${receiver ? ":" : "."}${exported.field}`,
       params: receiver ? local.fn.params.slice(1) : local.fn.params,
+      nativeAttribute: local.fn.nativeAttribute,
       paramTypes: receiver ? local.fn.paramTypes?.slice(1) : local.fn.paramTypes,
       returnType: local.fn.returnType,
       isVararg: local.fn.isVararg,
@@ -1231,7 +1235,7 @@ function negateCondition(expression: Expression): Expression | undefined {
     };
     const next = flipped[expression.op];
     if (next) {
-      return { kind: "binary", op: next as BinaryOperator, left: expression.left, right: expression.right };
+      return { ...expression, op: next as BinaryOperator };
     }
   }
   // A plain value can always be negated (`x` -> `not x`).
@@ -1459,6 +1463,14 @@ function recoverReturnIfExpressions(statements: Statement[]): Statement[] {
     if (!elseReturn || elseReturn.values.length !== thenReturn.values.length || thenReturn.values.length !== 1) {
       return statement;
     }
+    // BytecodeBuilder folds a jump to the shared RETURN into a copy, so
+    // distinct PCs or source lines alone do not prove distinct source
+    // statements. Different result registers (or an original layout
+    // which did not fold jumps) rule out a copied common exit.
+    const native=thenReturn.nativeExit,other=elseReturn.nativeExit;
+    const preserve= native && other && native.prototypeId===other.prototypeId &&
+        native.pc!==other.pc && native.line!==other.line &&
+        (native.register!==other.register||native.noFoldedJumps&&other.noFoldedJumps);
     // One conditional value per line: a nested or long ladder of them reads
     // better as the statements it came from.
     const nested = [thenReturn.values[0]!, ...branchReturns.map((branch) => branch.value)];
@@ -1498,6 +1510,7 @@ function recoverReturnIfExpressions(statements: Statement[]): Statement[] {
         alternate: alt.alternate,
       };
     }
+    if (preserve && expr.kind === "if-expr") expr.nativeBranchReturn = true;
     return { kind: "return", values: [expr] };
   });
 }

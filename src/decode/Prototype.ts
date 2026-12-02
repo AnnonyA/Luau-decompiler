@@ -59,6 +59,13 @@ export interface BytecodeModule {
   mainProtoId: number;
 }
 
+/** The root LPF_NATIVE_FUNCTION bit summarizes attributed descendants;
+ * it does not describe an attribute on the entry chunk itself. */
+export function nativeFunctionAttribute(module: BytecodeModule, prototype: Prototype): true | undefined {
+  return module.version >= 4 && prototype.id !== module.mainProtoId &&
+    (prototype.flags & (1 << 2)) !== 0 ? true : undefined;
+}
+
 export function lineAt(prototype: Prototype, pc: number): number | undefined {
   const info = prototype.lineInfo;
   if (!info || !Number.isInteger(pc) || pc < 0 || pc >= prototype.code.length) {

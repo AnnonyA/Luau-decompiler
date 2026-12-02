@@ -409,9 +409,7 @@ function simplifyExpression(expression: Expression): Expression {
         typeof consequent.value === "boolean" && typeof alternate.value === "boolean" &&
         consequent.value !== alternate.value) {
       const asBoolean = (value: Expression): Expression => {
-        if ((value.kind === "literal" && typeof value.value === "boolean") ||
-            (value.kind === "unary" && value.op === "not") ||
-            (value.kind === "binary" && ["==", "~=", "<", "<=", ">", ">="].includes(value.op))) return value;
+        if (booleanValue(value)) return value;
         return {kind: "unary", op: "not", argument: {kind: "unary", op: "not", argument: value}};
       };
       // Keep boolean coercion for arbitrary values, evaluate the test once,
@@ -553,8 +551,11 @@ function sameNode(left: unknown, right: unknown): boolean {
   }
   const a = left as Record<string, unknown>;
   const b = right as Record<string, unknown>;
-  const keys = Object.keys(a).filter((key) => a[key] !== undefined);
-  if (keys.length !== Object.keys(b).filter((key) => b[key] !== undefined).length) return false;
+  // Exit witnesses are presentation provenance, not different computations.
+  const keysFor = (record: Record<string,unknown>) => Object.keys(record).filter(key=>
+    key!=="nativeExit" && key!=="nativeFixedExit" && key!=="nativeInlinePrimitiveGuard" && key!=="nativeBranchReturn" && key!=="nativeWrite" && record[key]!==undefined);
+  const keys = keysFor(a);
+  if (keys.length !== keysFor(b).length) return false;
   return keys.every((key) => sameNode(a[key], b[key]));
 }
 

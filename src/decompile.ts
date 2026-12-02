@@ -1,6 +1,58 @@
+import {recoverNativeSnapshotAliases} from "./reconstruct/NativeSnapshotAliases.js";
+import {recoverNativeOrderedCallPackets} from "./reconstruct/NativeOrderedCallPackets.js";
+import {recoverNativeCapturedReadDecisions} from "./reconstruct/NativeCapturedReadDecisions.js";
+import {recoverNativeGuardedNumericRolls} from "./reconstruct/NativeGuardedNumericRolls.js";
+import {recoverNativeRecordClosureOrder} from "./reconstruct/NativeRecordClosureOrder.js";
+import {simplifyTruthContextPresentation} from "./reconstruct/TruthContextPresentation.js";
+import {recoverGuardedScalarFallbacks} from "./reconstruct/GuardedScalarFallbacks.js";
+import {recoverPrivateValueShortCircuit} from "./reconstruct/PrivateValueShortCircuit.js";
+import {recoverNativeIteratorScalarTails} from "./reconstruct/NativeIteratorScalarTails.js";
+import {recoverNativeScalarLookupGuards} from "./reconstruct/NativeScalarLookupGuards.js";
+import {recoverNativeDecisionOperands} from "./reconstruct/NativeDecisionOperands.js";
+import {recoverNativeScalarGuardTails} from "./reconstruct/NativeScalarGuardTails.js";
+import {recoverNativeScalarMethodGuards} from "./reconstruct/NativeScalarMethodGuards.js";
+import {recoverNativeEnclosedIteratorRegions} from "./reconstruct/NativeEnclosedIteratorRegions.js";
+import {recoverNativeIteratorDecisions} from "./reconstruct/NativeIteratorDecisions.js";
+import {recoverNativeIteratorQueries} from "./reconstruct/NativeIteratorQueries.js";
+import {recoverNativeInlineTuples} from "./reconstruct/NativeInlineTuples.js";
+import {recoverNativeGuardSequences} from "./reconstruct/NativeGuardSequences.js";
+import {recoverNativeParallelIndexedWrites} from "./reconstruct/NativeParallelIndexedWrites.js";
+import {recoverNativeNestedGuardCalls} from "./reconstruct/NativeNestedGuardCalls.js";
+import {nativeFixedBuiltinTails} from "./print/NativeFixedTails.js";
+import {recoverNativeConstructorOperands} from "./reconstruct/NativeConstructorOperands.js";
+import {factorNativePrimitiveGuards} from "./reconstruct/PrimitiveGuardTrees.js";
+import {nativeUnfoldedReturnLayout} from "./reconstruct/Reconstructor.js";
+import {recoverBooleanDecisionTrees} from "./reconstruct/BooleanDecisionTrees.js";
+import {recoverNativePropertyLoopRegions} from "./reconstruct/NativePropertyLoopRegions.js";
+import {recoverNativeDecisionRegions} from "./reconstruct/NativeDecisionRegions.js";
+import {recoverNativeReturnLadders} from "./reconstruct/NativeReturnLadders.js";
+import {recoverRestoredValueChains} from "./reconstruct/RestoredValueChains.js";
+import {recoverNativeAppendReturnRegions} from "./reconstruct/NativeAppendReturnRegions.js";
+import {recoverNativeVoidCallRegions} from "./reconstruct/NativeVoidCallRegions.js";
+import {recoverNativeNumericSteps} from "./reconstruct/NativeNumericSteps.js";
+import {recoverNativeInlineCallbacks} from "./reconstruct/NativeInlineCallbacks.js";
+import {omitRedundantLiteralTypes} from "./reconstruct/LiteralTypePresentation.js";
+import {recoverNativeLocalPermutations} from "./reconstruct/NativeLocalPermutations.js";
+import {restorePhysicalReturnBranches} from "./reconstruct/PhysicalReturnBranches.js";
+import {recoverEmptyTableDeclarations} from "./reconstruct/EmptyTableDeclarations.js";
+import {recoverParameterUpdates} from "./reconstruct/ParameterUpdates.js";
+import {applyNativeLocalTypes} from "./reconstruct/WireLocalTypes.js";
+import {recoverIndexedCompounds} from "./reconstruct/IndexedCompounds.js";
+import {recoverNativeProjectionCalls} from "./reconstruct/NativeProjectionCalls.js";
+import {recoverNativeBooleanPackets} from "./reconstruct/NativeBooleanPackets.js";
+import {recoverNativeScalarCallPackets} from "./reconstruct/NativeScalarCallPackets.js";
+import {recoverNativeCallbackPools} from "./reconstruct/NativeCallbackPools.js";
+import {recoverDeclarationPackets} from "./reconstruct/ExpressionDeclarationPackets.js";
+import {restorePrivateReadHelpers} from "./reconstruct/PrivateReadHelpers.js";
+import {recoverSharedSameOriginArms} from "./ast/SharedSameOriginArms.js";
+import {restoreNativeClosureArrayLoops} from "./reconstruct/NativeClosureArrayLoops.js";
+import {recoverClosedRecordOrder} from "./reconstruct/ClosedRecordOrder.js";
+import {restorePhysicalForwardDeclarations} from "./reconstruct/PhysicalForwardDeclarations.js";
+import {recoverAllocationOrder} from "./reconstruct/AllocationOrder.js";
 import { normalizeControlFlow } from "./decode/NormalizeControlFlow.js";
 import { applyOptionalRewrites } from "./reconstruct/OptionalRewrites.js";
-import { boundLocalLifetimes } from "./reconstruct/LocalLifetimes.js";
+import {recoverPressureLifetimePackets} from "./reconstruct/PressureLifetimePackets.js";
+import { boundLocalLifetimes, recoverLateOrderedOperands } from "./reconstruct/LocalLifetimes.js";
 import { validateAst, type ValidationFailure } from "./ast/AstValidator.js";
 import type { Chunk } from "./ast/Ast.js";
 import { chunk } from "./ast/Ast.js";
@@ -131,10 +183,12 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
 
   try {
     const reconstructionModule = normalizeControlFlow(decoded.module);
-    const reconstructed = reconstructFunction(reconstructionModule, reconstructionModule.prototypes[main.id]!);
+    const reconstructed = reconstructFunction(reconstructionModule, reconstructionModule.prototypes[main.id]!,undefined,
+      {nativeParameterTypeAnnotations:options.typeAnnotations!=="off"});
     const factories = recoverClosureFactories(chunk(reconstructed.body.statements), reconstructionModule);
-    const lowered = lowerClosureIdentity(factories.ast, reconstructionModule);
-    const resolvedKeys = new Set(lowered.resolvedKeys);
+    const callbackPools=options.recoverInlinedFunctions===false?undefined:recoverNativeCallbackPools(factories.ast,reconstructionModule);
+    const lowered = lowerClosureIdentity(callbackPools?.ast??factories.ast, reconstructionModule);
+    const resolvedKeys = new Set([...lowered.resolvedKeys,...(callbackPools?.keys??[])]);
     const originalDiagnostic = (diagnostic: Diagnostic): Diagnostic => {
       if (diagnostic.prototypeId === undefined || diagnostic.pc === undefined) return diagnostic;
       const instruction = reconstructionModule.prototypes[diagnostic.prototypeId]?.instructions.find(insn => insn.pc === diagnostic.pc);
@@ -166,26 +220,85 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       : recoverInlineCalls(cleaned, inlineHelperLines(reconstructionModule), helpers);
     const recovered = helpers.size === 0 || options.foldSingleUseTemps === false
       ? restored : foldTemporaries(restored, { argumentsOf: helpers });
+    const readHelpers=options.recoverInlinedFunctions===false?recovered:restorePrivateReadHelpers(recovered,inlineHelperLines(reconstructionModule,true));
     const rewritten = options.mathConstants || options.rerollUnrolledLoops || options.keepDeadFunctions === false || options.unfoldModuleTables !== false
-      ? applyOptionalRewrites(recovered, {
+      ? applyOptionalRewrites(readHelpers, {
       mathConstants: options.mathConstants ?? false,
       rerollUnrolledLoops: options.rerollUnrolledLoops ?? false,
       keepDeadFunctions: options.keepDeadFunctions ?? true,
       unfoldModuleTables: options.unfoldModuleTables ?? true,
-    }) : recovered;
+    }) : readHelpers;
     const presented = options.foldSingleUseTemps === false ? rewritten : presentNamedTableClosures(rewritten);
     const contextual = options.runtimeContext === false ? presented : applyRuntimeContext(presented, options.runtimeContext);
-    const ast = boundLocalLifetimes(styleLocalNames(recoverFunctionEvidence(contextual, options), options), options);
+    const bounded = boundLocalLifetimes(styleLocalNames(recoverFunctionEvidence(contextual, {...options,preferSourceDeclarations:true}), options), {...options,markPressureScopes:options.foldSingleUseTemps!==false});
+    const pressures=options.foldSingleUseTemps===false?bounded:recoverPressureLifetimePackets(bounded,reconstructionModule);
+    const locals = options.foldSingleUseTemps===false?pressures:restorePhysicalForwardDeclarations(pressures,reconstructionModule);
+    const ordered = options.foldSingleUseTemps===false?locals:recoverNativeRecordClosureOrder(recoverAllocationOrder(locals,reconstructionModule),reconstructionModule);
+    const records=options.foldSingleUseTemps===false?ordered:recoverClosedRecordOrder(ordered,reconstructionModule);
+    const loops=options.foldSingleUseTemps===false?records:restoreNativeClosureArrayLoops(records,reconstructionModule);
+    const declarations=options.foldSingleUseTemps===false?loops:recoverDeclarationPackets(loops,decoded.module,reconstructionModule);
+    const operands=options.foldSingleUseTemps===false?declarations:recoverLateOrderedOperands(declarations);
+    const packets=options.foldSingleUseTemps===false||!callbackPools?.keys.size?operands:recoverNativeScalarCallPackets(operands);
+    const booleans=options.foldSingleUseTemps===false?packets:recoverNativeBooleanPackets(packets,reconstructionModule);
+    const projected=options.foldSingleUseTemps===false||options.recoverInlinedFunctions===false?undefined:recoverNativeProjectionCalls(booleans,reconstructionModule);
+    const projectedAst=options.foldSingleUseTemps===false?booleans:recoverIndexedCompounds(projected?.ast??booleans,reconstructionModule);
+    const finalAst=options.foldSingleUseTemps===false?projectedAst:
+      recoverParameterUpdates(recoverSharedSameOriginArms(projectedAst),reconstructionModule);
+    const typed=(options.typeAnnotations??"useful")==="useful"
+      ? omitRedundantLiteralTypes(applyNativeLocalTypes(finalAst,reconstructionModule),reconstructionModule) : finalAst;
+    const sourceAst=options.foldSingleUseTemps===false?typed:
+      recoverNativeLocalPermutations(recoverEmptyTableDeclarations(typed,reconstructionModule),reconstructionModule);
+    const callbacks=options.foldSingleUseTemps===false?sourceAst:
+      recoverNativeInlineCallbacks(sourceAst,reconstructionModule);
+    const reconstructedCalls=options.recoverInlinedFunctions===false||options.foldSingleUseTemps===false?undefined:
+      recoverNativeVoidCallRegions(recoverNativeNumericSteps(callbacks,reconstructionModule),reconstructionModule);
+    const appended=reconstructedCalls&&recoverNativeAppendReturnRegions(reconstructedCalls.ast,reconstructionModule);
+    const decisions=appended&&recoverNativeDecisionRegions(appended.requiresOptimization2?recoverRestoredValueChains(appended.ast):appended.ast,reconstructionModule);
+    const lookupGuards=decisions&&recoverNativeScalarLookupGuards(decisions.ast,reconstructionModule);
+    const decisionOperands=decisions&&(decisions.requiresOptimization2||lookupGuards?.requiresOptimization2?
+      recoverNativeDecisionOperands(lookupGuards?.ast??decisions.ast):lookupGuards?.ast??decisions.ast);
+    const propertyLoops=decisionOperands&&recoverNativePropertyLoopRegions(decisionOperands,reconstructionModule);
+    const settled=propertyLoops?.ast??decisions?.ast??reconstructedCalls?.ast??callbacks;
+    const nestedGuards=options.recoverInlinedFunctions===false||options.foldSingleUseTemps===false?undefined:
+      recoverNativeNestedGuardCalls(settled,reconstructionModule);
+    const bundled=nestedGuards?.requiresOptimization2?recoverNativeGuardSequences(nestedGuards.ast,reconstructionModule):nestedGuards?.ast??settled;
+    const tuples=options.recoverInlinedFunctions===false||options.foldSingleUseTemps===false?undefined:
+      recoverNativeInlineTuples(bundled,reconstructionModule);
+    const iteratorQueries=options.recoverInlinedFunctions===false||options.foldSingleUseTemps===false?undefined:
+      recoverNativeIteratorQueries(tuples?.ast??bundled,reconstructionModule);
+    const queries=iteratorQueries?.requiresOptimization2?recoverNativeEnclosedIteratorRegions(recoverNativeIteratorDecisions(iteratorQueries.ast,reconstructionModule),reconstructionModule):
+      iteratorQueries?.ast??tuples?.ast??bundled;
+    const methodGuards=options.recoverInlinedFunctions===false||options.foldSingleUseTemps===false?undefined:
+      recoverNativeScalarMethodGuards(queries,reconstructionModule);
+    const baseSource=restorePhysicalReturnBranches(methodGuards?.requiresOptimization2?recoverNativeIteratorScalarTails(recoverNativeScalarGuardTails(methodGuards.ast),reconstructionModule):queries);
+    const physical=options.foldSingleUseTemps===false?baseSource:
+      recoverNativeParallelIndexedWrites(recoverNativeConstructorOperands(baseSource,reconstructionModule),reconstructionModule);
+    const structured=options.foldSingleUseTemps===false||options.ifExpressions===false?physical:
+      factorNativePrimitiveGuards(recoverBooleanDecisionTrees(recoverPrivateValueShortCircuit(recoverGuardedScalarFallbacks(recoverNativeReturnLadders(physical,reconstructionModule)))));
+    const rolls=options.foldSingleUseTemps===false?undefined:
+      recoverNativeGuardedNumericRolls(simplifyTruthContextPresentation(structured),reconstructionModule);
+    const capturedReads=options.recoverInlinedFunctions===false||options.foldSingleUseTemps===false?undefined:
+      recoverNativeCapturedReadDecisions(rolls?.ast??structured,reconstructionModule);
+    const presentedCalls=capturedReads?.ast??rolls?.ast??structured;
+    const ast=options.foldSingleUseTemps===false?presentedCalls:recoverNativeOrderedCallPackets(recoverNativeSnapshotAliases(presentedCalls,reconstructionModule),reconstructionModule);
     const validation = validateAst(ast);
     for (const failure of validation) {
       diagnostics.error(failure.code, failure.message);
     }
 
+    const optimization2 = factories.requiresOptimization2 || callbackPools?.requiresOptimization2 ||
+      projected?.requiresOptimization2 || reconstructedCalls?.requiresOptimization2 || appended?.requiresOptimization2 ||
+      decisions?.requiresOptimization2 || propertyLoops?.requiresOptimization2 || nestedGuards?.requiresOptimization2 || tuples?.requiresOptimization2 || iteratorQueries?.requiresOptimization2 || methodGuards?.requiresOptimization2 || lookupGuards?.requiresOptimization2 || rolls?.requiresOptimization2 || capturedReads?.requiresOptimization2;
+    const nativeUnoptimized = !optimization2 && nativeUnfoldedReturnLayout(decoded.module);
     const printOptions: PrintOptions = {indent: options.indent ?? 4, unicodeStrings: options.unicodeStrings,
       upvalueComments: options.upvalueComments, functionLineComments: options.functionLineComments, preferConst: options.preferConst,
-      interpolatedStrings: options.interpolatedStrings};
+      interpolatedStrings: options.interpolatedStrings, recoverCalleeAliases: options.recoverInlinedFunctions !== false, nativeUnoptimized,
+      ...(optimization2?{nativeFixedBuiltinTails:nativeFixedBuiltinTails(ast,reconstructionModule)}:{})};
     const printedSource = printLuau(ast, printOptions);
-    const source = factories.requiresOptimization2 ? `--!optimize 2\n${printedSource}` : printedSource;
+    // Preserve a proven original compiler mode. This carries native call
+    // boundaries even when a consumer normally recompiles at a higher level.
+    const source = optimization2 ? `--!optimize 2\n${printedSource}` :
+      nativeUnoptimized ? `--!optimize 0\n${printedSource}` : printedSource;
     // Opt-in metadata comments are deliberate. Still verify the same AST with
     // annotations disabled so comments cannot conceal an accidental token.
     const bareSource = options.upvalueComments || options.functionLineComments

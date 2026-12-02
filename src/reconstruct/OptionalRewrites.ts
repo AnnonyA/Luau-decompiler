@@ -92,7 +92,7 @@ function unfoldTables(blocks: readonly Block[]): void {
   for(const body of blocks)body.statements=body.statements.flatMap((statement):Statement[]=>{
     if(statement.kind!=='local' || statement.names.length!==1 || statement.values.length!==1)return [statement];
     const table=statement.values[0],name=statement.names[0]!;
-    if(table?.kind!=='table' || !table.fields.some(field=>field.value.kind==='function-expr'))return [statement];
+    if(table?.kind!=='table' || table.exactRecord || !table.fields.some(field=>field.value.kind==='function-expr'))return [statement];
     const names=new Set<string>();
     for(const field of table.fields) {
       if(field.list || field.key || !field.name || !isValidIdentifier(field.name) || names.has(field.name) ||
@@ -108,7 +108,7 @@ function unfoldTables(blocks: readonly Block[]): void {
       return value.kind==='identifier' && value.name===name ||
         value.kind==='function-decl' && value.name.split(/[.:]/)[0]===name;
     }))return [statement];
-    return [{...statement,values:[{kind:'table',fields:[]}]},...table.fields.map((field):Statement=>({
+    return [{...statement,values:[{kind:'table',fields:[],allocationSite:table.allocationSite}]},...table.fields.map((field):Statement=>({
       kind:'assign',targets:[{kind:'property',object:ident(name),name:field.name!}],values:[field.value],
     }))];
   });

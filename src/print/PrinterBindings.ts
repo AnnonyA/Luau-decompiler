@@ -1,6 +1,10 @@
 import { analyzeBindings, type LexicalBinding } from "../analysis/Bindings.js";
 import type { Block, Expression, FunctionDeclaration, FunctionExpression, LocalDeclaration } from "../ast/Ast.js";
 
+const numericMathResults = new Set(["abs","acos","asin","atan","atan2","ceil","clamp","cos",
+  "cosh","deg","exp","floor","fmod","frexp","ldexp","lerp","log","log10","max","min","modf","pow",
+  "rad","round","sign","sin","sinh","sqrt","tan","tanh"]);
+
 export type PrintedFunction = FunctionDeclaration | FunctionExpression;
 
 export interface PrinterBindings {
@@ -16,10 +20,25 @@ export function analyzePrinterBindings(root: Block, preferConst: boolean, upvalu
   let analysis: ReturnType<typeof analyzeBindings> | undefined;
   const lexical = () => analysis ??= analyzeBindings(root);
   let runtimeArguments: Set<Expression> | undefined;
+  let lexicalReads: Set<Expression> | undefined;
   const isRuntimeFormatArgument = (value: Expression): boolean => {
-    if (value.kind !== "identifier") return false;
-    runtimeArguments ??= runtimeFormatArguments(lexical());
-    return runtimeArguments.has(value);
+    while(value.kind==="paren") value=value.expression;
+    if(value.kind==="identifier"){
+      runtimeArguments ??= runtimeFormatArguments(lexical());
+      return runtimeArguments.has(value);
+    }
+    if(value.kind!=="call")return false;
+    let callee=value.callee;
+    while(callee.kind==="paren")callee=callee.expression;
+    const root = callee.kind==="identifier" ? callee : callee.kind==="property" &&
+      callee.object.kind==="identifier" ? callee.object : undefined;
+    if(!root)return false;
+    lexicalReads ??= new Set(lexical().bindings.flatMap(b=>b.reads.map(r=>r.node)));
+    if(lexicalReads.has(root)||!lexical().globals.has(root.name))return false;
+    // Recognized builtin constant-folds are numeric or fail to fold; a
+    // host replacement cannot become an AST local literal in the compiler.
+    if(callee.kind==="property")return root.name==="math"&&numericMathResults.has(callee.name);
+    return root.name==="tonumber"||root.name==="select"&&value.args[0]?.kind==="literal"&&value.args[0].value==="#";
   };
   const result = { constants, captures, isRuntimeFormatArgument };
   if (!preferConst && !upvalueComments) return result;

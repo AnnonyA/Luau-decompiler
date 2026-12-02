@@ -1,3 +1,8 @@
+import {hasUnoptimizedLayout} from "../decode/SourceCompilerMode.js";
+import {nativeParameterTypes} from "../decode/TypeSignatures.js";
+import {nativeNumericPlan,numericChainBody,type NativeNumericPlan} from "./NativeNumericChain.js";
+import {nativeMixedRecordTail,mixedTableLastStore,namedTemplateLastStore,nativeFixedArrayLastStore,nativeNamedAliasLastStore,nativeStaticRecordBoundary} from "./MixedTableBoundary.js";
+import {recordConstructorPacket,type RecordPacket} from "./RecordConstructorPackets.js";
 import { findCyclicBlocks } from "../cfg/Cycles.js";
 import type {
   BinaryOperator,
@@ -8,7 +13,7 @@ import type {
   TableField,
 } from "../ast/Ast.js";
 import { block, ident, lit } from "../ast/Ast.js";
-import { analyzeBindings, renameFreeBindings } from "../analysis/Bindings.js";
+import { analyzeBindings, renameFreeBindings, replaceReferences } from "../analysis/Bindings.js";
 import { effectOf } from "../analysis/SideEffects.js";
 import { buildControlFlowGraph, type BasicBlock, type ControlFlowGraph } from "../cfg/ControlFlowGraph.js";
 import { computeDominators, computePostDominators, type DominatorTree, type PostDominatorTree } from "../cfg/Dominators.js";
@@ -17,19 +22,20 @@ import { structureControlFlow, type StructureInfo } from "../cfg/Structure.js";
 import type { LuauConstant } from "../decode/Constant.js";
 import type { DecodedInstruction } from "../decode/DecodedInstruction.js";
 import { CaptureType, Opcode, isFastCall } from "../decode/Opcode.js";
-import type { BytecodeModule, Prototype } from "../decode/Prototype.js";
+import {lineAt, nativeFunctionAttribute, type BytecodeModule, type Prototype} from "../decode/Prototype.js";
+import {nativeDeclaredValueGuard,nativeInlinePrimitiveGuard,normalizationSource} from "../decode/NormalizeControlFlow.js";
 import type { Diagnostic } from "../diagnostics.js";
 import { buildSsa, type SsaFunction } from "../ssa/SsaBuilder.js";
 import { computeLiveness, type Liveness } from "../dataflow/Liveness.js";
 import { NameAllocator, debugNameAt, isValidIdentifier, parameterNames } from "./Naming.js";
-import { repeatedArithmeticRegion } from "./RepeatedArithmetic.js";
+import { repeatedArithmeticRegion, physicalArithmeticLines } from "./RepeatedArithmetic.js";
 import { sharedPrototypeFamily } from "./SharedPrototypeFamily.js";
 import { namedClosureDeclaration } from "./ClosureNames.js";
 import { eventCallbackName, nameFromMethod, nameFromProperty } from "./RobloxSemantics.js";
 import { ClosureEffects } from "./ClosureEffects.js";
 import { analyzeClosureCachePriming, closureCacheKey, type CaptureIdentity } from "./ClosureCachePriming.js";
 import { groupDebugDeclarations, parallelLocalDefinitions } from "./DebugDeclarations.js";
-import { sharedGuardShape } from "./SharedGuards.js";
+import { sharedGuardShape, sourceGuardSpine, sourceGuardPair } from "./SharedGuards.js";
 import { restoreTemplateFieldOrder } from "./TemplateFieldOrder.js";
 
 export interface FunctionIr {
@@ -179,18 +185,23 @@ export function reconstructFunction(
   module: BytecodeModule,
   proto: Prototype,
   parentContext?: ChildContext,
+  options:{nativeParameterTypeAnnotations?:boolean}={},
 ): ReconstructedFunction {
   const allocator = parentContext ? new NameAllocator(parentContext.allocator) : moduleNameAllocator(module);
-  const names = new ReconstructionNames(analyzeClosureCachePriming(module));
+  const names = new ReconstructionNames(analyzeClosureCachePriming(module),options.nativeParameterTypeAnnotations!==false, nativeUnfoldedReturnLayout(module));
   const result = buildFunction(module, proto, allocator, parentContext?.captures ?? new Map(), names);
   names.finish();
   return result;
 }
 
+export function nativeUnfoldedReturnLayout(module:BytecodeModule):boolean {
+  return hasUnoptimizedLayout({...module,prototypes:module.prototypes.map(normalizationSource)});
+}
+
 /** Cleanup still consumes chunk-wide spelling hints. Keep a suffix hint only
  * when every function that produced that spelling agrees on its origin. */
 class ReconstructionNames {
-  constructor(readonly closureCachePrimes: ReadonlyMap<string, readonly CaptureIdentity[]>) {}
+  constructor(readonly closureCachePrimes: ReadonlyMap<string, readonly CaptureIdentity[]>,readonly nativeParameterTypeAnnotations:boolean,readonly unfoldedReturnLayout:boolean) {}
   readonly closureIdentityDiagnostics: Diagnostic[] = [];
   private readonly identityNotes = new Set<string>();
   identityDiagnostic(code: string, prototypeId: number, pc: number, message: string): void {
@@ -264,6 +275,25 @@ function buildFunction(
   };
 }
 
+// The native 3-wide constructor ignores a fourth argument, and the
+// 4-wide constructor defaults it to positive zero. Retain it whenever
+// the supplied module records a nondefault numeric bit or explicit
+// constructor/environment replacement. The disassembly stays exact.
+const vectorDefaultCache=new WeakMap<BytecodeModule,boolean>();
+function nativeDefaultVectorW(module:BytecodeModule):boolean{
+  const previous=vectorDefaultCache.get(module);
+  if(previous!==undefined)return previous;
+  const stable=!module.prototypes.some(proto=>proto.instructions.some(insn=>{
+    const c=proto.constants[insn.constantIndex??-1];
+    if(c?.kind==="import"&&c.path.some(n=>n==="getfenv"||n==="setfenv"))return true;
+    if(c?.kind!=="string")return false;
+    if(c.value==="getfenv"||c.value==="setfenv")return true;
+    return insn.opcode===Opcode.SETGLOBAL&&c.value==="vector"||
+      insn.opcode===Opcode.SETTABLEKS&&c.value==="create";
+  }));
+  vectorDefaultCache.set(module,stable);return stable;
+}
+
 /** Collect the immutable global and prototype-name inventory once per reconstruction. */
 function moduleNameAllocator(module: BytecodeModule): NameAllocator {
   const globals = new Set<string>();
@@ -313,6 +343,12 @@ interface PendingTable {
   name?: string;
   /** Exact key-only one-slot DUPTABLE allocation, before any field store. */
   templateKey?: string;
+  closedEmpty?: true;
+  /** NEWTABLE has no template placeholders: every accumulated field
+   * is a real write and can determine the resulting native layout. */
+  keepNativeWrites?: true;
+  lastPhysicalStore?: DecodedInstruction;
+  recordPacket?: RecordPacket;
 }
 
 /** Mutable state of a pending table, for dry-run rollback. */
@@ -380,6 +416,8 @@ class SourceBuilder {
   private readonly closureEffects: ClosureEffects;
   private readonly parallelLocals: ReturnType<typeof parallelLocalDefinitions>;
 
+  private readonly numericPlan?: NativeNumericPlan;
+
   constructor(
     private readonly module: BytecodeModule,
     private readonly proto: Prototype,
@@ -389,6 +427,7 @@ class SourceBuilder {
     private readonly reconstructionNames: ReconstructionNames,
     private readonly family?: PrototypeFactories,
   ) {
+    this.numericPlan=nativeNumericPlan(module,proto);
     this.closureEffects = new ClosureEffects(module, proto, ir.cfg, ir.ssa);
     this.parallelLocals = parallelLocalDefinitions(proto, ir.cfg);
     for (const [index, loop] of ir.loops.entries()) {
@@ -1977,7 +2016,7 @@ class SourceBuilder {
         statements.push(...this.snapshotRegisterAliases(phi.register, binding.name));
     }
     let test = this.conditionFrom(last, true);
-    const shared = this.trySharedGuard(basic, join);
+    const shared: {test:Expression;body:number;alternate?:number}|undefined = this.tryGuardSpine(basic,join) ?? this.trySharedGuard(basic, join);
     if (shared) test = shared.test;
     const branchEnv = new Map(this.env);
     const branchEmitted = new Set(this.emitted);
@@ -1993,7 +2032,7 @@ class SourceBuilder {
     this.consumed.clear();
     for (const pc of branchConsumed) this.consumed.add(pc);
     this.pushScope();
-    const alternateStmts = this.emitRange(shared ? join : elseId, join, new Set(visited));
+    const alternateStmts = this.emitRange(shared ? (shared.alternate ?? join) : elseId, join, new Set(visited));
     const alternateEnv = new Map(this.env);
     this.popScope();
     // Only the split's live bindings and the join's phis survive both arms.
@@ -2029,6 +2068,7 @@ class SourceBuilder {
     }
     const ifStmt: Statement = {
       kind: "if",
+      ...(nativeInlinePrimitiveGuard(this.proto,last.originalPc??last.pc)?{nativeInlinePrimitiveGuard:true}:{}),
       test,
       consequent,
       branches: [],
@@ -2037,6 +2077,70 @@ class SourceBuilder {
     // Fuse `if a then <if b then X end> end` into `if a and b then X end`.
     const fused = fuseGuardChain(ifStmt);
     return { statements: [...statements, fused], follow: join, followIsJoin: true };
+  }
+
+  private absorbGuardOperand(prelude:Statement[],test:Expression):Expression|undefined{
+    const binding=prelude[0];
+    if(prelude.length!==1||binding?.kind!=="local"||binding.names.length!==1||binding.values.length!==1||
+       !binding.definition||binding.definition.prototypeId!==this.proto.id||binding.definition.debugName||
+       binding.debugDeclaration)return;
+    const value=binding.values[0]!;
+    if(!["identifier","property","index","binary","unary","paren","literal"].includes(value.kind))return;
+    const probe:Statement={kind:"if",test,consequent:block(),branches:[]};
+    const local=analyzeBindings(block([binding,probe])).bindings.find(b=>b.declaration===binding);
+    if(!local||local.captured||local.writes.length||local.reads.length!==1)return;
+    const read=local.reads[0]!.node;
+    let first=test;
+    for(let i=0;i<14;i++){
+      if(first===read)return replaceReferences(test,new Map([[read,value]]));
+      if(first.kind==="paren")first=first.expression;
+      else if(first.kind==="unary")first=first.argument;
+      else if(first.kind==="property")first=first.object;
+      else if(first.kind==="index")first=first.table;
+      else if(first.kind==="binary"&&first.op!=="..")first=first.left;
+      else return;
+    }
+  }
+
+  private tryGuardSpine(basic:BasicBlock,follow:number):{test:Expression;body:number;alternate?:number}|undefined{
+    if(this.openPacks.size||this.pendingStack.some(p=>!p.flushed))return;
+    this.liveness??=computeLiveness(this.ir.cfg);
+    const paired=sourceGuardPair(this.ir,basic,follow,this.liveness);
+    const shape=paired??sourceGuardSpine(this.ir,basic,follow,this.liveness);
+    if(!shape)return;
+    const guards=shape.nodes.slice(1);
+    if([shape.body,...(paired?[paired.alternate]:[]),...guards.map(g=>g.block)].some(b=>this.emitted.has(b.id)||
+       b.instructions.some(i=>this.consumed.has(i.pc)||i.defs.some(r=>this.env.get(r)?.forwardRef))))return;
+    const expressions:Expression[]=[];
+    for(const n of guards){
+      // Each discarded guard has no live-out writes. Restore every
+      // speculative allocation/binding before probing its sibling.
+      const env=new Map(this.env),open=new Set(this.openPacks),consumed=new Set(this.consumed);
+      const emitted=new Set(this.emitted),pending=[...this.pendingStack],state=this.snapshotPendings();
+      const names={allocator:this.allocator.snapshot(),functionCount:this.reconstructionNames.functions.length};
+      const scopes=this.scopeStack.map(s=>new Set(s)), phis=new Map(this.phiNames),declared=new Set(this.declaredPhis);
+      let expr:Expression|undefined;
+      try {
+        const prelude=this.emitStraight(n.block);
+        const test=this.conditionFrom(n.block.instructions.at(-1)!,n.block.fallthrough===n.trueEdge);
+        expr=!prelude.length?test:this.absorbGuardOperand(prelude,test);
+      } finally {
+        this.restoreValueIf(env,open,consumed,pending,state,names,scopes,phis,declared);
+        this.emitted.clear();for(const id of emitted)this.emitted.add(id);
+      }
+      if(!expr)return;
+      expressions.push(expr);
+    }
+    const root=shape.nodes[0]!;
+    expressions.unshift(this.conditionFrom(basic.instructions.at(-1)!,basic.fallthrough===root.trueEdge));
+    let test=expressions.at(-1)!;
+    for(let j=expressions.length-2;j>=0;j--)
+      test={kind:"binary",op:shape.nodes[j]!.op!,left:expressions[j]!,right:test};
+    for(const n of guards){
+      this.emitted.add(n.block.id);
+      for(const op of n.block.instructions)this.consumed.add(op.pc);
+    }
+    return {test,body:shape.body.id,...(paired?{alternate:paired.alternate.id}:{})};
   }
 
   private trySharedGuard(basic: BasicBlock, follow: number): {test: Expression; body: number} | undefined {
@@ -2150,15 +2254,45 @@ class SourceBuilder {
     if (!thenNodes) return undefined;
     const elseNodes = before(basic.branch);
     if (!elseNodes || [...thenNodes].some(id => elseNodes.has(id))) return undefined;
-    // New incoming values may use the existing phi assignment machinery only
-    // when every predecessor belongs to these arms and defines every merged
-    // register there. A path retaining an older value needs a stronger proof.
+    // Unchanged input along one path is not a missing phi assignment.
+    // Destruct an incoming definition only if SSA proves it is in this arm
+    // and dominates this predecessor, or if a declared pre-split cell
+    // already carries the very same reaching value. Never initialize a
+    // new phi local to nil on an implicit carry edge.
+    const phis = this.ir.ssa.phis.get(join) ?? [];
+    let widened = false;
     for (const predecessor of this.ir.cfg.blocks[join]!.predecessors) {
       const block = this.ir.cfg.blocks[predecessor]!;
-      if (block.unreachable) continue;
-      if (merged.size > 0 && (!thenNodes.has(predecessor) && !elseNodes.has(predecessor) ||
-          [...merged].some(register => !block.instructions.some(insn => insn.defs.includes(register))))) return undefined;
+      if (block.unreachable || !phis.length) continue;
+      const arm = thenNodes.has(predecessor) ? thenNodes : elseNodes.has(predecessor) ? elseNodes : undefined;
+      if (!arm) return undefined;
+      for (const phi of phis) {
+        const r = phi.register;
+        if (block.instructions.some(insn => insn.defs.includes(r))) continue;
+        const operand = phi.operands.find(input => input.pred === predecessor);
+        const value = operand && this.ir.ssa.values[operand.value];
+        if (!value || value.register !== r || value.op.kind === "undefined" ||
+            !this.ir.dominators.dominates(value.block, predecessor)) return undefined;
+        widened = true;
+        const destination = `phi:${join}:${r}`;
+        const family = this.phiFamilies.get(destination);
+        if (arm.has(value.block)) {
+          if (value.op.kind === "phi" && family?.has(`phi:${value.block}:${r}`)) continue;
+          if (value.instruction && this.phiInputs.get(value.id)?.every(key =>
+            key === destination || family?.has(key))) continue;
+          return undefined;
+        }
+        const name = this.existingPhiName(r), binding = this.env.get(r);
+        const established = this.phiNames.get(`phi:${join}:${r}`);
+        if (!name || binding?.forwardRef || established !== undefined && name !== established ||
+            value.block === basic.id || !this.ir.dominators.dominates(value.block, basic.id) ||
+            basic.instructions.some(insn => insn.defs.includes(r))) return undefined;
+      }
     }
+    if (widened && [...thenNodes, ...elseNodes].some(id => this.ir.cfg.blocks[id]!.instructions.some(op =>
+      op.call?.argumentCount === "multret" || op.call?.resultCount === "multret" ||
+      op.opcode === Opcode.GETVARARGS && op.b === 0 || op.opcode === Opcode.SETLIST && op.c === 0 ||
+      op.opcode === Opcode.RETURN && op.b === 0))) return undefined;
     return join;
   }
 
@@ -2315,6 +2449,13 @@ class SourceBuilder {
     }
     const thenValue = thenInsn.b !== 0;
     const jumpCond = this.conditionFrom(last, false);
+    const pred=this.ir.cfg.blocks[join]!.predecessors;
+    if(thenBlock.predecessors.length===1&&elseBlock.predecessors.length===1&&pred.length===2&&
+       pred.includes(thenId)&&pred.includes(elseId)){
+      const value=jumpCond.kind==="unary"&&jumpCond.op==="not"?jumpCond.argument:jumpCond;
+      if(value.kind==="binary"&&(value.op==="<"||value.op==="<="||value.op===">"||value.op===">="||value.op==="=="||value.op==="~="))
+        value.nativeBooleanResult={prototypeId:this.proto.id,pc:last.pc,register:thenInsn.a};
+    }
     const expr: Expression = thenValue ? { kind: "unary", op: "not", argument: jumpCond } : jumpCond;
     this.consumed.add(last.pc);
     const usedAfterJoin = this.usedAfterPc(this.ir.cfg.blocks[join]!.startPc, thenInsn.a);
@@ -2332,11 +2473,12 @@ class SourceBuilder {
     join: number,
     last: DecodedInstruction,
   ): { statements: Statement[]; follow: number | undefined } | undefined {
-    const phis = this.ir.ssa.phis.get(join);
-    if (!phis || phis.length !== 1) {
-      return undefined;
-    }
-    const t = phis[0]!.register;
+    const phis = this.ir.ssa.phis.get(join)??[];
+    const joinStart=this.ir.cfg.blocks[join]!.instructions[0];
+    const candidate=phis.length===0?nativeDeclaredValueGuard(this.proto,last.originalPc??last.pc):undefined;
+    const authored=candidate&&joinStart&&(joinStart.originalPc??joinStart.pc)===candidate.joinPc?candidate:undefined;
+    if (phis.length !== 1&&!authored) return undefined;
+    const t = phis[0]?.register??authored!.register;
     // A comparison that skips an assignment is not a truthiness selection
     // of the destination register. Keep its statements and condition intact.
     if (elseId === join &&
@@ -2435,9 +2577,9 @@ class SourceBuilder {
       if (statement.kind === "local") statement.names.forEach(name => this.declareInScope(name));
       if (statement.kind === "function-decl" && statement.local) this.declareInScope(statement.name);
     }
-    const usedAfterJoin = this.usedAfterPc(this.ir.cfg.blocks[join]!.startPc, t);
+    const usedAfterJoin = !!authored||this.usedAfterPc(this.ir.cfg.blocks[join]!.startPc, t);
     restoreGuardEnv();
-    const mergedName = this.phiNameFor(`phi:${join}:${t}`, t, this.ir.cfg.blocks[join]!.startPc);
+    const mergedName = this.phiNameFor(`phi:${join}:${t}`, t, this.ir.cfg.blocks[join]!.startPc,!authored);
     const statements = [...basicWalk.statements, ...this.define(t, expr, last, usedAfterJoin, mergedName)];
     return { statements, follow: join };
   }
@@ -2966,6 +3108,68 @@ class SourceBuilder {
     return basic === guard || arms.includes(basic);
   }
 
+  private olderTablesAreInert(register:number):boolean{
+    // A preceding export record can stay unobserved while an independent
+    // local class/owner table is declared. Only strictly inert existing
+    // scalar fields can remain pending without reordering a user effect.
+    return !this.pendingStack.some(p=>!p.flushed&&(p.register>=register||p.nested.length||
+       p.fields.some(f=>f.list||f.value.kind!=="literal"||f.key!==undefined&&
+         (f.key.kind!=="literal"||typeof f.key.value!=="string"&&typeof f.key.value!=="number"&&typeof f.key.value!=="boolean"||
+          typeof f.key.value==="number"&&Number.isNaN(f.key.value)))));
+  }
+
+  private closedSourceEmptyTable(insn:DecodedInstruction):boolean{
+    if(insn.opcode!==Opcode.NEWTABLE||insn.aux!==0||this.inDryRun||this.openPacks.size||
+       !this.olderTablesAreInert(insn.a))return false;
+    const source=normalizationSource(this.proto);
+    if(!source.lineInfo||source.instructions.length>18_000)return false;
+    const pc=insn.originalPc??insn.pc;
+    const at=source.instructions.findIndex(op=>op.pc===pc);
+    if(at<0)return false;
+    const raw=source.instructions[at]!,next=source.instructions[at+1];
+    if(raw.opcode!==Opcode.NEWTABLE||raw.a!==insn.a||!next||next.pc!==raw.pc+raw.width||
+       source.instructions.some(op=>op.jumpTarget===next.pc))return false;
+    const a=lineAt(source,raw.pc),b=lineAt(source,next.pc);
+    if(a===undefined||b===undefined||a>=b||a<source.lineDefined)return false;
+    if(this.ir.cfg.blockOfPc.get(insn.pc)!==this.ir.cfg.blockOfPc.get(insn.pc+insn.width))return false;
+    if(!source.locals.length){
+      // A nested literal allocates its outer record before its private
+      // field value. This exact inverse allocation/order proves a prior
+      // independent table even when no lexical names were retained.
+      const alias=next.opcode===Opcode.DUPTABLE&&next.a>raw.a?
+        nativeNamedAliasLastStore(source,next):undefined;
+      return !!alias&&alias.a===raw.a;
+    }
+    const bindings=source.locals.filter(local=>local.register===raw.a&&local.startPc===next.pc&&local.endPc>next.pc);
+    return bindings.length===1&&isValidIdentifier(bindings[0]!.name)&&
+      !source.locals.some(local=>local.register===raw.a&&local.startPc<=raw.pc&&local.endPc>raw.pc);
+  }
+
+  /** Stripped O0 can leave an older empty captured table pending even
+   * though its physical allocation precedes the call's callee lookup.
+   * Materialize it here only for the same complete call-owned packet. */
+  private flushRecordCallCapture(lookup:DecodedInstruction):Statement[]{
+    if(this.inDryRun||this.openPacks.size||!this.reconstructionNames.unfoldedReturnLayout||this.pendingStack.length!==1)return [];
+    const prior=this.pendingStack[0]!;
+    if(prior.flushed||prior.register>=lookup.a||prior.fields.length||prior.nested.length)return [];
+    const id=this.ir.cfg.blockOfPc.get(lookup.pc),block=id===undefined?undefined:this.ir.cfg.blocks[id];
+    if(!block)return [];
+    const ops=block.instructions,n=ops.indexOf(lookup),before=ops[n-1],empty=ops[n+1],record=ops[n+2];
+    if(n<1||before?.pc!==prior.startPc||before.opcode!==Opcode.NEWTABLE||before.b!==0||before.aux!==0||
+       empty?.opcode!==Opcode.NEWTABLE||empty.a!==lookup.a+1||empty.b!==0||empty.aux!==0||
+       record?.opcode!==Opcode.DUPTABLE||record.a!==lookup.a+2||this.env.get(prior.register)?.forwardRef)return [];
+    const packet=recordConstructorPacket(this.module,this.proto,block,record,
+      op=>!this.consumed.has(op.pc)&&op.defs.every(reg=>!this.env.get(reg)?.forwardRef),
+      op=>this.useCount(op.a,op.pc),r=>r<lookup.a&&(r===prior.register||
+        Boolean(this.env.get(r)?.name&&this.env.get(r)?.pinned&&!this.env.get(r)?.forwardRef)));
+    if(!packet)return [];
+    const last=ops.findIndex(op=>op.pc===packet.end),call=ops[last+1];
+    if(last<n+2||call?.opcode!==Opcode.CALL||call.a!==lookup.a||call.call?.argumentCount!==2||call.call.resultCount!==1)return [];
+    const captured=ops.slice(n+3,last+1).filter(op=>op.uses.includes(prior.register));
+    if(!captured.length||captured.some(op=>op.capture?.type!==CaptureType.VAL||op.capture.source!==prior.register))return [];
+    return this.flushPending(prior);
+  }
+
   private flushPending(pending: PendingTable): Statement[] {
     pending.flushed = true;
     const prefix: Statement[] = [];
@@ -2995,7 +3199,7 @@ class SourceBuilder {
       // Moving this write after a possible overwrite would reverse the value
       // left in the table. Captured tables were already flushed by creation.
       const overwritten = lastDynamicWrite > index || (lastNamedWrite.get(field.name ?? "") ?? -1) > index;
-      const lifted = overwritten ? undefined : this.tryLiftMethod(field, name);
+      const lifted = overwritten || pending.recordPacket || pending.lastPhysicalStore ? undefined : this.tryLiftMethod(field, name);
       if (lifted) {
         liftedFields.add(field);
         liftedStatements.push(lifted);
@@ -3005,7 +3209,7 @@ class SourceBuilder {
     const template = definition?.opcode === Opcode.DUPTABLE ? this.proto.constants[definition.d] : undefined;
     const templateKey = template?.kind === "table" && template.keys.length === 1
       ? this.proto.constants[template.keys[0]!] : undefined;
-    const literal: Expression = { kind: "table", fields: normalizeArrayFields(
+    const literal: Expression = { kind: "table", allocationSite: {ownerProtoId:this.proto.id,pc:pending.startPc,register:pending.register}, ...(pending.closedEmpty?{closedEmpty:true as const}:{}), ...(pending.recordPacket||pending.lastPhysicalStore?{exactRecord:true as const}:{}), fields: normalizeArrayFields(
       restoreTemplateFieldOrder(literalFields, template, this.proto.constants)),
       ...(templateKey?.kind === "string" ? {templateKeys: [templateKey.value] as const} : {}) };
     const statements: Statement[] = [...prefix, ...aliases, assignment
@@ -3089,6 +3293,7 @@ class SourceBuilder {
       local: false,
       name: `${tableText}${receiver ? ":" : "."}${fieldName}`,
       params,
+      nativeAttribute: fn.nativeAttribute,
       isVararg: fn.isVararg,
       body,
       closureIdentity: fn.closureIdentity,
@@ -3115,6 +3320,7 @@ class SourceBuilder {
       local: false,
       name: `${tableName}${receiver ? ":" : "."}${field.name}`,
       params,
+      nativeAttribute: fn.nativeAttribute,
       isVararg: fn.isVararg,
       body,
       closureIdentity: fn.closureIdentity,
@@ -3134,6 +3340,8 @@ class SourceBuilder {
     if (!region || [...region.written].some(reg => this.env.get(reg)?.forwardRef)) return 0;
 
     const {cycle, repeats, input, written} = region;
+    const physical=this.physicalArithmetic(basic,start,cycle.length*repeats,input,written,statements);
+    if(physical)return physical;
     const names = new Map<number, string>();
     for (const reg of written) {
       const name = this.allocator.reserve("accumulator");
@@ -3160,11 +3368,91 @@ class SourceBuilder {
     return length;
   }
 
+  private physicalArithmetic(basic:BasicBlock,start:number,length:number,input:number,written:Set<number>,
+    statements:Statement[]):number{
+    const code=basic.instructions, groups=physicalArithmeticLines(code,start,length,this.proto,input);
+    if(!groups)return 0;
+    this.liveness??=computeLiveness(this.ir.cfg);
+    for(const r of written){
+      if(r===input)continue;
+      let overwritten=false;
+      for(let j=start+length;j<code.length;j++){
+        const op=code[j]!;
+        if(op.uses.includes(r)||op.call?.argumentCount==="multret"&&op.a<r||
+           op.opcode===Opcode.RETURN&&op.b===0&&op.a<=r||
+           op.opcode===Opcode.SETLIST&&op.c===0&&op.b<=r)return 0;
+        if(op.defs.includes(r)){
+          if(op.call?.resultCount==="multret"||op.opcode===Opcode.GETVARARGS&&op.b===0)return 0;
+          overwritten=true;break;
+        }
+      }
+      if(!overwritten&&this.liveness.liveOut[basic.id]?.has(r))return 0;
+    }
+    // Build expression trees with a private identity node until every line
+    // verifies exact postorder. No scratch ASSIGN and no allocation can
+    // move a potentially effectful arithmetic metamethod.
+    const symbol=ident("accumulator");
+    type Term={e:Expression;order:number[]};
+    const updates:Expression[]=[];
+    for(const group of groups){
+      const slots=new Map<number,Term>([[input,{e:symbol,order:[]}]]);
+      const order:number[]=[];
+      for(const op of group){
+        if(op.opcode===Opcode.LOADN||op.opcode===Opcode.LOADK){
+          slots.set(op.a,{e:op.opcode===Opcode.LOADN?lit(op.d):this.constantExpr(op.d),order:[]});
+          continue;
+        }
+        const lhs=slots.get(op.b),rhs=op.constantIndex===undefined?slots.get(op.c):
+          {e:this.constantExpr(op.constantIndex),order:[]};
+        if(!lhs||!rhs)return 0;
+        const expression:Expression={kind:"binary",op:binop(op.opcode),left:lhs.e,right:rhs.e};
+        slots.set(op.a,{e:expression,order:[...lhs.order,...rhs.order,op.pc]});
+        order.push(op.pc);
+      }
+      const value=slots.get(input);
+      if(!value||!order.length||value.order.length!==order.length||value.order.some((pc,i)=>pc!==order[i]))return 0;
+      updates.push(value.e);
+    }
+    const name=this.allocator.reserve("accumulator"), init=this.readRegister(input);
+    symbol.name=name;
+    this.declareInScope(name);
+    statements.push({kind:"local",names:[name],values:[init]});
+    for(const value of updates)statements.push({kind:"assign",targets:[ident(name)],values:[value]});
+    // Scratch definitions have no remaining reads. Only the same final
+    // state is handed back to the original scope/phi machinery.
+    statements.push(...this.define(input,ident(name),code[start+length-1]!));
+    return length;
+  }
+
+  private emitNumericCopy(basic:BasicBlock,index:number,statements:Statement[]):number{
+    const first=basic.instructions[index],copy=first&&this.numericPlan?.copies.get(first.pc);
+    if(!copy||this.openPacks.size||this.pendingStack.some(p=>!p.flushed)||
+       basic.instructions[index+copy.length-1]!==copy.finish||
+       basic.instructions.slice(index,index+copy.length).some(op=>this.consumed.has(op.pc)))return 0;
+    const callee=this.env.get(copy.callee),state=this.env.get(copy.state);
+    if(!callee?.name||!state?.name||!this.isDeclaredInScope(callee.name)||!this.isDeclaredInScope(state.name))return 0;
+    const dying=new Set(copy.temps);
+    for(let j=index+copy.length;j<basic.instructions.length;j++){
+      const next=basic.instructions[j]!;
+      const openStart=next.opcode===Opcode.SETLIST&&next.c===0?next.b
+        : next.call?.argumentCount==="multret"||next.opcode===Opcode.RETURN&&next.b===0?next.a:undefined;
+      if(next.uses.some(r=>dying.has(r))||openStart!==undefined&&[...dying].some(r=>r>=openStart))return 0;
+      for(const def of next.defs)dying.delete(def);
+    }
+    if([...dying].some(r=>(this.liveness??=computeLiveness(this.ir.cfg)).liveOut[basic.id]?.has(r)))return 0;
+    this.env.set(copy.state,{...state,pinned:true,expression:ident(state.name),forwardRef:true});
+    for(const temp of copy.temps)this.env.delete(temp);
+    statements.push(...this.define(copy.finish.a,{kind:"call",callee:ident(callee.name),args:[],open:false},copy.finish,true));
+    return copy.length;
+  }
+
   private emitStraight(basic: BasicBlock): Statement[] {
     this.localFactories.clear();
     const statements: Statement[] = [];
     for (let index = 0; index < basic.instructions.length; index++) {
       const insn = basic.instructions[index]!;
+      const numeric=this.emitNumericCopy(basic,index,statements);
+      if(numeric){index+=numeric-1;continue;}
       const repeated = this.repeatedArithmetic(basic, index, statements);
       if (repeated) { index += repeated - 1; continue; }
       if (this.consumed.has(insn.pc) || isControlOnly(insn.opcode)) {
@@ -3192,6 +3480,10 @@ class SourceBuilder {
         this.pendingStack.push(produced.pendingTable);
       }
       statements.push(...produced.statements);
+      const physical=writeTarget?.lastPhysicalStore;
+      if(physical&&!writeTarget!.flushed&&(insn.originalPc??insn.pc)===physical.pc&&
+         insn.rawWord===physical.rawWord&&insn.aux===physical.aux&&!this.hasFutureSetList(writeTarget!,insn.opcode===Opcode.SETLIST?insn.pc+insn.width:insn.pc))
+        statements.push(...this.flushPending(writeTarget!));
     }
     for (const pending of [...this.pendingStack].reverse()) {
       if (!pending.flushed) {
@@ -3264,6 +3556,7 @@ class SourceBuilder {
         statements.push(...this.handleMove(insn));
         break;
       case Opcode.GETGLOBAL:
+        statements.push(...this.flushRecordCallCapture(insn));
         statements.push(...this.define(insn.a, ident(this.stringConstant(insn.aux ?? 0) ?? "global"), insn));
         break;
       case Opcode.SETGLOBAL:
@@ -3297,10 +3590,11 @@ class SourceBuilder {
       case Opcode.GETUDATAKS: {
         const name = this.stringConstant(insn.constantIndex ?? 0);
         const object = this.readRegister(insn.b, insn);
+        const liveImportRead=insn.opcode===Opcode.GETTABLEKS&&this.liveMemberOfImport(insn,object);
         statements.push(
           ...this.define(
             insn.a,
-            name && isValidIdentifier(name)
+            name && isValidIdentifier(name) && !liveImportRead
               ? { kind: "property", object, name }
               : { kind: "index", table: object, key: this.constantExpr(insn.constantIndex ?? 0) },
             insn,
@@ -3314,6 +3608,11 @@ class SourceBuilder {
         );
         break;
       case Opcode.SETTABLE:
+        if(pendingTable?.recordPacket?.writes.has(insn.pc)){
+          this.addField(pendingTable,{name:pendingTable.recordPacket.writes.get(insn.pc)!,value:this.readRegister(insn.a,insn)});
+          if(pendingTable.recordPacket.end===insn.pc)statements.push(...this.flushPending(pendingTable));
+          return {statements};
+        }
         if (pendingTable && pendingTable.register === insn.b) {
           const nested = this.nestedChildOf(insn.a, pendingTable);
           if (nested) {
@@ -3344,10 +3643,16 @@ class SourceBuilder {
           kind: "assign",
           targets: [{ kind: "index", table: this.readRegister(insn.b, insn), key: this.readRegister(insn.c, insn) }],
           values: [this.readRegister(insn.a, insn)],
+          nativeTableStore:{prototypeId:this.proto.id,pc:insn.originalPc??insn.pc},
         });
         break;
       case Opcode.SETTABLEKS:
       case Opcode.SETUDATAKS: {
+        if(pendingTable?.recordPacket?.writes.has(insn.pc)){
+          this.addField(pendingTable,{name:pendingTable.recordPacket.writes.get(insn.pc)!,value:this.readRegister(insn.a,insn)});
+          if(pendingTable.recordPacket.end===insn.pc)statements.push(...this.flushPending(pendingTable));
+          return {statements};
+        }
         const name = this.stringConstant(insn.constantIndex ?? 0);
         const object = this.readRegister(insn.b, insn);
         const validFieldName = name !== undefined && isValidIdentifier(name);
@@ -3389,7 +3694,9 @@ class SourceBuilder {
           statements.push(lifted);
         } else {
           const value = this.readRegister(insn.a, insn);
-          const keepsFunctionName = value.kind !== "function-expr" || value.debugName === name;
+          // Assignment to a dotted field does not name an anonymous
+          // function. Only the distinct named function declaration does.
+          const keepsFunctionName = value.kind !== "function-expr" || value.debugName === undefined || value.debugName === name;
           statements.push({
             kind: "assign",
             targets: [
@@ -3438,8 +3745,57 @@ class SourceBuilder {
           statements.push(...this.define(insn.a, {kind: "table", fields}, insn));
           return {statements};
         }
-        return { statements, pendingTable: { register: insn.a, fields, nested: [], startPc: insn.pc,
-          role: this.tableRole(insn), flushed: false, templateKey } };
+        const pending:PendingTable={ register: insn.a, fields, nested: [], startPc: insn.pc,
+          role: this.tableRole(insn), flushed: false, templateKey, ...(insn.opcode===Opcode.NEWTABLE?{keepNativeWrites:true as const}:{}) };
+        if(!this.inDryRun&&!this.openPacks.size&&!this.pendingStack.length&&insn.opcode===Opcode.NEWTABLE&&insn.aux===0&&insn.b>=2&&insn.b<=6){
+          const native=normalizationSource(this.proto);
+          pending.lastPhysicalStore=mixedTableLastStore(native,insn)??nativeMixedRecordTail(native,insn,this.reconstructionNames.unfoldedReturnLayout);
+        }
+        if(!this.inDryRun&&!this.openPacks.size&&!this.pendingStack.length&&
+           this.reconstructionNames.unfoldedReturnLayout&&insn.opcode===Opcode.NEWTABLE&&insn.b===0&&(insn.aux??0)>0){
+          pending.lastPhysicalStore=nativeFixedArrayLastStore(normalizationSource(this.proto),insn);
+        }
+        if(!this.inDryRun&&!this.openPacks.size&&insn.opcode===Opcode.DUPTABLE){
+          const home=this.ir.cfg.blockOfPc.get(insn.pc),block=home===undefined?undefined:this.ir.cfg.blocks[home];
+          const siblings=this.pendingStack.filter(p=>!p.flushed);
+          const first=siblings.length===1?siblings[0]:undefined;
+          const sibling=first&&first.register===insn.a-1&&!first.closedEmpty&&!first.fields.length&&!first.nested.length;
+          if(block&&(!this.pendingStack.length||sibling)){
+            const packet=recordConstructorPacket(this.module,this.proto,block,insn,
+              op=>!this.consumed.has(op.pc)&&op.defs.every(r=>!this.env.get(r)?.forwardRef),
+              op=>this.useCount(op.a,op.pc),r=>Boolean((!sibling||r<insn.a-2)&&
+                this.env.get(r)?.name&&this.env.get(r)?.pinned&&!this.env.get(r)?.forwardRef));
+            if(!siblings.length)pending.recordPacket=packet;
+            else if(packet&&first){
+              // Native call argument lane #1 is already open as an
+              // empty table. This fresh record is lane #2 of the same
+              // fixed CALL, not a child of, or alias of, the first.
+              const ops=block.instructions,start=ops.indexOf(insn);
+              const lookup=ops[start-2],empty=ops[start-1],finish=ops.findIndex(op=>op.pc===packet.end),call=ops[finish+1];
+              const base=insn.a-2;
+              if(start>=2&&finish>=start&&lookup?.a===base&&
+                 (lookup.opcode===Opcode.GETGLOBAL||lookup.opcode===Opcode.GETIMPORT)&&
+                 empty?.pc===first.startPc&&empty.opcode===Opcode.NEWTABLE&&empty.b===0&&empty.aux===0&&
+                 call?.opcode===Opcode.CALL&&call.a===base&&call.call?.argumentCount===2&&call.call.resultCount===1)
+                pending.recordPacket={...packet,callOwned:true};
+            }
+          }
+          if(!pending.recordPacket&&this.olderTablesAreInert(insn.a)){
+            const native=normalizationSource(this.proto);
+            const staticRecord=nativeStaticRecordBoundary(native,insn);
+            if(staticRecord){
+              pending.lastPhysicalStore=staticRecord;
+              return {statements:[...statements,...this.flushPending(pending)]};
+            }
+            pending.lastPhysicalStore=nativeNamedAliasLastStore(native,insn)??(!this.pendingStack.length?
+              namedTemplateLastStore(native,insn):undefined);
+          }
+        }
+        // A debug local starting between allocation and the following
+        // physical source statement identifies an already complete empty
+        // initializer. Later field writes cannot become its constructor.
+        if(this.closedSourceEmptyTable(insn)){pending.closedEmpty=true;return {statements:[...statements,...this.flushPending(pending)]};}
+        return {statements,pendingTable:pending};
       }
       case Opcode.SETLIST: {
         const startIndex = insn.aux ?? 1;
@@ -3626,6 +3982,7 @@ class SourceBuilder {
           }
           expression = { kind: "call", callee: this.readRegister(insn.a, insn), args, open: argCount === "multret",
             evaluation: this.callEvaluation(insn, args.length, false),
+            ...(resultCount === "multret" && insn.opcode === Opcode.CALL ? {nativeOpenResults: true} : {}),
             ...(this.needsCallBoundary(insn) ? {preserveBoundary: true} : {}) };
         }
         // A call consumes the previous top and establishes its own results.
@@ -3650,11 +4007,13 @@ class SourceBuilder {
         } else if (resultCount === 1) {
           statements.push(...this.define(insn.a, expression, insn));
         } else {
+          const source = this.fixedPackDeclaration(insn, resultCount);
           const names: string[] = [];
           for (let i = 0; i < resultCount; i++) {
-            names.push(this.bindLocal(insn.a + i, insn.pc + insn.width, i === 0 ? "result" : "value"));
+            names.push(this.bindLocal(insn.a + i, insn.pc + insn.width, i === 0 ? "result" : "value", source?.names[i]));
           }
-          statements.push({ kind: "local", names, values: [expression] });
+          statements.push({ kind: "local", names, values: [expression],
+            ...(source ? {debugDeclaration:source.debug} : {}) });
         }
         break;
       }
@@ -3681,7 +4040,16 @@ class SourceBuilder {
             values.push(i === count - 1 ? singleValue(value) : value);
           }
         }
-        statements.push({ kind: "return", values });
+        const raw=count>=1&&count<=4?normalizationSource(this.proto):undefined,pc=insn.originalPc??insn.pc;
+        const original=raw?.instructions[firstInstructionAtOrAfter(raw.instructions,pc)];
+        const line=raw&&lineAt(raw,pc);
+        const nativeExit=raw&&line&&original?.pc===pc&&original.opcode===Opcode.RETURN&&original.b===2
+          ? {prototypeId:raw.id,pc,line,register:original.a,
+              ...(this.reconstructionNames.unfoldedReturnLayout?{noFoldedJumps:true as const}:{})}:undefined;
+        const nativeFixedExit=raw&&line&&original?.pc===pc&&original.opcode===Opcode.RETURN&&
+          original.b>=3&&original.b<=5&&values.length===original.b-1?
+          {prototypeId:raw.id,pc,register:original.a,arity:original.b-1}:undefined;
+        statements.push({ kind: "return", values, ...(nativeExit?{nativeExit}:{}), ...(nativeFixedExit?{nativeFixedExit}:{}) });
         break;
       }
       case Opcode.GETVARARGS:
@@ -3695,12 +4063,21 @@ class SourceBuilder {
         } else {
           const count = insn.b - 1;
           if (!this.emitFixedResultPhis(insn, count, { kind: "vararg" }, statements)) {
+            // A single fixed result may be the first element of a parallel
+            // source declaration whose scope starts only after the rest of
+            // its initializers. Keep the raw producer ownership for grouping.
+            if (count === 1 && !this.env.get(insn.a)?.forwardRef && this.parallelLocals.has(`${insn.pc}:${insn.a}`)) {
+              statements.push(...this.define(insn.a, {kind:"vararg"}, insn, true));
+              break;
+            }
+            const source = this.fixedPackDeclaration(insn, count);
             const names: string[] = [];
             for (let i = 0; i < count; i++) {
-              names.push(this.bindLocal(insn.a + i, insn.pc, i === 0 ? "first" : "value"));
+              names.push(this.bindLocal(insn.a + i, insn.pc, i === 0 ? "first" : "value", source?.names[i]));
             }
             if (names.length > 0) {
-              statements.push({ kind: "local", names, values: [{ kind: "vararg" }] });
+              statements.push({ kind: "local", names, values: [{ kind: "vararg" }],
+                ...(source ? {debugDeclaration:source.debug} : {}) });
             }
           }
         }
@@ -3824,7 +4201,8 @@ class SourceBuilder {
       }
     }
     const debug = child.debugName ?? debugNameAt(this.proto, insn.a, insn.pc + insn.width);
-    const fieldName = this.nextFieldName(insn);
+    const nativeCallField=this.nextPhysicalRecordField(insn);
+    const fieldName = nativeCallField?.name??this.nextFieldName(insn);
     const mutable = captures.some((capture) => capture.capture?.type === CaptureType.REF);
     const selfCaptured = captures.some((capture) => capture.capture?.source === insn.a);
     // A different export key cannot carry the prototype's debug name. Keep
@@ -3832,7 +4210,7 @@ class SourceBuilder {
     // anonymous literal in an aliased record field.
     const onlyField = !hasFreshSnapshot && Boolean(fieldName) &&
       (child.debugName === undefined || child.debugName === fieldName) &&
-      !selfCaptured && !mutable && this.onlyUsedAsFieldWrite(insn);
+      !selfCaptured && !mutable && (nativeCallField!==undefined||this.onlyUsedAsFieldWrite(insn));
     const existing = this.env.get(insn.a);
     const join = shared || existing?.forwardRef ? undefined : this.phiBinding(insn.a, insn);
     // A VAL self capture must retain this particular function if a later
@@ -3912,7 +4290,9 @@ class SourceBuilder {
     });
 
     const capture = captureMap.get(0);
-    if (insn.opcode === Opcode.NEWCLOSURE && captures.length === 1 && capture?.mutable && capture.name &&
+    const certificate=this.numericPlan?.creations.get(insn.pc);
+    const numericBody=certificate&&capture?.name?numericChainBody(certificate,capture.name):undefined;
+    if (!numericBody && insn.opcode === Opcode.NEWCLOSURE && captures.length === 1 && capture?.mutable && capture.name &&
         !(captures[0]?.capture?.type === CaptureType.REF && captures[0].capture.source === insn.a)) {
       const factories = this.factoriesFor(child, capture.name, captureMap, statements);
       if (factories) {
@@ -3920,11 +4300,13 @@ class SourceBuilder {
         return [...statements, ...this.define(insn.a, {kind: "call", callee: factory, args: [], open: false}, insn, true)];
       }
     }
-    const reconstructed = buildFunction(this.module, child, new NameAllocator(this.allocator), captureMap, this.reconstructionNames);
+    const reconstructed = numericBody?{body:numericBody,params:[]}:buildFunction(this.module, child, new NameAllocator(this.allocator), captureMap, this.reconstructionNames);
     const fn: Expression = {
       kind: "function-expr",
       debugName: child.debugName,
+      nativeAttribute: nativeFunctionAttribute(this.module, child),
       params: reconstructed.params,
+      paramTypes: this.reconstructionNames.nativeParameterTypeAnnotations?nativeParameterTypes(normalizationSource(child),this.module.typesVersion):undefined,
       isVararg: child.isVararg,
       body: reconstructed.body,
       line: child.lineDefined || undefined,
@@ -3993,7 +4375,7 @@ class SourceBuilder {
       ];
     }
     if (fieldName) {
-      this.closureFields.set(name, { fieldName, tableRegister: this.nextFieldTable(insn), fn, params: reconstructed.params, isVararg: child.isVararg });
+      this.closureFields.set(name, { fieldName, tableRegister: nativeCallField?.receiver??this.nextFieldTable(insn), fn, params: reconstructed.params, isVararg: child.isVararg });
     }
     if (onlyField) {
       // The only use is `table.field = <closure>`; leave the function-expr
@@ -4026,7 +4408,8 @@ class SourceBuilder {
       const impl = buildFunction(this.module, member, new NameAllocator(this.allocator), captures,
         this.reconstructionNames, factories);
       const literal: Extract<Expression, {kind: "function-expr"}> = {kind: "function-expr", params: impl.params,
-        body: impl.body, isVararg: impl.isVararg, debugName: member.debugName, line: member.lineDefined || undefined};
+        body: impl.body, isVararg: impl.isVararg, debugName: member.debugName,
+        nativeAttribute: nativeFunctionAttribute(this.module, member), line: member.lineDefined || undefined};
       const named = namedClosureDeclaration(literal);
       const result: Statement = {kind: "return", values: [named ? ident(named.name) : literal]};
       statements.push({kind: "function-decl", name: table + ".create" + member.id, local: false,
@@ -4227,6 +4610,21 @@ class SourceBuilder {
       captures.push(insn);
     }
     return captures;
+  }
+
+  /** O0 stores a spelled record key using SETTABLE, not SETTABLEKS.
+   * Only an earlier complete physical packet gives it a field name. */
+  private nextPhysicalRecordField(insn:DecodedInstruction):{name:string;receiver:number}|undefined{
+    const source=this.proto.instructions;
+    let i=firstInstructionAtOrAfter(source,insn.pc+insn.width),caps=0;
+    while(source[i]?.opcode===Opcode.CAPTURE){if(++caps>4)return;i++;}
+    const store=source[i];
+    if(!store||store.a!==insn.a||(store.opcode!==Opcode.SETTABLE&&store.opcode!==Opcode.SETTABLEKS)||
+       this.ir.cfg.blockOfPc.get(insn.pc)!==this.ir.cfg.blockOfPc.get(store.pc))return;
+    const packet=this.pendingStack.find(p=>p.register===store.b&&!p.flushed)?.recordPacket;
+    const nativeFreshRecord=this.reconstructionNames.unfoldedReturnLayout&&insn.opcode===Opcode.NEWCLOSURE;
+    const name=packet&&(packet.callOwned||nativeFreshRecord)?packet.writes.get(store.pc):undefined;
+    if(name&&this.useCount(insn.a,insn.pc)===1)return {name,receiver:store.b};
   }
 
   /** The name of the table field this closure is immediately assigned to. */
@@ -4627,6 +5025,9 @@ class SourceBuilder {
   }
 
   private removePureField(pending: PendingTable, field: TableField): void {
+    // A value that is overwritten still owns an original allocation slot.
+    // Removing the write can change traversal, growth, and array placement.
+    if (pending.keepNativeWrites) return;
     // Matching existing entries in an all-list constructor never permits
     // removal. Eliminate a full scan per appended scalar in large literals.
     if (this.isLiteralList(pending.fields)) return;
@@ -4698,7 +5099,8 @@ class SourceBuilder {
       const nilLiteral = isNilLiteral(expression);
       const aliases = this.snapshotRegisterAliases(register, envBind.name);
       this.env.set(register, { name: envBind.name, expression: ident(envBind.name), pinned: true, nilLiteral, forwardRef: true });
-      return [...aliases, { kind: "assign", targets: [ident(envBind.name)], values: [expression] }];
+      return [...aliases, { kind: "assign", targets: [ident(envBind.name)], values: [expression],
+        ...(expression.kind==="binary" ? {nativeWrite:{prototypeId:this.proto.id,pc:insn.originalPc??insn.pc,register}} : {}) }];
     }
     // A literal nil has no identity worth keeping in a local: only a debug
     // name or a phi (real variable slot) pins it.
@@ -4771,7 +5173,9 @@ class SourceBuilder {
       // A recovered source binding may itself be named "_". Do not let
       // our synthetic discard intercept subsequent reads of that binding.
       const discard = this.allocator.isUsed("_") ? this.allocator.reserve("_") : "_";
-      return [{ kind: "local", names: [discard], values: [expression] }];
+      return [{ kind: "local", names: [discard], values: [expression],
+        ...(expression.kind==="binary"||expression.kind==="unary"?
+          {discardedRegister:{prototypeId:this.proto.id,pc:insn.originalPc??insn.pc,register}}:{}) }];
     }
     return [];
   }
@@ -5103,8 +5507,26 @@ class SourceBuilder {
     return true;
   }
 
-  private bindLocal(register: number, pc: number, role: string): string {
-    const debug = debugNameAt(this.proto, register, pc);
+  /** Every fixed tail result must belong to the same actual source
+   * declaration. Inferred/copy-only packs keep the old spelling. */
+  private fixedPackDeclaration(insn: DecodedInstruction, count: number) {
+    if (count < 2 || !this.parallelLocals.size) return;
+    const first = this.parallelLocals.get(`${insn.pc}:${insn.a}`);
+    if (!first) return;
+    const names: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const register = insn.a + i;
+      const row = this.parallelLocals.get(`${insn.pc}:${register}`);
+      if (!row || row.startPc !== first.startPc || row.endPc !== first.endPc ||
+          row.register !== register || !isValidIdentifier(row.name) || this.env.get(register)?.forwardRef) return;
+      names.push(row.name);
+    }
+    if (new Set(names).size !== count) return;
+    return { names, debug: {prototypeId:this.proto.id, startPc:first.startPc, endPc:first.endPc, register:insn.a} };
+  }
+
+  private bindLocal(register: number, pc: number, role: string, witnessedName?: string): string {
+    const debug = witnessedName ?? debugNameAt(this.proto, register, pc);
     const name = debug ? this.allocator.take(debug) : this.allocator.reserve(role);
     this.declareInScope(name);
     this.env.set(register, { name, expression: ident(name), pinned: true });
@@ -5180,7 +5602,8 @@ class SourceBuilder {
       return {
         kind: "call",
         callee: { kind: "property", object: ident("vector"), name: "create" },
-        args: [lit(constant.x), lit(constant.y), lit(constant.z), lit(constant.w)],
+        args: [lit(constant.x), lit(constant.y), lit(constant.z),
+          ...(Object.is(constant.w,0)&&nativeDefaultVectorW(this.module)?[]:[lit(constant.w)])],
         open: false,
       };
     }
@@ -5190,6 +5613,24 @@ class SourceBuilder {
   private stringConstant(index: number): string | undefined {
     const constant = this.proto.constants[index];
     return constant?.kind === "string" ? constant.value : undefined;
+  }
+
+  /** A real GETTABLEKS following an imported root is an execution-time
+   * member lookup. Dotted source on that exact root can accidentally
+   * manufacture a longer preload-time GETIMPORT in native Luau. */
+  private liveMemberOfImport(insn:DecodedInstruction,object:Expression):boolean{
+    const value=this.closureEffects.root(this.closureEffects.valueAt(insn,insn.b));
+    const root=value===undefined?undefined:this.ir.ssa.values[value];
+    if(root?.op.kind!=="import"||root.instruction?.opcode!==Opcode.GETIMPORT)return false;
+    const imported=this.proto.constants[root.op.constantIndex];
+    if(imported?.kind!=="import"||imported.path.length<1||imported.path.length>2)return false;
+    const path=imported.path;
+    // Host-reserved script chains and explicit environment operations
+    // keep their established conservative presentation.
+    const field=this.stringConstant(insn.constantIndex??-1);
+    if(path[0]==="script"||field==="getfenv"||field==="setfenv")return false;
+    return path.length===1?object.kind==="identifier"&&object.name===path[0]:
+      object.kind==="property"&&object.name===path[1]&&object.object.kind==="identifier"&&object.object.name===path[0];
   }
 
   private importExpr(index: number): Expression {
@@ -5204,6 +5645,30 @@ class SourceBuilder {
   }
 
   // -------------------------------------------------------------- conditions
+
+  /** LT/LE name their VM operand order, not the source evaluation
+   * order. A proven earlier native RHS result can be printed on the left
+   * with the opposite spelling (> or >=), without changing the VM
+   * comparison operands, metamethod dispatch or NaN behavior. */
+  private reversedNativeComparison(insn:DecodedInstruction,left:number,right:number):boolean {
+    if(right>=left||this.env.get(left)?.forwardRef||this.env.get(right)?.forwardRef)return false;
+    const home=this.ir.cfg.blockOfPc.get(insn.pc);
+    if(home===undefined)return false;
+    const block=this.ir.cfg.blocks[home]!;
+    const find=(r:number)=>{
+      const id=this.closureEffects.valueAt(insn,r);
+      const v=id===undefined?undefined:this.ir.ssa.values[id];
+      if(!v||v.block!==home||v.register!==r)return;
+      const origin=block.instructions.find(q=>q.pc===v.pc);
+      return origin?.opcode===Opcode.CALL&&origin.a===r&&origin.c===2?origin:undefined;
+    };
+    const first=find(right),second=find(left);
+    if(!first||!second||first.pc>=second.pc||this.referenceCaptureCanReach(left,insn.pc)||
+       this.referenceCaptureCanReach(right,insn.pc))return false;
+    const source=normalizationSource(this.proto),line=lineAt(source,insn.originalPc??insn.pc);
+    return line!==undefined&&line>0&&lineAt(source,first.originalPc??first.pc)===line&&
+      lineAt(source,second.originalPc??second.pc)===line;
+  }
 
   private conditionFrom(insn: DecodedInstruction, invert: boolean): Expression {
     let test: Expression;
@@ -5221,12 +5686,17 @@ class SourceBuilder {
       case Opcode.JUMPIFLE:
       case Opcode.JUMPIFNOTLT:
       case Opcode.JUMPIFNOTLE:
-        test = {
-          kind: "binary",
-          op: compareOp(insn.opcode),
-          left: this.readRegister(insn.a, insn),
-          right: this.readRegister(insn.aux ?? 0, insn),
-        };
+        {
+          const op=compareOp(insn.opcode),right=insn.aux??0;
+          const reversed=(op==="<"||op==="<=")&&this.reversedNativeComparison(insn,insn.a,right);
+          const raw=normalizationSource(this.proto),pc=insn.originalPc??insn.pc;
+          const scratch=reversed&&raw.locals.length>0&&!raw.locals.some(local=>local.register===right&&local.startPc<=pc&&local.endPc>pc);
+          test={kind:"binary",op:reversed?(op==="<"?">":">="):op,
+            nativeComparisonOrigin:{prototypeId:this.proto.id,pc:insn.pc},
+            ...(scratch?{nativeOrderedComparison:true as const}:{}),
+            left:this.readRegister(reversed?right:insn.a,insn),
+            right:this.readRegister(reversed?insn.a:right,insn)};
+        }
         if (
           insn.opcode === Opcode.JUMPIFNOTEQ ||
           insn.opcode === Opcode.JUMPIFNOTLT ||
@@ -5257,6 +5727,7 @@ class SourceBuilder {
         test = {
           kind: "binary",
           op: "==",
+          nativeComparisonOrigin:{prototypeId:this.proto.id,pc:insn.pc},
           left: this.readRegister(insn.a, insn),
           right: this.constantExpr((insn.aux ?? 0) & 0xffffff),
         };

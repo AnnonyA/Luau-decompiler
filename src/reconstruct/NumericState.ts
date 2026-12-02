@@ -1,4 +1,4 @@
-import type {Expression} from '../ast/Ast.js';
+import type {Expression,Statement} from '../ast/Ast.js';
 import type {LexicalBinding} from '../analysis/Bindings.js';
 
 const arithmetic = new Set(['+', '-', '*', '/', '//', '%', '^']);
@@ -9,6 +9,7 @@ const arithmetic = new Set(['+', '-', '*', '/', '//', '%', '^']);
 export function numericStateBindings(
   bindings: readonly LexicalBinding[], owners: ReadonlyMap<object,LexicalBinding>,
   immutableNumeric: (expression: Expression) => boolean, spend: () => boolean,
+  unreachableWrites?: ReadonlySet<Statement>,
 ): ReadonlySet<LexicalBinding> {
   const candidates=new Set<LexicalBinding>(),invalid=new Set<LexicalBinding>();
   const dependents=new Map<LexicalBinding,Set<LexicalBinding>>();
@@ -31,14 +32,25 @@ export function numericStateBindings(
         if(!readers)dependents.set(owner,readers=new Set());
         readers.add(dependent);return true;
       }
-      return immutableNumeric(e);
+      if(immutableNumeric(e))return true;
+      const def=owner?.declaration;
+      const init=def?.kind==='local'&&!owner?.writes.length?def.values[owner!.declarationIndex??-1]:undefined;
+      // An immutable snapshot remains numeric when its original cell is
+      // numeric. Following exact lexical initializers records the dependency
+      // rather than trusting the current value or the variable's spelling.
+      return !!init&&numeric(init,dependent,depth+1);
     }
     if(e.kind==='unary')return e.op==='-' && numeric(e.argument,dependent,depth+1);
+    // This proof concerns the type written, not evaluation effects. Every
+    // arm must return a number, independent of which tests are executed.
+    if(e.kind==='if-expr')return numeric(e.consequent,dependent,depth+1)&&
+      e.branches.every(arm=>numeric(arm.value,dependent,depth+1))&&numeric(e.alternate,dependent,depth+1);
     return e.kind==='binary' && arithmetic.has(e.op) && numeric(e.left,dependent,depth+1) && numeric(e.right,dependent,depth+1);
   }
   for(const binding of candidates)for(const ref of binding.writes) {
     if(!spend())return new Set();
     const s=ref.statement;
+    if(unreachableWrites?.has(s))continue;
     const valid=s.kind==='assign' && s.targets.length===1 && s.values.length===1 &&
       s.targets[0]===ref.node && numeric(s.values[0]!,binding) ||
       s.kind==='compound-assign' && s.target===ref.node && arithmetic.has(s.op) && numeric(s.value,binding);

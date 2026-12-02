@@ -74,3 +74,21 @@ for (const entry of manifest.entries) {
     expect(result.source).toContain("...");
   });
 }
+
+it("knows a native open callback cannot silently make its literal wrapper return exactly one result",()=>{
+  const evaluation={ownerProtoId:1,pc:2,operandPcs:[]};
+  const invocation={...call("relay"),nativeOpenResults:true as const,evaluation};
+  const payload={...call("fn"),nativeOpenResults:true as const,evaluation};
+  const tree=(value:Expression)=>chunk([
+    {kind:"function-decl",local:true,name:"relay",params:["fn"],isVararg:false,
+     body:block([{kind:"return",values:[value]}])},
+    {kind:"return",values:[invocation]},
+  ]);
+  const open=tree(payload);
+  expect(analyzeCallBoundaries(open.body).nativeOpenLiteral.has(invocation)).toBe(true);
+  expect(printLuau(open)).toContain("return relay(...)");
+  const closed=tree({kind:"paren",expression:payload});
+  expect(analyzeCallBoundaries(closed.body).nativeOpenLiteral.has(invocation)).toBe(false);
+  const known=tree({...payload,callee:ident("tostring")});
+  expect(analyzeCallBoundaries(known.body).nativeOpenLiteral.has(invocation)).toBe(false);
+});

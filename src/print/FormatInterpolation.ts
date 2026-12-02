@@ -5,7 +5,7 @@ import type {Expression} from "../ast/Ast.js";
  * are the exception: interpolation folds them into the format and removes
  * their arguments, which a replacement format method can observe. */
 export function scalarFormatInterpolation(expression: Expression, isRuntimeArgument: (value: Expression) => boolean): Extract<Expression, {kind: "interp"}> | undefined {
-  if (expression.kind !== "method-call" || expression.name !== "format" ||
+  if (expression.kind !== "method-call" || expression.name !== "format" || expression.open ||
       expression.object.kind !== "literal" || typeof expression.object.value !== "string" ||
       expression.args.length === 0 || !expression.args.every(value => cannotFoldToString(value) || isRuntimeArgument(value))) return undefined;
 
@@ -44,7 +44,10 @@ function cannotFoldToString(expression: Expression, depth = 0): boolean {
       if (expression.op === "and" || expression.op === "or") return cannotFoldToString(expression.left, depth + 1) &&
         cannotFoldToString(expression.right, depth + 1);
       return true;
-    case "table": case "function-expr": return true;
+    // Colon calls are excluded from builtin constant folding and literal
+    // inlining. Their result can be a string at runtime, but Luau cannot
+    // fold it into the format literal during recompilation.
+    case "table": case "function-expr": case "method-call": return true;
     case "if-expr": return cannotFoldToString(expression.consequent, depth + 1) &&
       cannotFoldToString(expression.alternate, depth + 1) &&
       expression.branches.every(branch => cannotFoldToString(branch.value, depth + 1));

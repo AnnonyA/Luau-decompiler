@@ -325,7 +325,7 @@ function absorbFieldStores(
     const previous = out.at(-1);
     if (
       previous?.kind === "local" && previous.names.length === 1 && previous.values.length === 1 &&
-      previous.values[0]!.kind === "table" &&
+      previous.values[0]!.kind === "table" && !previous.values[0]!.closedEmpty && !previous.values[0]!.exactRecord &&
       statement.kind === "assign" && statement.targets.length === 1 && statement.values.length === 1
     ) {
       const name = previous.names[0]!;

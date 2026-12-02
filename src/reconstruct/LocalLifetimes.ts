@@ -1,3 +1,4 @@
+import {rewriteBlocks} from "../ast/AstWalk.js";
 import {block, cloneAst, type Block, type Chunk, type Statement, type Expression} from '../ast/Ast.js';
 import {analyzeBindings, replaceReferences, type LexicalBinding} from '../analysis/Bindings.js';
 
@@ -6,23 +7,24 @@ import {analyzeBindings, replaceReferences, type LexicalBinding} from '../analys
  * pass fuses proven ordered argument temporaries, then encloses dependency-
  * closed intervals in do. Captures and writes count as uses; repeat conditions
  * retain body visibility. */
-export function boundLocalLifetimes(ast: Chunk, options: {foldSingleUseTemps?: boolean} = {}): Chunk {
+export function boundLocalLifetimes(ast: Chunk, options: {foldSingleUseTemps?: boolean;markPressureScopes?: boolean} = {}): Chunk {
   const result = cloneAst(ast);
   const visit = (node: unknown, repeatBody = false): void => {
     if (!node || typeof node !== 'object') return;
     if (Array.isArray(node)) {node.forEach(value => visit(value)); return;}
     const record = node as Record<string, unknown>;
     for (const [key, child] of Object.entries(record)) visit(child, record.kind === 'repeat' && key === 'body');
-    if (record.kind === 'block' && !repeatBody) closeLifetimes(node as Block, options.foldSingleUseTemps !== false);
+    if (record.kind === 'block' && !repeatBody) closeLifetimes(node as Block, options.foldSingleUseTemps !== false, options.markPressureScopes);
   };
   visit(result);
   return result;
 }
 
-function closeLifetimes(body: Block, fold: boolean): void {
+function closeLifetimes(body: Block, fold: boolean, markPressureScopes?: boolean): void {
   // Binding/arity safety is mandatory when the uncollapsed form would exceed
   // Luau's local register budget, even with optional folding switched off.
   const pressure = body.statements.reduce((n, s) => n + (s.kind === 'local' ? s.names.length : s.kind === 'function-decl' && s.local ? 1 : 0), 0);
+  if(fold)foldNativeComparisons(body);
   if (pressure >= 128) {
     coalesceAdjacentResultAliases(body);
     foldAdjacentFirstOperands(body);
@@ -35,7 +37,43 @@ function closeLifetimes(body: Block, fold: boolean): void {
   }
   const count = body.statements.reduce((n, s) => n + (s.kind === 'local' ? s.names.length : s.kind === 'function-decl' && s.local ? 1 : 0), 0);
   if (count < 128) return;
-  closeCompletedIntervals(body);
+  closeCompletedIntervals(body,markPressureScopes);
+}
+
+/** Fuse the witnessed eager first operand into the immediately following
+ * comparison. A native scratch cell can be reused later: when its first
+ * subsequent write is a direct local assignment, give that version its new
+ * lexical lifetime rather than keeping the old evaluation in a local. */
+function foldNativeComparisons(body:Block):void{
+  const single=(s:Statement):Expression|undefined=>
+    (s.kind==="local"&&s.names.length===1||s.kind==="assign"&&s.targets.length===1&&s.targets[0]?.kind==="identifier")&&s.values.length===1
+      ?s.values[0]:undefined;
+  if(!body.statements.some(s=>{const v=single(s);return v?.kind==="binary"&&v.nativeOrderedComparison;}))return;
+  const bindings=new Map(analyzeBindings(body).bindings.map(b=>[b.declaration,b]));
+  const indices=new Map(body.statements.map((s,i)=>[s,i])),removed=new Set<Statement>(),redeclared=new Map<Statement,string>();
+  for(let i=0;i+1<body.statements.length;i++){
+    const a=body.statements[i]!,s=body.statements[i+1]!;
+    if(a.kind!=="local"||a.names.length!==1||a.values.length!==1||!a.definition||
+       a.definition.debugName||a.debugDeclaration)continue;
+    const e=single(s),binding=bindings.get(a),lhs=a.values[0]!;
+    if(e?.kind!=="binary"||!e.nativeOrderedComparison||!binding||binding.scope!==body||binding.captured||
+       !binding.reads.some(ref=>ref.statement===s&&ref.node===e.left)||
+       (lhs.kind!=="call"&&lhs.kind!=="method-call")||lhs.open)continue;
+    if(binding.writes.length){
+      const first=binding.writes[0]!,position=indices.get(first.statement);
+      if(position===undefined||position<=i+1||first.scope!==body||first.declarationRoot||redeclared.has(first.statement)||
+         first.statement.kind!=="assign"||first.statement.targets.length!==1||first.statement.values.length!==1||
+         first.statement.targets[0]!==first.node||
+         binding.writes.some(ref=>ref.scope!==body||(indices.get(ref.statement)??-1)<position)||
+         binding.reads.some(ref=>ref.node!==e.left&&(indices.get(ref.statement)??-1)<=position))continue;
+      // No intervening nested reference can read the earlier version; the
+      // first assignment's RHS still sees its original outer names.
+      redeclared.set(first.statement,binding.name);
+    }else if(binding.reads.length!==1)continue;
+    e.left=lhs;removed.add(a);
+  }
+  if(removed.size)body.statements=body.statements.filter(s=>!removed.has(s)).map(s=>
+    s.kind==="assign"&&redeclared.has(s)?{kind:"local",names:[redeclared.get(s)!],values:s.values}:s);
 }
 
 /** A scalar result chain can keep using one lexical slot. The previous
@@ -87,7 +125,7 @@ function coalesceScalarResultChains(body: Block): void {
   body.statements = body.statements.map(statement => assignments.get(statement) ?? statement);
 }
 
-function closeCompletedIntervals(body: Block): void {
+function closeCompletedIntervals(body: Block, markPressureScopes?: boolean): void {
   // Map every nested reference's owning statement back to this block. A closure
   // body belongs to its creation statement, while later writes keep its cell live.
   const owners = new Map<object, number>();
@@ -124,8 +162,9 @@ function closeCompletedIntervals(body: Block): void {
         // Close its completed inner lifetimes too, even when this region by
         // itself has fewer than the entry threshold. Each region is a strict
         // subset; initializer order and escaping bindings stay unchanged.
-        closeCompletedIntervals(nested);
-        result.push({kind: 'do', body: nested});
+        closeCompletedIntervals(nested,markPressureScopes);
+        const scope:Statement={kind: 'do', body: nested,...(markPressureScopes?{registerPressure:true}: {})};
+        result.push(scope);
         i = end;
         continue;
       }
@@ -192,7 +231,8 @@ function coalesceAdjacentResultAliases(body: Block): void {
 /** A call's argument slots are already ordered. Fuse only a consecutive chain
  * of single-use locals in that same order. A stable lexical callee and inert
  * preceding arguments are required, so no lookup/effect crosses a call. */
-function foldOrderedArguments(body: Block): void {
+function foldOrderedArguments(body: Block, late=false): boolean {
+  let changed=false;
   const {bindings} = analyzeBindings(body);
   const resolved = new Map<Expression, LexicalBinding>();
   const declarations = new Map<Statement, LexicalBinding>();
@@ -209,20 +249,33 @@ function foldOrderedArguments(body: Block): void {
     const values = call?.args ?? (consumer.kind === 'return' && consumer.values.length > 1 ? consumer.values : undefined);
     if (!values || (call && !stable(call.callee))) continue;
     const selected = new Map<number, Expression>();
-    let cursor = i - 1, nextIndex = values.length;
+    let nested=false, cursor = i - 1, nextIndex = values.length;
     for (; cursor >= 0; cursor--) {
       const declaration = body.statements[cursor]!;
       const binding = declarations.get(declaration);
       if (declaration.kind !== 'local' || declaration.names.length !== 1 || declaration.values.length !== 1 ||
           !binding || binding.captured || binding.writes.length || binding.reads.length !== 1) break;
-      const index = values.indexOf(binding.reads[0]!.node);
+      const read=binding.reads[0]!.node;
+      let index=values.indexOf(read), value=declaration.values[0]!;
+      if(index===-1&&late&&declaration.definition&&!declaration.definition.debugName&&
+         !("refCopy" in declaration.definition)&&!("preserveRefSnapshot" in declaration.definition)){
+        for(let j=0;j<nextIndex;j++){
+          if(firstOrderedOperand(values[j]!,read)){
+            index=j;
+            value=replaceReferences(values[j]!,new Map([[read,value]]));
+            nested=true;
+            break;
+          }
+        }
+      }
       if (index < 0 || index >= nextIndex) break;
-      selected.set(index, declaration.values[0]!);
+      selected.set(index, value);
       nextIndex = index;
     }
-    if (!selected.size) continue;
+    if (!selected.size || late&&!nested) continue;
     const last = Math.max(...selected.keys());
-    if (values.slice(0, last).some((value, index) => !selected.has(index) && !stable(value))) continue;
+    if (values.slice(0, last).some((value, index) => !selected.has(index) &&
+       (!stable(value)||late&&value.kind==="identifier"&&resolved.get(value)?.captured))) continue;
     // A callee cannot be one of the locals being removed (its only read would
     // then be the callee rather than an argument). Preserve fixed result arity.
     for (const [index, value] of selected) values[index] = index === values.length - 1 &&
@@ -230,7 +283,56 @@ function foldOrderedArguments(body: Block): void {
     const removed = i - cursor - 1;
     body.statements.splice(cursor + 1, removed);
     i -= removed;
+    changed=true;
   }
+  return changed;
+}
+function firstOrderedOperand(e:Expression,read:Expression,depth=0):boolean{
+  if(e===read)return true;
+  if(depth>=12)return false;
+  if(e.kind==="paren")return firstOrderedOperand(e.expression,read,depth+1);
+  if(e.kind==="binary")return e.op!==".."&&e.op!=="and"&&e.op!=="or"&&firstOrderedOperand(e.left,read,depth+1);
+  if(e.kind==="unary")return firstOrderedOperand(e.argument,read,depth+1);
+  if(e.kind==="property")return firstOrderedOperand(e.object,read,depth+1);
+  if(e.kind==="index")return firstOrderedOperand(e.table,read,depth+1);
+  return false;
+}
+
+/** Revisit one first eager operand after later source-order passes restore
+ * adjacency. The enclosing callee and all earlier full arguments must
+ * still be independent and stable. */
+export function recoverLateOrderedOperands(ast:Chunk):Chunk{
+  const exposed=(body:Block)=>body.statements.some((s,i)=>{
+    const p=body.statements[i-1], owner=statementCall(s);
+    if(!owner||p?.kind!=="local"||p.names.length!==1||p.values.length!==1||
+       !p.definition||p.definition.debugName)return false;
+    return owner.args.some(value=>{
+      let e=value;
+      for(let j=0;j<12;j++){
+        if(e.kind==="identifier")return j>0&&e.name===p.names[0];
+        if(e.kind==="paren")e=e.expression;
+        else if(e.kind==="binary"&&e.op!==".."&&e.op!=="and"&&e.op!=="or")e=e.left;
+        else if(e.kind==="unary")e=e.argument;
+        else if(e.kind==="property")e=e.object;
+        else if(e.kind==="index")e=e.table;
+        else return false;
+      }
+      return false;
+    });
+  });
+  let wanted=false;
+  rewriteBlocks(ast.body,b=>{if(!wanted)wanted=exposed(b);return b;});
+  if(!wanted)return ast;
+  const copy=cloneAst(ast);
+  let changed=false;
+  const body=rewriteBlocks(copy.body,b=>{
+    if(exposed(b)&&foldOrderedArguments(b,true)){
+      foldAdjacentCallees(b);
+      changed=true;
+    }
+    return b;
+  });
+  return changed?{...copy,body}:ast;
 }
 
 /** Undo a callee snapshot when its call is now immediately adjacent. This

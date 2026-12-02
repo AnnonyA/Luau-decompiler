@@ -128,7 +128,12 @@ function canJoin(previous: Statement | undefined, next: Statement): boolean {
   const a = previous.debugDeclaration, b = next.debugDeclaration;
   if (a.prototypeId !== b.prototypeId || a.startPc !== b.startPc || a.endPc !== b.endPc ||
       b.register !== a.register + previous.names.length) return false;
-  if (previous.names.length !== previous.values.length || next.names.length !== next.values.length) return false;
+  if (previous.names.length !== previous.values.length) return false;
+  // A fixed result pack can only be the last initializer. It still
+  // receives the same adjustment when combined with a complete prefix.
+  if (next.names.length !== next.values.length &&
+      !(next.names.length > 1 && next.values.length === 1 &&
+        ["call", "method-call", "vararg"].includes(next.values[0]!.kind))) return false;
   const names = new Set([...previous.names, ...next.names]);
   if (names.size !== previous.names.length + next.names.length) return false;
   let reads = false;

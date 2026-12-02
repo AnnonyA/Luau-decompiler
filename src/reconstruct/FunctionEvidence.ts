@@ -34,7 +34,7 @@ function union(types: Array<string | undefined>): string | undefined {
 /** Evidence from lexical identities and complete direct-call sets. This pass
  * changes names/types only: it never moves effects or substitutes expressions.
  * Escaped/reassigned functions, mutable parameters and unknown packs stay broad. */
-export function recoverFunctionEvidence(ast: Chunk, options: {typeAnnotations?: 'off'|'functions'|'useful'} = {}): Chunk {
+export function recoverFunctionEvidence(ast: Chunk, options: {typeAnnotations?: 'off'|'functions'|'useful';preferSourceDeclarations?:boolean} = {}): Chunk {
   const result = replaceReferences(ast, new Map());
   const {bindings, globals} = analyzeBindings(result.body);
   const owners = new Map<object, LexicalBinding>();
@@ -292,13 +292,39 @@ export function recoverFunctionEvidence(ast: Chunk, options: {typeAnnotations?: 
       }
     }
   }
+  // An obvious literal scalar on every complete exit already spells
+  // its type. Retain fixed pack annotations, explicit source types,
+  // and inference in explicit function-signature mode.
+  function obviousLiteralResult(fn:FunctionInfo):boolean{
+    const types=fn.returns;
+    if((options.typeAnnotations??'useful')!=='useful'||types?.length!==1||
+       !types.every(t=>['number','string','boolean','nil'].includes(t)))return false;
+    const exits=returnStatements(fn.node.body);
+    function literalResult(value:Expression,depth:number):boolean{
+      if(depth>12)return false;
+      if(value.kind==='paren')return literalResult(value.expression,depth+1);
+      if(value.kind==='if-expr')return [value.consequent,...value.branches.map(arm=>arm.value),value.alternate]
+        .every(arm=>literalResult(arm,depth+1));
+      return value.kind==='literal'&&(value.value===null?'nil':typeof value.value)===types![0];
+    }
+    return !!exits.length&&exits.every(r=>r.values.length===1&&literalResult(r.values[0]!,0));
+  }
   const allocator = new NameAllocator([...globals,...typeNames,...bindings.map(b=>b.name)]);
   for (const fn of functions) {
     for (const binding of parameterBindings.get(fn.node) ?? []) {
       const index=binding.declarationIndex!;
-      if (options.typeAnnotations !== 'off' && facts.has(binding) && !fn.node.paramTypes?.[index]) {
+      const inferred=facts.get(binding);
+      // A complete observed caller set proves the effective value types,
+      // not that a raw native prototype declared those parameter types.
+      // Keep internal propagation, framework signatures and all explicit
+      // wire/source declarations. The full signature mode can still show
+      // the inferred primitive types on request.
+      const speculativePrimitive=options.preferSourceDeclarations&&
+        (options.typeAnnotations??'useful')==='useful'&&fn.node.creationSite!==undefined&&
+        !fn.events.length&&inferred!==undefined&&['number','string','boolean','nil'].includes(inferred);
+      if (options.typeAnnotations !== 'off' && inferred!==undefined && !fn.node.paramTypes?.[index]&&!speculativePrimitive) {
         fn.node.paramTypes ??= [];
-        fn.node.paramTypes[index]=facts.get(binding);
+        fn.node.paramTypes[index]=inferred;
       }
       if ((fn.node.kind === 'function-expr' && registrations.has(fn.node)) ||
           !automatic.test(binding.name) || typeNames.has(binding.name)) continue;
@@ -324,7 +350,18 @@ export function recoverFunctionEvidence(ast: Chunk, options: {typeAnnotations?: 
         else r.node.name=name;
       }
     }
-    if (options.typeAnnotations !== 'off' && fn.returns && !fn.node.returnType)
+    const observationalResult=(()=>{
+      if(!options.preferSourceDeclarations||(options.typeAnnotations??'useful')!=='useful'||!fn.node.creationSite||
+         fn.events.length||fn.returns?.length!==1||!['number','string','boolean','nil'].includes(fn.returns[0]!))return false;
+      const exits=returnStatements(fn.node.body),parameters=new Set(parameterBindings.get(fn.node)??[]);
+      return exits.length>0&&exits.every(r=>{
+        if(r.values.length!==1)return false;
+        let x=r.values[0]!;while(x.kind==='paren')x=x.expression;
+        return x.kind==='identifier'&&parameters.has(owners.get(x)!)||x.kind==='literal'&&
+          (x.value===null?'nil':typeof x.value)===fn.returns![0];
+      });
+    })();
+    if (options.typeAnnotations !== 'off' && fn.returns && !fn.node.returnType && !obviousLiteralResult(fn)&&!observationalResult)
       fn.node.returnType=fn.returns.length===1 ? fn.returns[0] : `(${fn.returns.join(', ')})`;
   }
   return result;

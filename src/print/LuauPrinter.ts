@@ -33,11 +33,15 @@ export interface PrintOptions {
   functionLineComments?: boolean;
   preferConst?: boolean;
   interpolatedStrings?: boolean;
+  recoverCalleeAliases?: boolean;
+  /** The source will carry a compiler-proof unoptimized directive. */
+  nativeUnoptimized?: boolean;
+  nativeFixedBuiltinTails?: ReadonlySet<Extract<Expression,{kind:"call"}>>;
 }
 
 export function printLuau(ast: Chunk, options: PrintOptions = {}): string {
   const bindings = analyzePrinterBindings(ast.body, options.preferConst ?? false, options.upvalueComments ?? false);
-  const printer = new Printer(options, bindings, analyzeCallBoundaries(ast.body));
+  const printer = new Printer(options, bindings, analyzeCallBoundaries(ast.body,options.recoverCalleeAliases!==false,!options.nativeUnoptimized));
   printer.printBlock(ast.body, false);
   return printer.finish();
 }
@@ -69,7 +73,12 @@ class Printer {
     let previous:Statement|undefined;
     for (const statement of body.statements) {
       if (this.indentLevel === 0 && previous && topLevelBoundary(previous,statement)) this.pendingBlank = true;
-      this.printStatement(statement, previous !== undefined);
+      const aliases=this.callBoundaries.aliasBefore.get(statement);
+      for(const alias of aliases??[]){
+        this.write(`local ${alias.name}`);
+        this.write(`${alias.name} = ${alias.source}`);
+      }
+      this.printStatement(statement, previous !== undefined || !!aliases?.length);
       previous=statement;
     }
     if (wrap) {
@@ -91,6 +100,11 @@ class Printer {
     switch (statement.kind) {
       case "local": {
         const names = formatTypedNames(statement.names, statement.types);
+        if(this.callBoundaries.splitLocals.has(statement)){
+          this.write(`local ${names}`);
+          this.write(`${statement.names[0]} = ${this.scalarExpression(statement.values[0]!)}`);
+          break;
+        }
         const keyword = this.bindings.constants.has(statement) ? "const" : "local";
         if (statement.values.length === 0) {
           this.write(`${keyword} ${names}`);
@@ -120,7 +134,9 @@ class Printer {
         this.write(`${this.expr(statement.target)} ${statement.op}= ${this.scalarExpression(statement.value)}`, followsStatement);
         break;
       case "function-decl": {
-        this.namedFunction(statement, statement.name, statement.local);
+        const split=this.callBoundaries.splitDeclarations.has(statement);
+        if(split)this.write(`local ${statement.name}`);
+        this.namedFunction(statement, statement.name, statement.local&&!split);
         break;
       }
       case "if": {
@@ -160,7 +176,7 @@ class Printer {
         this.write("end");
         break;
       case "return":
-        this.write(statement.values.length === 0 ? "return" : `return ${this.expressionList(statement.values)}`);
+        this.write(statement.values.length === 0 ? "return" : `return ${this.expressionList(statement.values, false, true)}`);
         break;
       case "break":
         this.write("break");
@@ -192,12 +208,17 @@ class Printer {
       ? inner : expression, parent, right);
   }
 
-  private expressionList(values: readonly Expression[], scalarTail = false): string {
-    return values.map((value, index) => scalarTail || index + 1 < values.length
-      ? this.scalarExpression(value) : this.expr(value)).join(", ");
+  private expressionList(values: readonly Expression[], scalarTail = false, openTail = false): string {
+    return values.map((value,index)=>{
+      if(scalarTail||index+1<values.length)return this.scalarExpression(value);
+      let inner=value;
+      while(inner.kind==="paren")inner=inner.expression;
+      return inner.kind==="call"&&this.options.nativeFixedBuiltinTails?.has(inner)?
+        this.expr(inner):this.expr(value,0,false,openTail);
+    }).join(", ");
   }
 
-  private expr(expression: Expression, parent = 0, right = false): string {
+  private expr(expression: Expression, parent = 0, right = false, nativeOpenTail = false): string {
     switch (expression.kind) {
       case "identifier":
         return expression.name;
@@ -241,16 +262,19 @@ class Printer {
         // the callee exactly once, before its arguments, and adjusting it to
         // one value. Unlike a truthiness test of the callee, this also keeps
         // false/nil callees and their error behavior unchanged.
-        const callee = expression.preserveBoundary && !expression.inlineForIdentity && !this.callBoundaries.direct.has(expression)
+        const callee = this.callBoundaries.aliases.get(expression) ?? (this.callBoundaries.indexed.has(expression)&&expression.callee.kind==="property"
+          ? `${this.memberObject(expression.callee.object)}[${quote(expression.callee.name,this.options.unicodeStrings??true)}]`
+          : !this.options.nativeUnoptimized && expression.preserveBoundary && !expression.inlineForIdentity && !this.callBoundaries.direct.has(expression) &&
+            !(nativeOpenTail && this.callBoundaries.nativeOpenLiteral.has(expression))
           ? this.callBoundaries.grouped.has(expression)
             ? expression.callee.kind === "paren" ? this.expr(expression.callee) : `(${this.expr(expression.callee)})`
             : `(true and ${this.expr(expression.callee, PREC.and, true)})`
-          : this.callCallee(expression.callee);
-        const call = `${callee}(${this.expressionList(expression.args)})`;
+          : this.callCallee(expression.callee));
+        const call = `${callee}(${this.expressionList(expression.args, false, expression.open)})`;
         return expression.inlineForIdentity ? `(${call})` : call;
       }
       case "method-call":
-        return `${this.memberObject(expression.object)}:${expression.name}(${this.expressionList(expression.args)})`;
+        return `${this.memberObject(expression.object)}:${expression.name}(${this.expressionList(expression.args, false, expression.open)})`;
       case "index":
         return `${this.memberObject(expression.table)}[${this.scalarExpression(expression.key)}]`;
       case "property":
@@ -260,7 +284,7 @@ class Printer {
       case "table":
         return this.table(expression.fields);
       case "function-expr": {
-        const text = `function(${formatParams(expression.params, expression.isVararg, expression.paramTypes)})${
+        const text = `${expression.nativeAttribute ? "@native " : ""}function(${formatParams(expression.params, expression.isVararg, expression.paramTypes)})${
           expression.returnType ? `: ${expression.returnType}` : ""
         }\n${this.nested(expression)}end`;
         return parent > 0 ? `(${text})` : text;
@@ -350,7 +374,7 @@ class Printer {
         }
         return `[${this.scalarExpression(field.key)}] = ${this.scalarExpression(field.value)}`;
       }
-      return index + 1 < fields.length ? this.scalarExpression(field.value) : this.expr(field.value);
+      return index + 1 < fields.length ? this.scalarExpression(field.value) : this.expr(field.value,0,false,true);
     });
     this.exprDepth -= 1;
     const nestedRecord = this.exprDepth > 0 && fields.length >= 3 && fields.every(field=>field.name || field.key);
@@ -362,6 +386,7 @@ class Printer {
   }
 
   private namedFunction(fn: PrintedFunction, name: string, local: boolean): void {
+    if (fn.nativeAttribute) this.write("@native");
     this.write(`${local ? "local function " : "function "}${name}(${formatParams(fn.params, fn.isVararg, fn.paramTypes)})${
       fn.returnType ? `: ${fn.returnType}` : ""}`);
     this.indentLevel += 1;

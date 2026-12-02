@@ -57,7 +57,7 @@ export function presentNamedTableClosures(ast: Chunk): Chunk {
     if (declaration.kind === "function-decl" && declaration.local &&
         binding.declarationIndex === undefined && isValidIdentifier(declaration.name)) {
       fn = { kind: "function-expr", debugName: declaration.name, params: declaration.params,
-        paramTypes: declaration.paramTypes, returnType: declaration.returnType, isVararg: declaration.isVararg,
+        nativeAttribute: declaration.nativeAttribute, paramTypes: declaration.paramTypes, returnType: declaration.returnType, isVararg: declaration.isVararg,
         body: declaration.body, line: declaration.line, closureIdentity: declaration.closureIdentity,
         creationSite: declaration.creationSite };
     } else if (declaration.kind === "local" && declaration.names.length === 1 && declaration.values.length === 1 &&
@@ -117,7 +117,7 @@ function mergeForwardDeclarations(
           // `local function f` is defined as exactly this pair of statements.
           out.push({
             kind: "function-decl", local: true, name, params: fn.params, paramTypes: fn.paramTypes,
-            returnType: fn.returnType, isVararg: fn.isVararg, body: fn.body, line: fn.line,
+            nativeAttribute: fn.nativeAttribute, returnType: fn.returnType, isVararg: fn.isVararg, body: fn.body, line: fn.line,
             closureIdentity: fn.closureIdentity,
             creationSite: fn.creationSite,
           });
