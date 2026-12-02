@@ -78,6 +78,9 @@ function nestedClosures(depth) {
   print(first == second, first(), second(), first())`;
 }
 
+const compoundBranchGuards = await readFile(new URL(
+  "../tests/fixtures/compound-branch-guards/observations.luau", import.meta.url,
+), "utf8");
 const repeatObservations = await readFile(new URL(
   "../tests/fixtures/conditional-repeat-restarts/observations.luau", import.meta.url,
 ), "utf8");
@@ -140,7 +143,7 @@ const programs = {
   pendingCellEffects,
   pendingNumberedStore,
   numericForOpenCapture, numericForCaptureControls,
-  choices, captures, arithmetic, closures: nestedClosures(32), repeatObservations,
+  compoundBranchGuards, choices, captures, arithmetic, closures: nestedClosures(32), repeatObservations,
   nestedTableFieldOrder, nestedTableFieldEffects,
 };
 for (const [id, program] of Object.entries(programs)) {

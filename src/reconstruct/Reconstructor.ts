@@ -29,7 +29,7 @@ import { eventCallbackName, nameFromMethod, nameFromProperty } from "./RobloxSem
 import { ClosureEffects } from "./ClosureEffects.js";
 import { analyzeClosureCachePriming, closureCacheKey, type CaptureIdentity } from "./ClosureCachePriming.js";
 import { groupDebugDeclarations, parallelLocalDefinitions } from "./DebugDeclarations.js";
-import { sharedGuardShape } from "./SharedGuards.js";
+import { nextChainGuard, sharedGuardShape } from "./SharedGuards.js";
 import { restoreTemplateFieldOrder } from "./TemplateFieldOrder.js";
 
 export interface FunctionIr {
@@ -1978,12 +1978,14 @@ class SourceBuilder {
     }
     let test = this.conditionFrom(last, true);
     const shared = this.trySharedGuard(basic, join);
+    const chain = !shared && this.tryGuardChain(basic, join, test);
     if (shared) test = shared.test;
+    else if (chain) test = chain.test;
     const branchEnv = new Map(this.env);
     const branchEmitted = new Set(this.emitted);
     const branchConsumed = new Set(this.consumed);
     this.pushScope();
-    const consequent = block(this.emitRange(shared?.body ?? thenId, join, new Set(visited)));
+    const consequent = block(this.emitRange(shared?.body ?? (chain ? chain.yes : thenId), join, new Set(visited)));
     const consequentEnv = new Map(this.env);
     this.popScope();
     this.env.clear();
@@ -1993,7 +1995,7 @@ class SourceBuilder {
     this.consumed.clear();
     for (const pc of branchConsumed) this.consumed.add(pc);
     this.pushScope();
-    const alternateStmts = this.emitRange(shared ? join : elseId, join, new Set(visited));
+    const alternateStmts = this.emitRange(shared ? join : chain ? chain.no : elseId, join, new Set(visited));
     const alternateEnv = new Map(this.env);
     this.popScope();
     // Only the split's live bindings and the join's phis survive both arms.
@@ -2046,6 +2048,47 @@ class SourceBuilder {
     const {guard, body} = shape;
     if ([guard, body].some(block => this.emitted.has(block.id) || block.instructions.some(insn =>
       this.consumed.has(insn.pc) || insn.defs.some(register => this.env.get(register)?.forwardRef)))) return undefined;
+    const right = this.guardExpression(guard, body.id);
+    if (!right) return undefined;
+    const left = this.conditionFrom(basic.instructions.at(-1)!, basic.fallthrough === body.id);
+    this.emitted.add(guard.id);
+    for (const insn of guard.instructions) this.consumed.add(insn.pc);
+    return {test: {kind: "binary", op: "or", left, right}, body: body.id};
+  }
+
+  private tryGuardChain(basic: BasicBlock, follow: number, first: Expression):
+    {test: Expression; yes: number; no: number} | undefined {
+    if (this.openPacks.size || this.pendingStack.some(p => !p.flushed)) return undefined;
+    this.liveness ??= computeLiveness(this.ir.cfg);
+    for (const op of ["and", "or"] as const) {
+      const common = op === "and" ? basic.branch! : basic.fallthrough!;
+      let next = op === "and" ? basic.fallthrough! : basic.branch!;
+      let test = first, previous = basic.id;
+      const guards: BasicBlock[] = [];
+      while (guards.length < 32) {
+        const guard = nextChainGuard(this.ir, previous, next, common, follow, this.liveness);
+        if (!guard || this.emitted.has(next) || guard.instructions.some(i =>
+          this.consumed.has(i.pc) || i.defs.some(r => this.env.get(r)?.forwardRef))) break;
+        const other = guard.successors.find(id => id !== common)!;
+        if (other === follow || other === basic.id || other === guard.id || guards.some(g => g.id === other)) break;
+        const right = this.guardExpression(guard, op === "and" ? other : common);
+        if (!right) break;
+        test = {kind: "binary", op, left: test, right};
+        guards.push(guard);
+        previous = next;
+        next = other;
+      }
+      if (!guards.length) continue;
+      for (const guard of guards) {
+        this.emitted.add(guard.id);
+        for (const i of guard.instructions) this.consumed.add(i.pc);
+      }
+      return {test, yes: op === "and" ? next : common, no: op === "and" ? common : next};
+    }
+    return undefined;
+  }
+
+  private guardExpression(guard: BasicBlock, destination: number): Expression | undefined {
     const savedEnv = new Map(this.env), savedOpen = new Set(this.openPacks), savedConsumed = new Set(this.consumed);
     const savedEmitted = new Set(this.emitted);
     const savedPending = [...this.pendingStack], savedPendingState = this.snapshotPendings();
@@ -2058,18 +2101,14 @@ class SourceBuilder {
     try {
       const statements = this.emitStraight(guard);
       if (statements.length === 0)
-        right = this.conditionFrom(guard.instructions.at(-1)!, guard.fallthrough === body.id);
+        right = this.conditionFrom(guard.instructions.at(-1)!, guard.fallthrough === destination);
     } finally {
       this.restoreValueIf(savedEnv, savedOpen, savedConsumed, savedPending,
         savedPendingState, savedNames, savedScopes, savedPhis, savedDeclared);
       this.emitted.clear();
       for (const id of savedEmitted) this.emitted.add(id);
     }
-    if (!right) return undefined;
-    const left = this.conditionFrom(basic.instructions.at(-1)!, basic.fallthrough === body.id);
-    this.emitted.add(guard.id);
-    for (const insn of guard.instructions) this.consumed.add(insn.pc);
-    return {test: {kind: "binary", op: "or", left, right}, body: body.id};
+    return right;
   }
 
   private joinOf(basic: BasicBlock): number | undefined {

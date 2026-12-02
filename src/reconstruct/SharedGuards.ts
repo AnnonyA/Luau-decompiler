@@ -55,3 +55,21 @@ export function sharedGuardShape(
   }
   return undefined;
 }
+
+/** Additional predicates in a short-circuit chain. The first predicate has
+ * already run. Each later block has one entry, one edge to the common arm,
+ * and private scratch definitions which die before either arm. */
+export function nextChainGuard(ir: FunctionIr, predecessor: number, candidate: number,
+  common: number, follow: number, liveness: Liveness): BasicBlock | undefined {
+  const guard = ir.cfg.blocks[candidate];
+  if (!guard || candidate === follow || common === follow || guard.unreachable ||
+      guard.successors.length !== 2 || !guard.successors.includes(common) ||
+      guard.predecessors.some(id => id !== predecessor && !ir.cfg.blocks[id]?.unreachable) ||
+      ir.loops.some(loop => loop.header === candidate) || !ir.dominators.dominates(predecessor, candidate) ||
+      (ir.ssa.phis.get(candidate) ?? []).some(phi => liveness.liveIn[candidate]?.has(phi.register))) return undefined;
+  const last = guard.instructions.at(-1);
+  if (!last || !comparisons.has(last.opcode) || guard.instructions.length > 32 ||
+      guard.instructions.slice(0, -1).some(i => !expressionInstructions.has(i.opcode) || i.jumpTarget !== undefined ||
+        i.defs.some(r => liveness.liveOut[candidate]?.has(r)))) return undefined;
+  return guard;
+}
