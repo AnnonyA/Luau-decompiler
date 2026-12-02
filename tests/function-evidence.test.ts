@@ -39,3 +39,13 @@ it('off mode emits no added types and preserves free globals during renaming',()
  expect(source).toContain('transform(score3)');
  expect(source).toContain('return score3, score2');
 });
+
+it('infers an exact boolean signature on the directly exported callable, not a private helper',()=>{
+ const cmp:Expression={kind:'binary',op:'==',left:ident('arg'),right:lit(7)};
+ const form=()=>fn([{kind:'return',values:[cmp]}]);
+ const source=(tail:Expression)=>printLuau(recoverFunctionEvidence(chunk([form(),{kind:'return',values:[tail]}])));
+ expect(source(ident('transform'))).toContain('transform(arg): boolean');
+ expect(source(call('transform',lit(7)))).not.toContain('): boolean');
+ const ast=chunk([form(),{kind:'return',values:[ident('transform')]}]);
+ expect(printLuau(recoverFunctionEvidence(ast,{typeAnnotations:'off'}))).not.toContain('): boolean');
+});

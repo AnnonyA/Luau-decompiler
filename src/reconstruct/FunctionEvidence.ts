@@ -248,6 +248,22 @@ export function recoverFunctionEvidence(ast: Chunk, options: {typeAnnotations?: 
     return tail?.kind === 'return' || (tail?.kind === 'do' && terminal(tail.body)) ||
       (tail?.kind === 'if' && !!tail.alternate && terminal(tail.consequent) && tail.branches.every(b=>terminal(b.body)) && terminal(tail.alternate));
   }
+  // Additional signature inference is scoped to a directly exported callable.
+  // It neither flows through local calls nor re-labels every private helper.
+  const exported = result.body.statements.at(-1);
+  const exportedName = exported?.kind === 'return' && exported.values.length === 1 ? exported.values[0] : undefined;
+  const exportedBinding = exportedName?.kind === 'identifier' ? owners.get(exportedName) : undefined;
+  const publicCallable = exportedBinding && localFunctions.get(exportedBinding)?.node;
+  function returnsBoolean(e: Expression, depth = 0): boolean {
+    if (depth > 32) return false;
+    if (e.kind === 'literal') return typeof e.value === 'boolean';
+    if (e.kind === 'paren') return returnsBoolean(e.expression,depth+1);
+    if (e.kind === 'unary') return e.op === 'not';
+    if (e.kind === 'if-expr') return [e.consequent,e.alternate,...e.branches.map(b=>b.value)]
+      .every(value => returnsBoolean(value,depth+1));
+    return e.kind === 'binary' && (['==','~=','<','<=','>','>='].includes(e.op) ||
+      ((e.op === 'and' || e.op === 'or') && returnsBoolean(e.left,depth+1) && returnsBoolean(e.right,depth+1)));
+  }
   // A bounded fixed point propagates facts through direct local call chains.
   // Unknown cycles stay unknown rather than borrowing an arbitrary first input.
   for (let round=0; round<Math.min(functions.length+1,16); round++) {
@@ -326,6 +342,11 @@ export function recoverFunctionEvidence(ast: Chunk, options: {typeAnnotations?: 
     }
     if (options.typeAnnotations !== 'off' && fn.returns && !fn.node.returnType)
       fn.node.returnType=fn.returns.length===1 ? fn.returns[0] : `(${fn.returns.join(', ')})`;
+    if (options.typeAnnotations !== 'off' && fn.node === publicCallable && !fn.node.returnType && terminal(fn.node.body)) {
+      const leaves = returnStatements(fn.node.body);
+      if (leaves.length && leaves.every(ret=>ret.values.length===1 && returnsBoolean(ret.values[0]!)))
+        fn.node.returnType = 'boolean';
+    }
   }
   return result;
 }
