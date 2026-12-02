@@ -2,7 +2,7 @@
 
 Pinned open-source corpus separate from Rosetta: all tracked Luau/Lua under Rodux
 `src/`, all tracked Luau/Lua in Knit (including its test/example scripts),
-all Promise `lib/`, GoodSignal `src/`, Roact `src/`, and selected RbxUtil
+all Promise `lib/`, GoodSignal `src/`, Sift `src/`, Roact `src/`, and selected RbxUtil
 modules including Comm, Signal and Option. The Action compiles every selected
 file at O0/O1/O2 × g1/g2, saves its exact bytecode and SHA-256, decompiles
 with LUVEX, and recompiles with the same compiler/profile. The workflow does

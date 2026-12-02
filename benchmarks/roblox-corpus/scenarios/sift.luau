@@ -1,0 +1,41 @@
+return function(root, require, emit, _runtime)
+    local Sift = require(root.src)
+    assert(Sift.List == Sift.Array)
+    local source = {false, 4, 7, 4}
+    local order = {}
+    local mapped = Sift.Array.map(source, function(v, i)
+        table.insert(order, i)
+        return if v == false then 0 else v + i
+    end)
+    local filtered = Sift.Array.filter(mapped, function(v) return v % 2 == 0 end)
+    assert(Sift.Array.equals(source, {false,4,7,4}) and mapped[1] == 0 and mapped[3] == 10)
+    assert(Sift.Array.equals(filtered, mapped) and Sift.Array.equals(order, {1,2,3,4}))
+    emit("sift.array", order, source, mapped, filtered)
+
+    local left = {outer = {keep = 2, remove = 3}, untouched = false}
+    local merged = Sift.Dictionary.mergeDeep(left, {outer = {remove = Sift.None, more = 4}})
+    assert(merged.outer ~= left.outer and left.outer.remove == 3 and merged.outer.remove == nil)
+    assert(merged.outer.keep == 2 and merged.outer.more == 4 and merged.untouched == false)
+    local route
+    local updated = Sift.Dictionary.update(merged, "untouched", function()
+        route = "updater"
+        return "present"
+    end, function(key)
+        assert(key == "untouched")
+        route = "fallback"
+        return "observed"
+    end)
+    -- Pinned Sift uses truthiness for this branch: false takes the fallback.
+    assert(route == "fallback" and updated.untouched == "observed" and merged.untouched == false)
+    emit("sift.dictionary", left, merged, updated, route)
+
+    local setA, setB = Sift.Array.toSet({"a", "b", "a"}), Sift.Array.toSet({"b", "c"})
+    local intersection = Sift.Set.intersection(setA, setB)
+    assert(intersection.b and not intersection.a and not intersection.c)
+    assert(setA.a and setA.b and not setA.c)
+    local frozen = Sift.Dictionary.freezeDeep({outer = {v = 7}})
+    assert(table.isfrozen(frozen) and table.isfrozen(frozen.outer))
+    local ok = pcall(function() frozen.outer.v = 9 end)
+    assert(not ok and frozen.outer.v == 7)
+    emit("sift.set-and-freeze", setA, setB, intersection, ok)
+end
