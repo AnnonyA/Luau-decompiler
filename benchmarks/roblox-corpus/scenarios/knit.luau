@@ -95,6 +95,28 @@ return function(root, require, emit, runtime)
 		table.insert(phases, "server-start")
 	end
 
+	-- Separate these calls from the original full-override service.
+	local fallbackCalls = {}
+	local function mark(label)
+		return function()
+			table.insert(fallbackCalls, label)
+			return true
+		end
+	end
+	local partial = Knit.CreateService({
+		Name = "CorpusPartial",
+		Middleware = { Inbound = { mark("server-local-in") } },
+	})
+	local default = Knit.CreateService({ Name = "CorpusDefault" })
+	function partial.Client:FallbackProbe(_, value)
+		table.insert(fallbackCalls, "partial")
+		return value
+	end
+	function default.Client:FallbackProbe(_, value)
+		table.insert(fallbackCalls, "default")
+		return value
+	end
+
 	local globalServerMiddleware = 0
 	local waitingServer = watch(Knit.OnStart())
 	local serverStart = watch(Knit.Start({
@@ -102,9 +124,12 @@ return function(root, require, emit, runtime)
 			Inbound = {
 				function()
 					globalServerMiddleware += 1
+					table.insert(fallbackCalls, "server-global-in")
 					return true
 				end,
-			},
+				Outbound = { mark("server-global-out") },
+		},
+			Outbound = { mark("server-global-out") },
 		},
 	}))
 	runtime.flush()
@@ -149,10 +174,13 @@ return function(root, require, emit, runtime)
 		Middleware = {
 			Outbound = { function()
 				globalClientMiddleware += 1
+				table.insert(fallbackCalls, "client-global-out")
 				return true
 			end },
+			Inbound = { mark("client-global-in") },
 		},
 		PerServiceMiddleware = {
+			CorpusPartial = { Outbound = { mark("client-local-out") } },
 			CorpusService = {
 				Outbound = { function(args)
 					table.insert(calls, "client-out")
@@ -237,4 +265,36 @@ return function(root, require, emit, runtime)
 	propertyConnection:Disconnect()
 	assert(globalServerMiddleware == 0 and globalClientMiddleware == 0)
 	emit("knit-property-and-overrides", values, globalServerMiddleware, globalClientMiddleware)
+
+	local function observeFallback(serviceName, expected)
+		table.clear(fallbackCalls)
+		local record = watch(Client.GetService(serviceName):FallbackProbe("payload"))
+		runtime.flush()
+		assert(record.status == "resolved" and record.values.n == 1 and record.values[1] == "payload")
+		local trace = table.concat(fallbackCalls, ",")
+		assert(trace == expected, trace)
+		return trace
+	end
+	local partialTrace = observeFallback(partial.Name, "client-local-out,server-local-in,partial,server-global-out")
+	local defaultTrace = observeFallback(default.Name, "client-global-out,server-global-in,default,server-global-out,client-global-in")
+	emit("knit-fallback-by-direction", partialTrace, defaultTrace)
+
+	local commClient = require(root.Comm.Client)
+	local remoteParent = knitModule.Services:FindFirstChild(default.Name)
+	assert(remoteParent ~= nil)
+	local denied = 0
+	local deny = { function(args)
+		assert(args.n == 1 and args[1] == "payload")
+		denied += 1
+		return false, "local", nil, 17, nil
+	end }
+	local sync = commClient.GetFunction(remoteParent, "FallbackProbe", false, deny)
+	local async = commClient.GetFunction(remoteParent, "FallbackProbe", true, deny)
+	local raw = table.pack(sync("payload"))
+	assert(raw.n == 4 and raw[1] == "local" and raw[2] == nil and raw[3] == 17 and raw[4] == nil)
+	local promise = watch(async("payload"))
+	runtime.flush()
+	assert(denied == 2 and promise.status == "pending")
+	emit("comm-client-denial-return-ownership", raw, denied, promise.status)
+
 end
