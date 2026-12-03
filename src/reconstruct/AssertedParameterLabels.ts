@@ -11,6 +11,7 @@ const usage=/^Usage: [A-Za-z_][A-Za-z_0-9]*:([A-Za-z_][A-Za-z_0-9]*)\(([A-Za-z_]
 const groupedUsage=/^Usage: [A-Za-z_][A-Za-z_0-9]*:([A-Za-z_][A-Za-z_0-9]*)\(([A-Za-z_][A-Za-z_0-9]*(?:, [A-Za-z_][A-Za-z_0-9]*)+)\): All arguments must be (number|string|boolean|function|table|thread|buffer|userdata)\.$/;
 const optionalTableSubject=/^'([A-Za-z_][A-Za-z_0-9]{0,47})' - nil or table expected got '%s'\.$/;
 const unknownFieldSubject=/^'([A-Za-z_][A-Za-z_0-9]{0,47})' - unsupported table key(?: in the [A-Za-z_][A-Za-z_0-9]{0,47})?: '%s'\.$/;
+const lookupExample=/ (?:must|cannot) [^\n]{0,180}\. Use [A-Za-z_][A-Za-z_0-9]{0,31}:[A-Za-z_][A-Za-z_0-9]{0,31}\(\s*([a-z][A-Za-z_0-9]{0,31})\s*,/;
 const directArgument=/^([A-Za-z_][A-Za-z_0-9]{0,47}) must be an? (number|string|boolean|function|table|thread|buffer|userdata)\.?$/;
 function bare(x:Expression):Expression {
   while(x.kind==="paren")x=x.expression;
@@ -36,7 +37,7 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
     if(q.kind==="assign")for(const t of q.targets??[])targets.add(t);
     if(q.kind==="compound-assign"&&q.target)targets.add(q.target);
     if((e.kind==="function-decl"||e.kind==="function-expr")&&e.params.length)functions.add(e);
-    if(e.kind==="literal"&&typeof e.value==="string"&&(ordinal.test(e.value)||usage.test(e.value)||groupedUsage.test(e.value)||directArgument.test(e.value)||optionalTableSubject.test(e.value)))any=true;
+    if(e.kind==="literal"&&typeof e.value==="string"&&(ordinal.test(e.value)||usage.test(e.value)||groupedUsage.test(e.value)||directArgument.test(e.value)||optionalTableSubject.test(e.value)||lookupExample.test(e.value)))any=true;
     for(const [k,x] of Object.entries(n)){
       if(["types","paramTypes","returnType","varargType","genericParams"].includes(k)){
         for(const t of Array.isArray(x)?x:[x])if(typeof t==="string")
@@ -459,6 +460,51 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
       }
     };
     scan(fn.body,0);
+  }
+  // A missing-member error can retain the key's name in a usage
+  // example. Bind the example to the actual indexed parameter and its
+  // conversion in the failure, not to the lookup receiver mentioned in prose.
+  for(const fn of functions){
+    if(untrustedUsageEnvironment||fn.isVararg||(fn.kind==="function-decl"&&fn.name.includes(":")))continue;
+    const p=nativeChild(fn);
+    if(!p)continue;
+    for(let i=0;i+1<Math.min(5,fn.body.statements.length);i++){
+      const def=fn.body.statements[i]!,guard=fn.body.statements[i+1]!;
+      if(def.kind!=="local"||def.names.length!==1||def.values.length!==1||guard.kind!=="if"||
+        guard.alternate||guard.branches.length||guard.consequent.statements.length!==1)continue;
+      const query=bare(def.values[0]!),test=bare(guard.test),first=guard.consequent.statements[0]!;
+      if(query.kind!=="index"||test.kind!=="unary"||test.op!=="not"||first.kind!=="expression-stmt")continue;
+      const tested=owners.get(bare(test.argument));
+      if(tested?.declaration!==def||tested.writes.length)continue;
+      const field=bare(query.table);
+      if(field.kind!=="property")continue;
+      const receiver=owners.get(bare(field.object)),subject=owners.get(bare(query.key));
+      if(!receiver||!subject||subject===receiver||subject.declaration!==fn||receiver.declaration!==fn||
+        subject.scope!==fn.body||receiver.scope!==fn.body||subject.declarationIndex===undefined||
+        receiver.declarationIndex===undefined||subject.writes.length)continue;
+      const er=bare(first.expression);
+      if(er.kind!=="call"||er.open||er.args.length!==1||er.evaluation?.ownerProtoId!==p.id||!builtin(bare(er.callee),"error"))continue;
+      const parts:Expression[]=[],pending=[er.args[0]!];
+      let fuel=7;
+      while(pending.length&&fuel-->0){
+        const node=bare(pending.pop()!);
+        if(node.kind==="binary"&&node.op==="..")pending.push(node.right,node.left);
+        else parts.push(node);
+      }
+      if(pending.length||parts.length!==3)continue;
+      const [head,converted,tail]=parts;
+      if(head?.kind!=="literal"||typeof head.value!=="string"||!/^[A-Z][A-Za-z_]{1,27} $/.test(head.value)||
+        tail?.kind!=="literal"||typeof tail.value!=="string"||converted?.kind!=="call"||converted.open||
+        converted.args.length!==1||converted.evaluation?.ownerProtoId!==p.id||
+        !builtin(bare(converted.callee),"tostring")||owners.get(bare(converted.args[0]!))!==subject)continue;
+      const exact=lookupExample.exec(tail.value)?.[1],label=head.value.trim().toLowerCase();
+      if(exact!==label||!isValidIdentifier(label)||label===subject.name||types.has(label)||types.has(subject.name)||
+        baseline.globals.has(label)||baseline.globals.has(subject.name)||
+        subject.reads.some(r=>r.declarationRoot||owners.get(r.node)!==subject)||
+        p.locals.some(l=>l.register===subject.declarationIndex&&l.startPc===0&&l.endPc>0&&l.name!==label))continue;
+      const old=keep.get(subject);
+      keep.set(subject,old===undefined||old?.label===label?{label,fn}:null);
+    }
   }
   const key=(r:Reference)=>r.declarationRoot?r.statement:r.node;
   const same=()=>{
