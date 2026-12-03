@@ -166,7 +166,10 @@ export function analyzeCallBoundaries(body: Block): CallBoundaryPresentation {
   // The pinned inliner only substitutes calls inside this compiled AST.
   // A closure used solely as a direct module return has no AST call site
   // from which a constant renderer or a builtin table can be supplied.
-  // Do not infer this for function-valued table fields or forward aliases.
+  // For literal fields of an immutable module table, a direct returned
+  // table local is escaped in both pinned compilers. tryIndexConstantTable
+  // then cannot extract a literal callback even at a same-chunk call site.
+  // Do not follow function-valued aliases or intermediate table expressions.
   const exported=new Set<object>();
   const moduleReturn=body.statements.at(-1);
   if(moduleReturn?.kind==="return")for(const value of moduleReturn.values){
@@ -174,9 +177,26 @@ export function analyzeCallBoundaries(body: Block): CallBoundaryPresentation {
     if(e.kind==="function-expr"){if(functionOccurrences.get(e)===1)exported.add(e);continue;}
     if(e.kind!=="identifier")continue;
     const b=references.get(e);
-    if(!b||b.scope!==body||b.writes.length||b.captured||b.reads.length!==1||
-      b.reads[0]!.node!==e||b.reads[0]!.statement!==moduleReturn)continue;
+    if(!b||b.scope!==body||b.writes.length||!b.reads.some(read=>read.node===e&&read.statement===moduleReturn))continue;
     const declaration=b.declaration;
+    const initialized=initializer(b);
+    const init=initialized&&ungroup(initialized);
+    if(declaration.kind==="local"&&declaration.names.length===1&&declaration.values.length===1&&init?.kind==="table"){
+      // A named member store is not an initializer entry at all; it also
+      // marks this table mutable in the same compiler scan.
+      for(const read of b.reads){
+        const stmt=read.statement;
+        if(read.declarationRoot&&read.scope===body&&stmt.kind==="function-decl"&&!stmt.local&&
+          stmt.name.startsWith(b.name+".")&&stmt.name.split(".").length===2&&
+          functionOccurrences.get(stmt)===1)exported.add(stmt);
+      }
+      for(const field of init.fields){
+        if(field.list||!(field.name!==undefined||field.key?.kind==="literal"&&typeof field.key.value==="string"))continue;
+        const f=ungroup(field.value);
+        if(f.kind==="function-expr"&&functionOccurrences.get(f)===1)exported.add(f);
+      }
+    }
+    if(b.captured||b.reads.length!==1)continue;
     if(declaration.kind==="function-decl"&&declaration.local&&
       functionOccurrences.get(declaration)===1)exported.add(declaration);
     else if(declaration.kind==="local"&&declaration.names.length===1&&declaration.values.length===1){

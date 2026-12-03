@@ -152,3 +152,21 @@ it("does not use a returned function expression as proof when its node is shared
   expect(printLuau(chunk([local("private",literal),internal,{kind:"return",values:[literal]}])))
     .toContain("return (true and renderer.draw)()");
 });
+
+it("knows only literal fields of a directly returned table are opaque to local inlining",()=>{
+  const use=invoke({kind:"property",object:ident("provider"),name:"start"});
+  const field:Expression={kind:"function-expr",params:["provider"],isVararg:false,
+    body:block([{kind:"return",values:[use]}])};
+  const m=local("module",{kind:"table",fields:[{name:"run",value:field}]});
+  const internal:Statement={kind:"expression-stmt",expression:{
+    kind:"call",callee:{kind:"property",object:ident("module"),name:"run"},args:[ident("math")],open:false}};
+  const exported:Statement={kind:"return",values:[ident("module")]};
+  expect(printLuau(chunk([m,internal,exported]))).toContain("return provider.start()");
+  const privateReturn:Statement={kind:"return",values:[lit(0)]};
+  expect(printLuau(chunk([m,internal,privateReturn]))).toContain("return (provider.start)()");
+  const alias=local("alias",ident("module"));
+  expect(printLuau(chunk([m,internal,alias,{kind:"return",values:[ident("alias")]}])))
+    .toContain("return (provider.start)()");
+  expect(printLuau(chunk([m,internal,local("reused",field),exported])))
+    .toContain("return (true and provider.start)()");
+});
