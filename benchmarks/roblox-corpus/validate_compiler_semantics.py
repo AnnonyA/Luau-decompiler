@@ -35,6 +35,8 @@ CASES = {
     "native-field-functions": Case(("roact/src/Logging.lua",), b"name\t", b"warn\t", 3),
     "native-keyed-order": Case(("roact/src/invalidSetStateMessages.lua",),
                                b"lookup-and-order\t", b"error-object\t", 4),
+    "native-sift-update-effects": Case(("sift/src/Array/update.lua", "sift/src/Dictionary/update.lua"),
+                                       b"array.present\t", b"dictionary.default\t", 18),
 }
 
 

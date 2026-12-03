@@ -129,13 +129,15 @@ python3 benchmarks/roblox-corpus/validate_comm_middleware.py --results RESULTS.j
 
 ### Optional compiler-semantics replays
 
-Nine additional checks replay the original and rebuilt artifacts directly in
+Ten additional checks replay the original and rebuilt artifacts directly in
 the pinned Luau VM. They cover Rodux assertion lookup order and constructor
 capture/return arity, Fusion scalar choices and equality metamethods, RbxUtil
 Option identity, Sift relative indexes and vararg-list iteration, and the
 function names that GoodSignal and Roact expose to `debug.info`. The
 Roact keyed-record replay also checks nil-key failures before subsequent
-lookups, colliding keys, and the exact error object. These
+lookups, colliding keys, and the exact error object. The Sift update replay
+compares readers, callbacks and setters on test proxies, including nil
+values, exact exception identity and branch order. These
 are separate from the 66 frozen benchmark scenarios.
 
 ```sh
