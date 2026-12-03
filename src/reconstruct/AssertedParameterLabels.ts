@@ -156,6 +156,7 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
     return memberCopy&&staticCopy&&included;
   };
   const keep=new Map<LexicalBinding,{label:string,fn:Fn}|null>();
+  const keepResult=new Map<LexicalBinding,string|null>();
   const consecutive=new Map<Fn,{i:number,label:string,parameter:LexicalBinding,tag:string,pc:number}[]>();
   for(const fn of functions)for(let i=0;i<fn.body.statements.length;i++){
     if(fn.kind==="function-decl"&&fn.name.includes(":"))continue;
@@ -506,12 +507,34 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
         if(msg.kind==="literal"&&typeof msg.value==="string"&&unknownLookup.test(msg.value)&&
           inspect.kind==="call"&&!inspect.open&&inspect.args.length===1&&
           inspect.evaluation?.ownerProtoId===p.id&&builtin(bare(inspect.callee),"type")&&
-          owners.get(bare(inspect.args[0]!))===subject&&isValidIdentifier(label)&&label!==subject.name&&
+          owners.get(bare(inspect.args[0]!))===subject&&isValidIdentifier(label)&&
           !types.has(label)&&!types.has(subject.name)&&!baseline.globals.has(label)&&!baseline.globals.has(subject.name)&&
           !subject.reads.some(r=>r.declarationRoot||owners.get(r.node)!==subject)&&
           !p.locals.some(l=>l.register===subject.declarationIndex&&l.startPc<=0&&l.endPc>0&&l.name!==label)){
-          const old=keep.get(subject);
-          keep.set(subject,old===undefined||old?.label===label?{label,fn}:null);
+          if(label!==subject.name){
+            const old=keep.get(subject);
+            keep.set(subject,old===undefined||old?.label===label?{label,fn}:null);
+          }
+          // "getFooByKey", the receiver's foos collection, the exact
+          // indexed GETTABLE result and its unchanged final return also
+          // jointly witness the noun for an otherwise synthetic result.
+          const result=method[1]![0]!.toLowerCase()+method[1]!.slice(1);
+          const defId=def.definition;
+          const normalized=defId?.prototypeId===p.id?module.prototypes[p.id]?.instructions.find(i=>i.pc===defId.pc):undefined;
+          const sites=defId?.prototypeId===p.id?p.instructions.filter(i=>
+            (i.pc===defId.pc||i.pc===normalized?.originalPc)&&i.opcode===Opcode.GETTABLE&&
+            i.a===defId.register&&i.c===subject.declarationIndex):[];
+          const origin=sites.length===1?sites[0]:undefined;
+          if(origin&&defId&&
+            !defId.debugName&&!def.debugDeclaration&&tested.reads.length===2&&
+            tested.reads.every(r=>!r.declarationRoot&&owners.get(r.node)===tested)&&
+            (/^(?:result|value|entry)\d*$/.test(tested.name)||(tested.name.length>=4&&result.startsWith(tested.name)))&&
+            isValidIdentifier(result)&&result!==tested.name&&!types.has(result)&&!types.has(tested.name)&&
+            !baseline.globals.has(result)&&!baseline.globals.has(tested.name)&&
+            !p.locals.some(l=>l.register===origin.a&&l.startPc<=origin.pc+origin.width&&l.endPc>origin.pc)){
+            const old=keepResult.get(tested);
+            keepResult.set(tested,old===undefined||old===result?result:null);
+          }
         }
         continue;
       }
@@ -556,6 +579,16 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
     const rename=(x:string)=>{proof.fn.params[param.declarationIndex!]=x;for(const r of param.reads)r.node.name=x;};
     rename(proof.label);
     if(!same())rename(param.name);
+  }
+  for(const [binding,label] of keepResult){
+    if(!label||attempts--<=0||binding.declaration.kind!=="local")continue;
+    const decl=binding.declaration;
+    const apply=(name:string)=>{
+      decl.names[0]=name;
+      for(const r of binding.reads)r.node.name=name;
+    };
+    apply(label);
+    if(!same())apply(binding.name);
   }
   return ast;
 }
