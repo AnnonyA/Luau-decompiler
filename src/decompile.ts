@@ -1,5 +1,9 @@
 import { recoverDeclaredContractFormalNames } from "./reconstruct/DeclaredContractFormalNames.js";
 import { recoverMetamethodRoleNames } from "./reconstruct/MetamethodRoleNames.js";
+import { recoverNativeMetamethodKeyNames } from "./reconstruct/NativeMetamethodKeyNames.js";
+import { recoverNativeAssertedParameterLabels } from "./reconstruct/NativeAssertedParameterLabels.js";
+import { recoverDocumentedClosureOwnership } from "./reconstruct/DocumentedClosureOwnership.js";
+import { restoreLinkedClosureNames } from "./reconstruct/LinkedClosureNames.js";
 import type { Statement } from "./ast/Ast.js";
 import { nativeSeparateReturnSlots } from "./reconstruct/NativeSeparateReturnSlots.js";
 import { recoverNativeEmptyTableInitializers } from "./reconstruct/NativeEmptyTableInitializers.js";
@@ -347,7 +351,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (preserveCasing) {
       ast = recoverReconcilerNodeNames(ast, debugNames);
       ast = recoverComponentLiteralNames(ast, debugNames);
-      ast = recoverAssertedParameterLabels(ast, debugNames, reconstructionModule, decoded.module);
+      ast = recoverNativeAssertedParameterLabels(ast, debugNames, reconstructionModule, decoded.module);
       ast = recoverSpecialKeyCacheNames(ast, debugNames);
       ast = recoverNativeConditionalLabels(ast, reconstructionModule, decoded.module);
       ast = recoverRelativeIndexRoles(ast, debugNames);
@@ -373,7 +377,15 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (preserveCasing) ast = restoreNativeProxyContractName(ast);
     if (preserveCasing) ast = restoreNativeInitializedArrayNames(ast, reconstructionModule, decoded.module);
     if (preserveCasing) ast = recoverNativeLexicalWrites(ast, reconstructionModule, decoded.module);
-    if (preserveCasing) ast = recoverMetamethodRoleNames(ast, debugNames);
+    if (preserveCasing) {
+      const rawNames = new Set(decoded.module.prototypes.flatMap(p => p.locals.map(l => l.name)));
+      if (decoded.module.prototypes.every(p => p.locals.length === 0 && p.upvalueNames.length === 0))
+        restoreLinkedClosureNames(ast, reconstructionModule);
+      ast = recoverAssertedParameterLabels(ast, rawNames, reconstructionModule, decoded.module);
+      ast = recoverNativeMetamethodKeyNames(ast, rawNames, reconstructionModule, decoded.module);
+      ast = recoverMetamethodRoleNames(ast, rawNames, reconstructionModule, decoded.module);
+      ast = recoverDocumentedClosureOwnership(ast, reconstructionModule, decoded.module);
+    }
     if (preserveCasing) ast = recoverDeclaredContractFormalNames(ast, reconstructionModule, decoded.module, debugNames);
     if (preserveCasing) ast = recoverArrayConsumerNames(ast, debugNames);
     if (!options.typeAnnotations || options.typeAnnotations === "useful") ast = reconcileWrittenLocalTypes(ast);

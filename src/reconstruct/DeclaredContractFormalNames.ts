@@ -137,6 +137,24 @@ export function recoverDeclaredContractFormalNames(ast:Chunk,normal:BytecodeModu
           param.name===label||nativeNames.has(param.name)||types.has(param.name)||originals.globals.has(param.name)||
           param.reads.some(r=>r.declarationRoot||owners.get(r.node)!==param)||
           p.locals.some(l=>l.register===param!.declarationIndex&&l.startPc===entry&&l.endPc>entry&&l.name!==label))return;
+        // Prose may describe a donor even when a checked table is instead
+        // populated from a different formal. A bare message is not proof
+        // of the destination's original spelling in a cross-formal copy.
+        if(plain?.[2]==="table"&&fn.body.statements.some(loop=>{
+          if(loop.kind!=="generic-for"||loop.iterators.length!==1)return false;
+          const iter=bare(loop.iterators[0]!);
+          if(iter.kind!=="call"||iter.open||iter.args.length!==1||
+            !["pairs","ipairs"].some(n=>global(iter.callee,n)))return false;
+          const source=owners.get(bare(iter.args[0]!));
+          if(!source||source===param||source.declaration!==fn||source.declarationIndex===undefined)return false;
+          const copies=(block:Block,depth=0):boolean=>depth<4&&block.statements.some(st=>{
+            if(st.kind==="assign")return st.targets.some(t=>t.kind==="index"&&owners.get(bare(t.table))===param);
+            if(st.kind==="if")return copies(st.consequent,depth+1)||st.branches.some(b=>copies(b.body,depth+1))||
+              !!st.alternate&&copies(st.alternate,depth+1);
+            return st.kind==="do"&&copies(st.body,depth+1);
+          });
+          return copies(loop.body);
+        }))return;
         const old=subjects.get(param);
         subjects.set(param,old===undefined||old?.label===label?{label,fn}:null);
       });

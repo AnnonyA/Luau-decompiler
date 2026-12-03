@@ -1,17 +1,19 @@
 import {analyzeBindings,type LexicalBinding,type Reference} from "../analysis/Bindings.js";
 import type {Chunk,Expression,FunctionDeclaration,FunctionExpression,Statement,TableField} from "../ast/Ast.js";
+import {Opcode} from "../decode/Opcode.js";
+import type {BytecodeModule} from "../decode/Prototype.js";
 
 type Fn=FunctionDeclaration|FunctionExpression;
 type Node=Expression|Statement;
 const bare=(e:Expression):Expression=>{while(e.kind==="paren")e=e.expression;return e;};
-const roleKeys=new Set(["__tostring","__index","__newindex"]);
+const roleKeys=new Set(["__tostring"]);
 const fieldName=(f:TableField)=>f.name??(f.key?.kind==="literal"?f.key.value:undefined);
 
 /** Recover conventionally named receiver/key roles only for closures
- * actually installed by setmetatable, and only when the formal is used
- * in that role. A record that happens to contain an __index field is
- * not itself evidence. Valid native lexical labels win. */
-export function recoverMetamethodRoleNames(ast:Chunk,nativeNames:ReadonlySet<string>):Chunk{
+ * actually installed as __tostring by setmetatable, and only when its
+ * first formal is used as a receiver. A similarly named ordinary field
+ * supplies no evidence. Valid native lexical labels win. */
+export function recoverMetamethodRoleNames(ast:Chunk,nativeNames:ReadonlySet<string>,normal:BytecodeModule,raw:BytecodeModule):Chunk{
   const types=new Set<string>(),calls:Extract<Expression,{kind:"call"}>[]=[];
   const parents=new Map<object,Node|null>(),pending:[unknown,Node?][]=[[ast.body]];
   let fuel=110_000,hasSetmetatable=false;
@@ -100,16 +102,6 @@ export function recoverMetamethodRoleNames(ast:Chunk,nativeNames:ReadonlySet<str
     for(let d=0;d<5&&p?.kind==="paren";d++){ref=p;p=parents.get(ref);}
     return {ref,p};
   };
-  const keyUse=(r:Reference):boolean=>{
-    const {ref,p}=position(r);
-    if(!p)return false;
-    if(p.kind==="index")return p.key===ref;
-    if(p.kind==="call"&&(isGlobal(p.callee,"rawget")||isGlobal(p.callee,"rawset"))&&p.args[1]===ref)return true;
-    if(p.kind!=="call"||!isGlobal(p.callee,"tostring")||p.args[0]!==ref)return false;
-    const msg=parents.get(p);
-    return msg?.kind==="method-call"&&msg.name==="format"&&msg.object.kind==="literal"&&
-      typeof msg.object.value==="string"&&/\bkey\b/i.test(msg.object.value)&&msg.args.includes(p);
-  };
   const receiverUse=(r:Reference):boolean=>{
     const {ref,p}=position(r);
     return p?.kind==="property"&&p.object===ref||p?.kind==="method-call"&&p.object===ref||p?.kind==="index"&&p.table===ref;
@@ -123,9 +115,21 @@ export function recoverMetamethodRoleNames(ast:Chunk,nativeNames:ReadonlySet<str
     if(!kind||index===undefined||param.scope!==f.body||param.writes.length||nativeNames.has(param.name)||
       !/^(?:p|arg|a|b|c|object)\d*$/.test(param.name)||types.has(param.name)||
       param.reads.length===0||param.reads.some(r=>r.declarationRoot||owners.get(r.node)!==param))continue;
-    const label=kind==="__tostring"&&index===0&&f.params.length===1&&param.reads.some(receiverUse)?"self":
-      (kind==="__index"||kind==="__newindex")&&index===1&&param.reads.some(keyUse)?"key":undefined;
+    const label=kind==="__tostring"&&index===0&&f.params.length===1&&param.reads.some(receiverUse)?"self":undefined;
     if(!label||types.has(label)||baseline.globals.has(label)||attempts--<=0)continue;
+    // A display-sanitized AST can show a synthetic p even while the
+    // raw active register has a different, syntactically valid label.
+    // An inferred receiver role is not authority to overwrite it.
+    const site=f.creationSite;
+    if(!site)continue;
+    const owner=raw.prototypes[site.ownerProtoId];
+    const normalized=normal.prototypes[site.ownerProtoId]?.instructions.find(i=>i.pc===site.pc);
+    const at=normalized&&owner?.instructions.find(i=>i.pc===(normalized.originalPc??normalized.pc));
+    const k=at?.opcode===Opcode.DUPCLOSURE?owner?.constants[at.d]:undefined;
+    const id=k?.kind==="closure"?k.protoId:at?.opcode===Opcode.NEWCLOSURE?owner?.childProtoIds[at.d]:undefined;
+    const child=id===undefined?undefined:raw.prototypes[id];
+    if(!child||child.numParams!==1||child.isVararg||
+       child.locals.some(l=>l.register===0&&l.startPc===0&&l.endPc>0&&l.name!==label))continue;
     const rename=(name:string)=>{f.params[index]=name;for(const r of param.reads)r.node.name=name;};
     rename(label);
     const after=analyzeBindings(ast.body);
