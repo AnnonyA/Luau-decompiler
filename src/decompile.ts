@@ -1,6 +1,7 @@
 import { recoverPromiseRoleNames } from "./reconstruct/PromiseRoleNames.js";
 import { recoverLifecycleScopeNames } from "./reconstruct/LifecycleScopeNames.js";
 import { recoverLifecycleDestructorNames } from "./reconstruct/LifecycleDestructorNames.js";
+import { recoverPrototypeClassNames } from "./reconstruct/PrototypeClassNames.js";
 import { recoverPrivateArraySuffixes } from "./reconstruct/PrivateArraySuffixes.js";
 import { recoverO0PrivateRecords } from "./reconstruct/O0PrivateRecords.js";
 import { recoverNativeParameterDefaults } from "./reconstruct/NativeParameterDefaults.js";
@@ -229,6 +230,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       roles = recoverPromiseRoleNames(roles, debugNames);
       roles = recoverLifecycleScopeNames(roles, debugNames);
       roles = recoverLifecycleDestructorNames(roles, debugNames);
+      roles = recoverPrototypeClassNames(roles, debugNames);
     }
     const callees = options.foldSingleUseTemps === false ? roles
       : recoverInlineNativeCallees(roles, reconstructionModule, decoded.module);
