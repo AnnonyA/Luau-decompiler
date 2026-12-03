@@ -1,3 +1,8 @@
+import type { Statement } from "./ast/Ast.js";
+import { nativeSeparateReturnSlots } from "./reconstruct/NativeSeparateReturnSlots.js";
+import { recoverNativeEmptyTableInitializers } from "./reconstruct/NativeEmptyTableInitializers.js";
+import { recoverNativeClosureLocalBindings } from "./reconstruct/NativeClosureLocalBindings.js";
+import { recoverArrayConsumerNames } from "./reconstruct/ArrayConsumerNames.js";
 import { recoverNativeNestedConstructorSchedule } from "./reconstruct/NativeNestedConstructorSchedule.js";
 import { recoverNativeForTailGuards } from "./reconstruct/NativeForTailGuards.js";
 import { recoverNativeKeyedClosureInitializer, recoverNativeKeyedMetatableCallback } from "./reconstruct/NativeKeyedClosureInitializer.js";
@@ -239,6 +244,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       [prototype.id, new Set([...prototype.locals.map(local => local.name),
         ...(reconstructed.declaredLocalsByPrototype.get(prototype.id) ?? [])])]));
     const cleaned = cleanupAst(raw, { ...defaultCleanupOptions(options), debugNames,
+      nativeSeparateReturnSlots: nativeSeparateReturnSlots(decoded.module, reconstructionModule),
       inferredSourceNames: reconstructed.declaredLocals, declarationNamesByPrototype,
       nameStems: reconstructed.nameStems, workingNames: reconstructed.workingNames });
     const helpers = new Set<string>();
@@ -349,11 +355,15 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverNativeKeyedClosureInitializer(ast, reconstructionModule, decoded.module);
       ast = recoverNativeKeyedMetatableCallback(ast, reconstructionModule, decoded.module);
       ast = recoverNativeExportFieldDeclaration(ast, reconstructionModule, decoded.module);
-      ast = recoverNativeModuleSchedule(ast, reconstructionModule, decoded.module);
+      const protectedInitializers=new Set<Statement>();
+      ast = recoverNativeModuleSchedule(ast, reconstructionModule, decoded.module, protectedInitializers);
       ast = recoverNativeNestedConstructorSchedule(ast, decoded.module);
+      ast = recoverNativeEmptyTableInitializers(ast, decoded.module, protectedInitializers);
+      ast = recoverNativeClosureLocalBindings(ast, reconstructionModule, decoded.module);
       ast = recoverNativeMethodClosureArgument(ast, reconstructionModule, decoded.module);
     }
     if (preserveCasing) ast = recoverNativeLexicalWrites(ast, reconstructionModule, decoded.module);
+    if (preserveCasing) ast = recoverArrayConsumerNames(ast, debugNames);
     if (!options.typeAnnotations || options.typeAnnotations === "useful") ast = reconcileWrittenLocalTypes(ast);
     const validation = validateAst(ast);
     for (const failure of validation) {

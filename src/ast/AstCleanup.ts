@@ -30,6 +30,7 @@ const GENERIC_CLOSURE = /^function_?\d*$/;
 export interface CleanupOptions {
   typeAnnotations: "off" | "functions" | "useful";
   ifExpressions: boolean;
+  nativeSeparateReturnSlots?: ReadonlyMap<number,ReadonlySet<number>>;
   earlyReturn: boolean;
   earlyContinue?: boolean;
   foldSingleUseTemps?: boolean;
@@ -61,7 +62,7 @@ export function cleanupAst(ast: Chunk, options: CleanupOptions): Chunk {
   // Folding exposes values split across tests; recovering those exposes
   // further single-use temporaries.
   // A conditional return is recognised before its arms become guard clauses.
-  const returns = (chunk: Chunk): Chunk => options.ifExpressions ? finalizeReturnExpressions(chunk) : chunk;
+  const returns = (chunk: Chunk): Chunk => options.ifExpressions ? finalizeReturnExpressions(chunk,options.nativeSeparateReturnSlots) : chunk;
   const parallel = options.foldSingleUseTemps === false ? structured : recoverParallelAssignments(structured);
   const refined = refineStructure(returns(fold(parallel)), { ifExpressions: options.ifExpressions, guards: options.earlyReturn });
   const folded = annotateFoldedLocals(fold(refined), options);
@@ -70,7 +71,7 @@ const named = inferHumanNames(folded, {foldSingleUseTemps: options.foldSingleUse
     debugNames: options.debugNames, nameStems: options.nameStems, workingNames: options.workingNames});
   // Scratch folding can expose scalar return arms after the first structural
   // pass. Revisit only return structure, not naming, effects or declarations.
-  return options.ifExpressions ? recoverPrivateLogicalReturns(finalizeReturnExpressions(named)) : named;
+  return options.ifExpressions ? recoverPrivateLogicalReturns(finalizeReturnExpressions(named,options.nativeSeparateReturnSlots)) : named;
 }
 
 /** Folding changes initializers; derive each local's annotation from the
@@ -86,13 +87,13 @@ function annotateFoldedLocals(ast: Chunk, options: CleanupOptions): Chunk {
   };
 }
 
-function finalizeReturnExpressions<T>(node: T): T {
+function finalizeReturnExpressions<T>(node: T, separate: CleanupOptions["nativeSeparateReturnSlots"]): T {
   if (!node || typeof node !== "object") return node;
-  if (Array.isArray(node)) return node.map(finalizeReturnExpressions) as T;
+  if (Array.isArray(node)) return node.map(x=>finalizeReturnExpressions(x,separate)) as T;
   const mapped = Object.fromEntries(Object.entries(node).map(([key, value]) =>
-    [key, finalizeReturnExpressions(value)]));
+    [key, finalizeReturnExpressions(value,separate)]));
   if (mapped.kind === "block") {
-    mapped.statements = recoverReturnIfExpressions(mapped.statements as Statement[]);
+    mapped.statements = recoverReturnIfExpressions(mapped.statements as Statement[],separate);
   }
   return mapped as T;
 }
@@ -104,7 +105,7 @@ function transformBlock(body: Block, options: CleanupOptions, functionBody = fal
   statements = flattenElseIf(statements);
   statements = foldCompoundAssigns(statements);
   const withIfExpr = options.ifExpressions ? recoverIfExpressions(statements) : statements;
-  const withReturnIf = options.ifExpressions ? recoverReturnIfExpressions(withIfExpr) : withIfExpr;
+  const withReturnIf = options.ifExpressions ? recoverReturnIfExpressions(withIfExpr,options.nativeSeparateReturnSlots) : withIfExpr;
   const withReturns = options.earlyReturn ? recoverEarlyReturns(withReturnIf, functionBody) : withReturnIf;
   const withoutDead = removeUnusedLocals(withReturns);
   const withLocalFunctions = liftLocalFunctions(withoutDead);
@@ -1442,7 +1443,7 @@ function flattenOneIf(statement: Statement): Statement {
 }
 
 /** `if cond then return a else return b end` → `return if cond then a else b`. */
-function recoverReturnIfExpressions(statements: Statement[]): Statement[] {
+function recoverReturnIfExpressions(statements: Statement[],separate?:CleanupOptions["nativeSeparateReturnSlots"]): Statement[] {
   return statements.map((statement) => {
     if (statement.kind !== "if") {
       return statement;
@@ -1476,6 +1477,7 @@ function recoverReturnIfExpressions(statements: Statement[]): Statement[] {
     // compiler directly returns distinct slots in its arms, keep those
     // returns as statements rather than manufacturing a common result.
     nativeSites.push(elseReturn.nativeReturn);
+    if(nativeSites.every(s=>s!==undefined&&separate?.get(s.prototypeId)?.has(s.pc)))return statement;
     if (nativeSites.every(site => site?.register !== undefined &&
         site.prototypeId === nativeSites[0]?.prototypeId) &&
         new Set(nativeSites.map(site => site!.register)).size > 1) return statement;

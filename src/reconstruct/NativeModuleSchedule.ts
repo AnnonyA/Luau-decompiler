@@ -14,7 +14,7 @@ interface Event {
 
 /** Commit a straight-line module's independent initialization at the original
  * native allocation sites, rather than at its first reconstructed use. */
-export function recoverNativeModuleSchedule(ast:Chunk,normal:BytecodeModule,raw:BytecodeModule):Chunk {
+export function recoverNativeModuleSchedule(ast:Chunk,normal:BytecodeModule,raw:BytecodeModule,protectedInitializers?:Set<Statement>):Chunk {
   const body=ast.body,tail=body.statements.at(-1);
   if(tail?.kind!=="return"||tail.values.length!==1||tail.values[0]?.kind!=="identifier")return ast;
   const p=raw.prototypes[raw.mainProtoId],np=normal.prototypes[raw.mainProtoId];
@@ -101,6 +101,7 @@ export function recoverNativeModuleSchedule(ast:Chunk,normal:BytecodeModule,raw:
       if(!m.scopeNames?.has(v.declared!))return true;
       return (span.indexOf(v)<span.indexOf(m))===(ordered.indexOf(v)<ordered.indexOf(m));
     })&&(!methodsBefore.length||v.stmt!==owner.declaration||methodsBefore.every(m=>ordered.indexOf(v)<ordered.indexOf(m))))){
+      if(span.some(e=>e.stmt===owner.declaration))protectedInitializers?.add(owner.declaration);
       body.statements.splice(i,span.length,...ordered.map(e=>e.stmt));
     }
     i=j;
