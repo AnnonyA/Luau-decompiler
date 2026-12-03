@@ -17,7 +17,8 @@ export function analyzePrinterBindings(root: Block, preferConst: boolean, upvalu
   const lexical = () => analysis ??= analyzeBindings(root);
   let runtimeArguments: Set<Expression> | undefined;
   const isRuntimeFormatArgument = (value: Expression, scalar = false): boolean => {
-    if (value.kind !== "identifier" && value.kind !== "paren" && (value.kind !== "call" || !scalar)) return false;
+    if (value.kind !== "identifier" && value.kind !== "paren" && value.kind !== "property" &&
+        value.kind !== "index" && ((value.kind !== "call" && value.kind !== "method-call") || !scalar)) return false;
     runtimeArguments ??= runtimeFormatArguments(root, lexical());
     return runtimeArguments.has(value);
   };
@@ -146,6 +147,36 @@ function runtimeFormatArguments(root: Block, {bindings, globals, globalWrites}: 
       (!!object && runtimeFormal(object));
     const target=(runtimeFormal(binding) || opaqueScalar) && !binding.writes.length && !globals.has(binding.name) ? runtime : ambiguous;
     for (const {node} of binding.reads) target.add(node);
+  }
+  // A field/method of an opaque formal (or of an immutable import) cannot
+  // become a compile-time string. Keep an explicit scalar method result
+  // when its ordinary call could otherwise expand multiple values.
+  const peel=(e:Expression)=>{while(e.kind==="paren")e=e.expression;return e;};
+  const receiver=(e:Expression, depth=0):boolean=>{
+    if(depth>8)return false;
+    e=peel(e);
+    if(e.kind==="property")return receiver(e.object,depth+1);
+    if(e.kind==="index")return receiver(e.table,depth+1);
+    if(e.kind!=="identifier")return false;
+    const bound=owner.get(e);
+    if(!bound||bound.writes.length)return false;
+    if(runtimeFormal(bound)||opaqueImports.has(bound))return true;
+    const init=initializer(bound);
+    if(init?.kind!=="if-expr"||init.branches.length||depth>=6)return false;
+    const a=peel(init.consequent), b=peel(init.alternate);
+    return (a.kind==="literal"&&a.value===null&&receiver(b,depth+1))||
+      (b.kind==="literal"&&b.value===null&&receiver(a,depth+1));
+  };
+  const direct=new Set<object>();
+  const pending:unknown[]=[root];
+  while(pending.length){
+    const value=pending.pop();
+    if(!value||typeof value!=="object"||direct.has(value))continue;
+    direct.add(value);
+    const unknown=value as Expression, e=peel(unknown);
+    if(e.kind==="property"&&receiver(e.object)||e.kind==="index"&&receiver(e.table)||
+       e.kind==="method-call"&&receiver(e.object))runtime.add(unknown);
+    for(const child of Object.values(value))if(child&&typeof child==="object")pending.push(child);
   }
   for (const node of ambiguous) runtime.delete(node);
   return runtime;

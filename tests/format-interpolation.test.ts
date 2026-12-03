@@ -51,9 +51,9 @@ it("retains open, fixed-wide, unused and table-tail results", () => {
   expect(printLuau(local(method("%*", [{kind: "vararg"}])))).toContain(":format(...)");
 });
 
-it("accepts an already adjusted call without discarding a necessary primary group", () => {
+it("omits a scalar interpolation return group without discarding a required receiver group", () => {
   const scalar: Expression = {kind: "paren", expression: method("%*", [lit(2)])};
-  expect(printLuau(chunk([{kind: "return", values: [scalar]}]))).toBe("return (`{2}`)\n");
+  expect(printLuau(chunk([{kind: "return", values: [scalar]}]))).toBe("return `{2}`\n");
   expect(printLuau(local({kind: "index", table: scalar, key: lit(1)}))).toBe("local value = (`{2}`)[1]\n");
 });
 
@@ -129,4 +129,36 @@ it("recovers a scalar adjusted tostring without accepting the open or shadowed c
   expect(printLuau(chunk([shadow, ...local(format).body.statements]))).toContain(":format((tostring(input)))");
   const write = {kind:"assign" as const,targets:[ident("tostring")],values:[ident("other")]};
   expect(printLuau(chunk([write, ...local(format).body.statements]))).toContain(":format((tostring(input)))");
+});
+
+
+it("recovers opaque property and adjusted method input without truncating open packs", () => {
+  const property:Expression={kind:"property",object:ident("object"),name:"Text"};
+  const call:Expression={kind:"method-call",object:ident("object"),name:"produce",args:[],open:false};
+  const adjusted:Expression={kind:"paren",expression:call};
+  const result=(args:Expression[])=>method("%* %*",args);
+  const fn=(rhs:Expression):FunctionDeclaration=>({
+    kind:"function-decl",name:"view",local:true,params:["object"],isVararg:true,
+    body:block([{kind:"return",values:[{kind:"paren",expression:rhs}]}]),
+  });
+  expect(printLuau(chunk([fn(result([property,adjusted]))]))).toContain("return `{object.Text} {object:produce()}`");
+  expect(printLuau(chunk([fn(result([property,call]))]))).toContain(":format(object.Text, object:produce())");
+  const fixedTable:Expression={kind:"table",fields:[{name:"Text",value:lit("fixed")}]};
+  expect(printLuau(chunk([...local(fixedTable,["object"]).body.statements,...local(result([property,adjusted])).body.statements])))
+    .toContain(":format(object.Text, (object:produce()))");
+});
+
+const propertyReturns=JSON.parse(fixture("return-property-manifest.json").toString()) as {
+  source: string; sourceSha256: string; profiles: { file: string; sha256: string }[];
+};
+for (const p of propertyReturns.profiles) it(`keeps native property format and pack boundaries for ${p.file}`,()=>{
+  expect(createHash("sha256").update(fixture(propertyReturns.source)).digest("hex")).toBe(propertyReturns.sourceSha256);
+  const bytes=fixture(p.file);
+  expect(createHash("sha256").update(bytes).digest("hex")).toBe(p.sha256);
+  const result=decompile(bytes,{opcodeEncoding:"official"});
+  if(!result.ok)throw new Error(result.error);
+  expect(result.validation).toEqual([]);
+  expect(result.source).toContain('return `property={object.Text} method={object:produce()}`');
+  expect(result.source).toContain('return ("property=%* method=%*"):format(object.Text, object:produce())');
+  expect(result.source).toMatch(/return \(\("value=%\*"\):format\((?:"foldable"|literal)\)\)/);
 });

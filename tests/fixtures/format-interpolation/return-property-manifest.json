@@ -1,0 +1,32 @@
+{
+  "source": "return-property-controls.luau",
+  "sourceSha256": "d96389298883acd4402e33b623d25f80e4f54a4cfc4841ce33ae0e5c0be368aa",
+  "compilerCommit": "9d7748a4f324213a18cb8283fa2a77c330225fa0",
+  "nativeTraceSha256": "24626e8e876fecfad4d6a37e1afca62616eac95b3d312067d9e77c7163095997",
+  "profiles": [
+    {
+      "file": "return-property-O0g1.luauc",
+      "sha256": "832826961b4cc01cd937156031a0d8cfec0e8c39ae7fc23df1799c6727aba85b"
+    },
+    {
+      "file": "return-property-O0g2.luauc",
+      "sha256": "b7c546aa6f25db44916eeadab0a313a31a7bcc49b726ea7feebbe2ddbdfde4d8"
+    },
+    {
+      "file": "return-property-O1g1.luauc",
+      "sha256": "0d9c4a7ab7de38396ef097b9bc952b8a8c6b3533bef39ea7683e5d60cbbc01bb"
+    },
+    {
+      "file": "return-property-O1g2.luauc",
+      "sha256": "30d6ed0503d111acb9c9e4af53347233a121df262c595583b4a07744eeee2e78"
+    },
+    {
+      "file": "return-property-O2g1.luauc",
+      "sha256": "d6510196a35181c7f6c0f094d3ec71687f7cff6d99e15ab8b7dd42ec190a6147"
+    },
+    {
+      "file": "return-property-O2g2.luauc",
+      "sha256": "18ffecc38e2fda6bc1b81547a69ba5985a384db11051dde9bb12c9d778adfeb3"
+    }
+  ]
+}

@@ -193,8 +193,20 @@ class Printer {
   }
 
   private expressionList(values: readonly Expression[], scalarTail = false): string {
-    return values.map((value, index) => scalarTail || index + 1 < values.length
-      ? this.scalarExpression(value) : this.expr(value)).join(", ");
+    return values.map((value, index) => {
+      if (scalarTail || index + 1 < values.length) return this.scalarExpression(value);
+      // A native fixed-result format call was grouped to close its arity.
+      // A backtick expression is itself one value, even in tail position.
+      // Keep arbitrary call groups and groups acting as a callee/receiver.
+      if (value.kind === "paren" && this.options.interpolatedStrings !== false) {
+        let inner = value.expression;
+        while (inner.kind === "paren") inner = inner.expression;
+        const interp = inner.kind === "interp" ? inner :
+          scalarFormatInterpolation(inner, this.bindings.isRuntimeFormatArgument);
+        if (interp) return this.expr(interp);
+      }
+      return this.expr(value);
+    }).join(", ");
   }
 
   private expr(expression: Expression, parent = 0, right = false): string {
