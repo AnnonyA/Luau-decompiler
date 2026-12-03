@@ -31,7 +31,7 @@ function closeLifetimes(body: Block, fold: boolean): void {
   if (fold || pressure >= 128) {
     inlineArgumentLiterals(body);
     foldOrderedArguments(body);
-    foldAdjacentCallees(body);
+    foldAdjacentCallees(body, pressure >= 128);
   }
   const count = body.statements.reduce((n, s) => n + (s.kind === 'local' ? s.names.length : s.kind === 'function-decl' && s.local ? 1 : 0), 0);
   if (count < 128) return;
@@ -235,12 +235,17 @@ function foldOrderedArguments(body: Block): void {
 
 /** Undo a callee snapshot when its call is now immediately adjacent. This
  * restores a direct call without moving the lookup across any argument effect. */
-function foldAdjacentCallees(body: Block): void {
+function foldAdjacentCallees(body: Block, mustReducePressure: boolean): void {
   const {bindings} = analyzeBindings(body);
   const declarations = new Map(bindings.map(binding => [binding.declaration, binding]));
   for (let i = 0; i + 1 < body.statements.length; i++) {
     const declaration = body.statements[i]!, consumer = body.statements[i + 1]!;
     if (declaration.kind !== 'local' || declaration.names.length !== 1 || declaration.values.length !== 1) continue;
+    // A named binding consumed by the terminal call can be preserved without
+    // lengthening its lifetime past any later statement. Do not undo pressure
+    // compaction or interfere with nonterminal argument/record recovery.
+    if (!mustReducePressure && consumer.kind === 'return' &&
+      declaration.definition?.debugName === declaration.names[0]) continue;
     const binding = declarations.get(declaration);
     if (!binding || binding.captured || binding.writes.length || binding.reads.length !== 1) continue;
     const value = statementCall(consumer);
