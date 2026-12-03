@@ -280,6 +280,8 @@ export interface IfExpressionBranch {
 
 export interface IfExpression {
   kind: "if-expr";
+  /** Literal branch copy and jump recovered from original bytecode. */
+  nativeExplicitChoice?: true;
   test: Expression;
   consequent: Expression;
   branches: IfExpressionBranch[];

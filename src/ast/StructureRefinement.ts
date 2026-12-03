@@ -161,7 +161,7 @@ class Refiner {
     const value = simplifyExpression(mapped);
     if (value.kind !== "if-expr" || value.branches.length !== 0) return value;
 
-    return this.shortCircuitValue(value.test, value.consequent, value.alternate) ?? value;
+    return value.nativeExplicitChoice ? value : this.shortCircuitValue(value.test, value.consequent, value.alternate) ?? value;
   }
 
   private shortCircuitValue(test: Expression, yes: Expression, no: Expression): Expression | undefined {

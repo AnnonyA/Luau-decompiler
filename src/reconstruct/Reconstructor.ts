@@ -2466,11 +2466,30 @@ class SourceBuilder {
     const orForm = truthiness && thenPath.guards.length === 0 && sameExpr(truthyValue, condReg);
     const andForm = truthiness && !orForm && thenPath.guards.length === 0 &&
       thenPath.value !== undefined && sameExpr(falsyValue, condReg);
+    // A genuine truthy arm can explicitly copy the input, then jump over a
+    // separate fallback. Preserve its if-expression; a short-circuit or
+    // carries the operand to the join instead. Only duplicate a lexical read.
+    let explicitTruthyArm = false;
+    if (orForm && last.opcode === Opcode.JUMPIFNOT && thenId !== join && elseId !== join &&
+        condReg.kind === "identifier" && this.isDeclaredInScope(condReg.name)) {
+      const raw = normalizationSource(this.proto);
+      const at = last.originalPc ?? last.pc;
+      const ri = firstInstructionAtOrAfter(raw.instructions, at);
+      const [start,copy,skip] = raw.instructions.slice(ri,ri+3);
+      const falseStart = this.ir.cfg.blocks[elseId]?.instructions[0];
+      const joinStart = this.ir.cfg.blocks[join]?.instructions[0];
+      explicitTruthyArm = start?.pc === at && start.opcode === Opcode.JUMPIFNOT && start.a === last.a &&
+        start.jumpTarget === (falseStart?.originalPc ?? falseStart?.pc) &&
+        copy?.opcode === Opcode.MOVE && copy.a === t && copy.b === start.a &&
+        skip?.opcode === Opcode.JUMP && skip.jumpTarget === (joinStart?.originalPc ?? joinStart?.pc);
+    }
     let expr: Expression;
     if (elseId === join && thenPath.guards.length === 0 && thenPath.value !== undefined) {
       // `JUMPIF t -> join`: the taken branch reuses the guard's value, so the
       // result is `t or <fallback>` (short-circuit).
       expr = { kind: "binary", op: last.opcode === Opcode.JUMPIFNOT ? "and" : "or", left: guardValue, right: thenValue };
+    } else if (explicitTruthyArm) {
+      expr = {kind:"if-expr",test:guardTest,consequent:thenValue,alternate:elseValue,branches:[],nativeExplicitChoice:true};
     } else if (orForm) {
       expr = { kind: "binary", op: "or", left: condReg, right: falsyValue };
     } else if (andForm) {
