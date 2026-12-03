@@ -406,3 +406,13 @@ heartbeat/step delivery, yielding construction, and `WaitForInstance`.
 The script rejects changed pass totals, coverage, traces, or unsealed
 inputs. Studio networking, client rendering, and wall-clock behavior
 are outside the deterministic server-side replay.
+
+### Optional upstream RbxUtil TableUtil spec replay
+
+Use the Component command above with `--suite table-util` to replay all
+**40 pinned upstream TableUtil specs per compiler profile** in the same four
+production/spec bytecode combinations. The native host supplies a
+deterministic RNG and a limited JSON adapter for string-to-string objects.
+It does not assert general compatibility with Roblox's full HttpService JSON
+implementation. The suite also covers copies, reconciliation, random selection and
+selection helpers, map/reduce, zip, and locked tables. This is not scored.
