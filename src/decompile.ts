@@ -1,3 +1,4 @@
+import { recoverForwardConstructors } from "./reconstruct/ForwardConstructors.js";
 import { recoverPrivateTemplateTails } from "./reconstruct/PrivateTemplateTails.js";
 import { recoverSharedScalarFallbacks } from "./ast/StructureRefinement.js";
 import { recoverInlineNativeCallees } from "./reconstruct/InlineNativeCallees.js";
@@ -234,6 +235,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     }
     if (options.foldSingleUseTemps !== false) {
       ast = recoverPrivateTemplateTails(ast, decoded.module);
+      ast = recoverForwardConstructors(ast, decoded.module);
       ast = recoverDirectModuleReturn(ast, reconstructionModule, decoded.module);
     }
     if (!options.nameCasing || options.nameCasing === "preserve") ast = restoreReturnedNativeRecordName(ast, reconstructionModule, decoded.module);
