@@ -15,7 +15,7 @@ REPLAYS = {
 }
 
 
-def replay(report_path, compiler, host, save, replay_name, check_callsites=False):
+def replay(report_path, compiler, host, save, replay_name, check_callsites=False, check_component_site=False):
     suites, fixture_name, cases, assertions = REPLAYS[replay_name]
     summary = b"OBS\troact.spec.summary\t5\t%d\t%d\t0\t%d\t0" % (len(suites), cases, assertions)
     report = json.loads(report_path.read_bytes())
@@ -44,9 +44,15 @@ def replay(report_path, compiler, host, save, replay_name, check_callsites=False
     after_suite = "return suite(root, requireModule, emit)"
     expected_site = (b'OBS\troact.renderer.shared-site\t2\ttrue\t'
                      b'{1="event:event:attached",2="change:renamed"}')
+    probes = []
     if check_callsites:
-        after_suite = ("suite(root, requireModule, emit)\n"
-                       + (HERE / "heldouts/native-roact-renderer-callsites.luau").read_text())
+        probes.append("native-roact-renderer-callsites.luau")
+    if check_component_site:
+        probes.append("native-roact-component-callsites.luau")
+    if probes:
+        after_suite = "suite(root, requireModule, emit)\n" + "\n".join(
+            (HERE / "heldouts" / probe).read_text() for probe in probes
+        )
     program = ("local run=(function()\n"+runtime+"\nend)()\nlocal suiteNames="+render(suites)
                +"\nlocal suite=(function()\n"+adapter+"\nend)()\n"
                +"local function tests(root, requireModule, emit, runtime)\n"+fixture
@@ -83,6 +89,8 @@ def replay(report_path, compiler, host, save, replay_name, check_callsites=False
                 raise ValueError(f"{profile}: incomplete event/default-property traces")
             if check_callsites and lines.count(expected_site) != 1:
                 raise ValueError(f"{profile}: renderer call-site witness not observed")
+            if check_component_site and sum(l.startswith(b"OBS\troact.setstate.shared-site\t2\ttrue\t") for l in lines) != 1:
+                raise ValueError(f"{profile}: component call-site witness not observed")
             result[profile] = {"cases": cases, "assertions": assertions, "loaded": sorted(modules),
                                "stdout_sha256": digest(traces[0])}
     return {"engine_base_commit": report["engine_base_commit"], "report_sha256": digest(report_path.read_bytes()),
@@ -97,14 +105,16 @@ def main():
     parser.add_argument("--suite", choices=REPLAYS, default="events")
     parser.add_argument("--check-callsites", action="store_true",
                         help="add the renderer event/allocation call-site check")
+    parser.add_argument("--check-component-site", action="store_true",
+                        help="add the mounted/updated setState derivation observer")
     args = parser.parse_args()
-    if args.check_callsites and args.suite != "renderer":
-        parser.error("--check-callsites requires --suite renderer")
+    if (args.check_callsites or args.check_component_site) and args.suite != "renderer":
+        parser.error("call-site observers require --suite renderer")
     try:
         save = args.save_traces.resolve() if args.save_traces else None
         if save:
             save.mkdir(parents=True, exist_ok=True)
-        print(json.dumps(replay(args.results.resolve(), args.compiler.resolve(), args.host.resolve(), save, args.suite, args.check_callsites), indent=2))
+        print(json.dumps(replay(args.results.resolve(), args.compiler.resolve(), args.host.resolve(), save, args.suite, args.check_callsites, args.check_component_site), indent=2))
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise SystemExit(str(exc)) from exc
 

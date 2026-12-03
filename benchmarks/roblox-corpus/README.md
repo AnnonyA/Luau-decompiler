@@ -299,3 +299,8 @@ the frozen corpus.
 python3 benchmarks/roblox-corpus/validate_fusion_animation.py \
   --results RESULTS.json --compiler LUAU_COMPILE --host CORPUS_HOST
 ```
+
+Add `--check-component-site` to the renderer replay for the real
+`Component:setState` lifecycle. A component mounted and updated through
+Roact must call derived-state calculation from the same native site
+during both deferred phases, and must preserve the render/update trace.

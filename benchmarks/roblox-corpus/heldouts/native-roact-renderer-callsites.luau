@@ -29,3 +29,4 @@
     assert(#parent:GetChildren()==0)
     assert(sites[1] == sites[2], "event and change must allocate at one native call site")
     emit("roact.renderer.shared-site",sites[1]==sites[2],observations)
+    manager.new = new
