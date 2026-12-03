@@ -35,6 +35,8 @@ CASES = {
     "native-field-functions": Case(("roact/src/Logging.lua",), b"name\t", b"warn\t", 3),
     "native-keyed-order": Case(("roact/src/invalidSetStateMessages.lua",),
                                b"lookup-and-order\t", b"error-object\t", 4),
+    "native-roact-shared-call-site": Case(
+        ("roact/src/getDefaultInstanceProperty.lua", "roact/src/Symbol.lua"), b"same-place\t", b"effects\t", 2),
     "native-fusion-private-record": Case(
         ("fusion/src/State/For/init.luau",), b"constructed\t", b"discarded\t", 3),
     "native-fusion-debugger-guards": Case(
