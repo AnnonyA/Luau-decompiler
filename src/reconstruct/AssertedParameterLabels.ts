@@ -1,5 +1,5 @@
 import {analyzeBindings,type LexicalBinding,type Reference} from "../analysis/Bindings.js";
-import type {Chunk,Expression,FunctionDeclaration,FunctionExpression,GenericForStatement,Statement} from "../ast/Ast.js";
+import type {Chunk,Expression,FunctionDeclaration,FunctionExpression,GenericForStatement,Statement,Block} from "../ast/Ast.js";
 import {BuiltinFunction,Opcode} from "../decode/Opcode.js";
 import type {BytecodeModule,Prototype} from "../decode/Prototype.js";
 import {isValidIdentifier} from "./Naming.js";
@@ -9,6 +9,8 @@ const ordinal=/^(?:Bad )?(?:Argument|Parameter) #([1-9][0-9]?) \(([A-Za-z_][A-Za
 // Accept an exact, redundantly annotated signature, not a prose substring.
 const usage=/^Usage: [A-Za-z_][A-Za-z_0-9]*:([A-Za-z_][A-Za-z_0-9]*)\(([A-Za-z_][A-Za-z_0-9]*(?:, [A-Za-z_][A-Za-z_0-9]*)*)\): '([A-Za-z_][A-Za-z_0-9]*)' - (number|string|boolean|function|table|thread|buffer|userdata) expected got '%s'\.$/;
 const groupedUsage=/^Usage: [A-Za-z_][A-Za-z_0-9]*:([A-Za-z_][A-Za-z_0-9]*)\(([A-Za-z_][A-Za-z_0-9]*(?:, [A-Za-z_][A-Za-z_0-9]*)+)\): All arguments must be (number|string|boolean|function|table|thread|buffer|userdata)\.$/;
+const optionalTableSubject=/^'([A-Za-z_][A-Za-z_0-9]{0,47})' - nil or table expected got '%s'\.$/;
+const unknownFieldSubject=/^'([A-Za-z_][A-Za-z_0-9]{0,47})' - unsupported table key(?: in the [A-Za-z_][A-Za-z_0-9]{0,47})?: '%s'\.$/;
 const directArgument=/^([A-Za-z_][A-Za-z_0-9]{0,47}) must be an? (number|string|boolean|function|table|thread|buffer|userdata)\.?$/;
 function bare(x:Expression):Expression {
   while(x.kind==="paren")x=x.expression;
@@ -34,7 +36,7 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
     if(q.kind==="assign")for(const t of q.targets??[])targets.add(t);
     if(q.kind==="compound-assign"&&q.target)targets.add(q.target);
     if((e.kind==="function-decl"||e.kind==="function-expr")&&e.params.length)functions.add(e);
-    if(e.kind==="literal"&&typeof e.value==="string"&&(ordinal.test(e.value)||usage.test(e.value)||groupedUsage.test(e.value)||directArgument.test(e.value)))any=true;
+    if(e.kind==="literal"&&typeof e.value==="string"&&(ordinal.test(e.value)||usage.test(e.value)||groupedUsage.test(e.value)||directArgument.test(e.value)||optionalTableSubject.test(e.value)))any=true;
     for(const [k,x] of Object.entries(n)){
       if(["types","paramTypes","returnType","varargType","genericParams"].includes(k)){
         for(const t of Array.isArray(x)?x:[x])if(typeof t==="string")
@@ -383,6 +385,80 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
         owners.get(bare(arg.args[0]!))!==param)continue;
       nominate(param,match[2]!.split(", "),match[3]!);
     }
+  }
+  // A validator may not expose an ordinal at all. A quoted subject on
+  // the false-result type rejection is not enough on its own: the matching
+  // unknown-key rejection must be inside an iteration of the same table.
+  const formattedFailure=(b:Block):{text:string,arg:Expression,proto:number}|undefined=>{
+    const last=b.statements.at(-1);
+    if(last?.kind!=="return"||last.values.length!==2)return;
+    const ok=bare(last.values[0]!),detail=bare(last.values[1]!);
+    if(ok.kind!=="literal"||ok.value!==false||detail.kind!=="method-call"||detail.name!=="format"||
+      detail.args.length!==1||!detail.evaluation)return;
+    const message=bare(detail.object);
+    if(message.kind!=="literal"||typeof message.value!=="string")return;
+    return {text:message.value,arg:bare(detail.args[0]!),proto:detail.evaluation.ownerProtoId};
+  };
+  for(const fn of functions){
+    if(untrustedUsageEnvironment||fn.isVararg||(fn.kind==="function-decl"&&fn.name.includes(":")))continue;
+    const p=nativeChild(fn);
+    if(!p)continue;
+    const scan=(block:Block,depth:number)=>{
+      if(depth>6)return;
+      for(let i=0;i<block.statements.length;i++){
+        const s=block.statements[i]!;
+        if(s.kind!=="if"||s.branches.length)continue;
+        const rejected=formattedFailure(s.consequent);
+        const match=rejected?.proto===p.id?optionalTableSubject.exec(rejected.text):null;
+        if(match&&rejected&&!s.alternate){
+          const guard=bare(s.test),observed=rejected.arg;
+          if(guard.kind==="binary"&&guard.op==="and"&&observed.kind==="call"&&!observed.open&&
+            observed.args.length===1&&observed.evaluation?.ownerProtoId===p.id&&builtin(bare(observed.callee),"type")){
+            const subject=owners.get(bare(observed.args[0]!));
+            const seen=new Set<string>();
+            let partition:LexicalBinding|undefined;
+            for(const arm of [bare(guard.left),bare(guard.right)]){
+              if(arm.kind!=="binary"||arm.op!=="~=")continue;
+              const [l,r]=[bare(arm.left),bare(arm.right)],literal=l.kind==="literal"?l:r,tag=literal===l?r:l;
+              const b=owners.get(tag);
+              if(!b||literal.kind!=="literal"||typeof literal.value!=="string"||(partition&&partition!==b))continue;
+              partition=b;seen.add(literal.value);
+            }
+            const decl=partition?.declaration,initial=decl?.kind==="local"&&decl.values.length===1&&bare(decl.values[0]!);
+            const label=match[1]!;
+            if(subject?.declaration===fn&&subject.scope===fn.body&&subject.declarationIndex!==undefined&&!subject.writes.length&&
+              seen.size===2&&seen.has("nil")&&seen.has("table")&&!partition?.writes.length&&
+              decl===block.statements[i-1]&&initial&&initial.kind==="call"&&!initial.open&&
+              initial.args.length===1&&initial.evaluation?.ownerProtoId===p.id&&builtin(bare(initial.callee),"type")&&
+              owners.get(bare(initial.args[0]!))===subject&&isValidIdentifier(label)&&label!==subject.name&&
+              !types.has(label)&&!types.has(subject.name)&&!baseline.globals.has(label)&&!baseline.globals.has(subject.name)&&
+              !subject.reads.some(r=>r.declarationRoot||owners.get(r.node)!==subject)&&
+              !p.locals.some(l=>l.register===subject.declarationIndex&&l.startPc===0&&l.endPc>0&&l.name!==label)){
+              const corroborated=block.statements.slice(i+1,i+4).some(loop=>{
+                if(loop.kind!=="generic-for"||loop.names.length!==2||loop.iterators.length!==1)return false;
+                const iterator=bare(loop.iterators[0]!);
+                if(iterator.kind!=="call"||iterator.open||iterator.args.length!==1||!builtin(bare(iterator.callee),"pairs")||
+                  owners.get(bare(iterator.args[0]!))!==subject)return false;
+                return loop.body.statements.some(check=>{
+                  if(check.kind!=="if"||check.branches.length)return false;
+                  const fail=formattedFailure(check.consequent);
+                  if(!fail||fail.proto!==p.id||unknownFieldSubject.exec(fail.text)?.[1]!==label)return false;
+                  const key=owners.get(fail.arg);
+                  return key?.declaration===loop&&key.declarationIndex===0;
+                });
+              });
+              if(corroborated){
+                const old=keep.get(subject);
+                keep.set(subject,old===undefined||old?.label===label?{label,fn}:null);
+              }
+            }
+          }
+        }
+        scan(s.consequent,depth+1);
+        if(s.alternate)scan(s.alternate,depth+1);
+      }
+    };
+    scan(fn.body,0);
   }
   const key=(r:Reference)=>r.declarationRoot?r.statement:r.node;
   const same=()=>{
