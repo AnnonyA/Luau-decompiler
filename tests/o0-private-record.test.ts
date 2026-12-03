@@ -15,13 +15,15 @@ it("pins the O0 field-packet bytes and observation controls",()=>{
 });
 
 it.each([1,2])("folds private records but not observed records at O0g%i",g=>{
-  for(const kind of ["constructor","observed"] as const){
+  for(const kind of ["constructor","nested","observed"] as const){
     const bytes=read(`${kind}-O0g${g}.luauc`);
     const result=decompile(bytes,{opcodeEncoding:"official"});
     if(!result.ok)throw Error("decompilation failed");
     expect(result.validation).toEqual([]);
     if(kind==="constructor"){
       expect(result.source).toMatch(/= \{\s+first = require\(Fields.first\),\s+second = require\(Fields.second\),\s+third = require\(Fields.third\)/);
+    }else if(kind==="nested"){
+      expect(result.source).toMatch(/= \{\s+first = require\(Fields.first\),\s+second = require\(Fields.group.second\),\s+third = require\(Fields.third\)/);
     }else{
       expect(result.source).toMatch(/observe\(/);
       expect(result.source).toMatch(/observe\([^)]*\)[\s\S]*second/);
@@ -40,6 +42,13 @@ env.require = function(x) add("old:"..x); return reference, nil, "overflow" end
 env.Fields = setmetatable({}, {__index = function(_, k)
     add(k)
     if k == "first" then env.require = function(x) add("new:"..x); return nil, reference end end
+    if k == "group" then
+        return setmetatable({}, {__index = function(_, nestedKey)
+            add("nested:"..nestedKey)
+            if ${throws} then error(originalError,0) end
+            return nestedKey
+        end})
+    end
     if ${throws} and k == "second" then error(originalError,0) end
     return k
 end})
@@ -68,6 +77,7 @@ print(table.concat(events,","))
         const expected=run(read(kind+".luau").toString(),throws);
         expect(run(result.source,throws)).toBe(expected);
         expect(expected).toContain("first,old:first");
+        if(kind==="nested")expect(expected).toContain("group,nested:second");
       }
     }finally{rmSync(dir,{recursive:true,force:true});}
   }

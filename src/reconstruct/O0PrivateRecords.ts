@@ -38,6 +38,7 @@ export function recoverO0PrivateRecords(ast:Chunk,raw:BytecodeModule):Chunk {
     if(!cell||cell.captured||cell.writes.length)continue;
     let alias:typeof stmt|undefined;
     const fields:TableField[]=[], keys=new Set<string>();
+    let cursor=start+1;
     for(let index=0;index<128;index++){
       const store=input[offset+1+index];
       if(store?.kind!=="assign"||store.targets.length!==1||store.values.length!==1)break;
@@ -47,15 +48,25 @@ export function recoverO0PrivateRecords(ast:Chunk,raw:BytecodeModule):Chunk {
       const key=target.key.value;
       const refs=cell.reads.filter(r=>r.statement===store);
       if(keys.has(key)||refs.length!==1||refs[0]!.node!==target.table)break;
-      const [field,callee,base,arg,call,write]=top.instructions.slice(start+1+index*6,start+7+index*6);
+      const [field,callee,base]=top.instructions.slice(cursor,cursor+3);
       if(field?.opcode!==Opcode.LOADK||callee?.opcode!==Opcode.GETGLOBAL||base?.opcode!==Opcode.GETGLOBAL||
-        arg?.opcode!==Opcode.GETTABLEKS||call?.opcode!==Opcode.CALL||write?.opcode!==Opcode.SETTABLE||
         [field.a,callee.a,base.a].some(a=>a<=init.a)||new Set([field.a,callee.a,base.a]).size!==3||
-        arg.a!==base.a||arg.b!==base.a||call.a!==callee.a||base.a!==callee.a+1||call.b!==2||call.c!==2||
-        write.a!==callee.a||write.b!==init.a||write.c!==field.a||stringAt(field)!==key)break;
+        base.a!==callee.a+1||stringAt(field)!==key)break;
       const location=lineAt(top,field.pc);
-      if(location===undefined||location<=initLine||
-        [callee,base,arg,call,write].some(i=>lineAt(top,i.pc)!==location))break;
+      if(location===undefined||location<=initLine||[callee,base].some(i=>lineAt(top,i.pc)!==location))break;
+      let next=cursor+3;
+      const chain:string[]=[];
+      for(;next<cursor+11;next++){
+        const step=top.instructions[next];
+        if(step?.opcode!==Opcode.GETTABLEKS||step.a!==base.a||step.b!==base.a||lineAt(top,step.pc)!==location)break;
+        const name=stringAt(step);
+        if(!name)break;
+        chain.push(name);
+      }
+      const [call,write]=top.instructions.slice(next,next+2);
+      if(!chain.length||call?.opcode!==Opcode.CALL||write?.opcode!==Opcode.SETTABLE||
+        call.a!==callee.a||call.b!==2||call.c!==2||write.a!==callee.a||write.b!==init.a||write.c!==field.a||
+        [call,write].some(i=>lineAt(top,i.pc)!==location))break;
       let expression=unparen(store.values[0]!);
       let predecessor:typeof stmt|undefined;
       if(index===0&&expression.kind==="identifier"){
@@ -70,9 +81,11 @@ export function recoverO0PrivateRecords(ast:Chunk,raw:BytecodeModule):Chunk {
       if(expression.kind!=="call"||expression.open||expression.evaluation?.ownerProtoId!==top.id||
         expression.evaluation.pc!==call.pc||expression.callee.kind!=="identifier"||expression.callee.name!==stringAt(callee)||
         expression.args.length!==1)break;
-      const a=expression.args[0]!;
-      if(a.kind!=="property"||a.name!==stringAt(arg)||a.object.kind!=="identifier"||a.object.name!==stringAt(base))break;
-      if(localReads.has(expression.callee)||localReads.has(a.object))break;
+      let a:Expression|undefined=expression.args[0]!;
+      for(let j=chain.length-1;j>=0;j--)
+        a=a?.kind==="property"&&a.name===chain[j]?a.object:undefined;
+      if(a?.kind!=="identifier"||a.name!==stringAt(base)||localReads.has(expression.callee)||localReads.has(a))break;
+      cursor=next+2;
       alias??=predecessor;
       keys.add(key);fields.push({name:key,value:expression});
     }
@@ -83,7 +96,7 @@ export function recoverO0PrivateRecords(ast:Chunk,raw:BytecodeModule):Chunk {
       const constant=top.constants[key];
       return constant?.kind!=="string"||constant.value!==fields[index]!.name;
     })))continue;
-    const last=top.instructions[start+count*6]!.pc;
+    const last=top.instructions[cursor-1]!.pc;
     if(top.instructions.some(i=>i.jumpTarget!==undefined&&i.jumpTarget>init.pc&&i.jumpTarget<=last))continue;
     const before=offset-(alias?1:0);
     return {...ast,body:{...ast.body,statements:[...input.slice(0,before),
