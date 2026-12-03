@@ -3173,7 +3173,7 @@ class SourceBuilder {
     let next = 0;
     for (const {before, child, field} of pending.nested) {
       for (; next < before; next++) fields.push(pending.fields[next]!);
-      if (!child.flushed && !this.hasMultipleTableReads(child)) {
+      if (!child.flushed && !this.needsNamedNestedChild(child)) {
         fields.push({ ...field, value: this.nestedLiteral(child, prefix) });
       } else {
         // A child with multiple readers must keep its table identity.
@@ -3185,14 +3185,28 @@ class SourceBuilder {
     return fields;
   }
 
-  private hasMultipleTableReads(pending: PendingTable): boolean {
-    let reads = 0;
-    for (const insn of this.proto.instructions) {
-      if (insn.pc <= pending.startPc) continue;
-      const ownWrite = (insn.opcode === Opcode.SETLIST && insn.a === pending.register) ||
-        ([Opcode.SETTABLE, Opcode.SETTABLEKS, Opcode.SETTABLEN].includes(insn.opcode) && insn.b === pending.register);
-      if (!ownWrite && insn.uses.includes(pending.register) && ++reads > 1) return true;
-      if (insn.defs.includes(pending.register)) break;
+  private needsNamedNestedChild(pending: PendingTable): boolean {
+    let exposed = false;
+    const register = pending.register;
+    for (let i = this.firstInstructionAfter(pending.startPc); i < this.proto.instructions.length; i++) {
+      const insn = this.proto.instructions[i]!;
+      const elementWrite = (insn.opcode === Opcode.SETTABLE || insn.opcode === Opcode.SETTABLEKS ||
+        insn.opcode === Opcode.SETTABLEN) && insn.b === register;
+      const listWrite = insn.opcode === Opcode.SETLIST && insn.a === register;
+      if (elementWrite || listWrite) {
+        // Once the child is stored in its parent, a later write still uses
+        // that identity. Removing the lexical local would orphan the write.
+        if (exposed) return true;
+        // A table used as its own value or key must have an identity even
+        // before its first exposure. SETLIST can likewise include the table
+        // as one of the values, rather than only as the destination.
+        if (elementWrite && (insn.a === register || insn.opcode === Opcode.SETTABLE && insn.c === register) ||
+            listWrite && register >= insn.b && (insn.c === 0 || register < insn.b + insn.c - 1)) return true;
+      } else if (insn.uses.includes(register)) {
+        if (exposed) return true;
+        exposed = true;
+      }
+      if (insn.defs.includes(register)) break;
     }
     return false;
   }
