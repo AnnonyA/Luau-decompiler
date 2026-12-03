@@ -1,5 +1,5 @@
 import {analyzeBindings,type LexicalBinding,type Reference} from "../analysis/Bindings.js";
-import type {Chunk,Expression,FunctionDeclaration,FunctionExpression} from "../ast/Ast.js";
+import type {Chunk,Expression,FunctionDeclaration,FunctionExpression,GenericForStatement,Statement} from "../ast/Ast.js";
 import {BuiltinFunction,Opcode} from "../decode/Opcode.js";
 import type {BytecodeModule,Prototype} from "../decode/Prototype.js";
 import {isValidIdentifier} from "./Naming.js";
@@ -89,6 +89,68 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
       copy?.opcode===Opcode.LOADK&&copy.a===call.a+2&&copy.constantIndex===fast.constantIndex&&
       callee?.opcode===Opcode.GETIMPORT&&callee.a===call.a&&item?.kind==="import"&&item.path.length===1&&item.path[0]==="assert";
   };
+  // A single prose label needs independent structural corroboration. In
+  // this protocol the same donor supplies dynamic fields and static fields,
+  // then receives the lifecycle call with the receiver as its argument.
+  const classExtensionReceiver=(fn:Fn,donor:LexicalBinding):boolean=>{
+    const receiver=baseline.bindings.find(b=>b.declaration===fn&&b.scope===fn.body&&b.declarationIndex===0&&!b.writes.length);
+    if(!receiver||receiver===donor)return false;
+    const statements=fn.body.statements;
+    const term=statements.at(-1);
+    if(term?.kind!=="return"||term.values.length!==1||owners.get(bare(term.values[0]!))!==receiver)return false;
+    const isProperty=(x:Expression,name:string,owner:LexicalBinding):boolean=>{
+      const e=bare(x);
+      if(e.kind==="property")return e.name===name&&owners.get(bare(e.object))===owner;
+      return e.kind==="index"&&e.key.kind==="literal"&&e.key.value===name&&owners.get(bare(e.table))===owner;
+    };
+    const directPairs=(loop:GenericForStatement):Expression|undefined=>{
+      const c=loop.iterators[0];
+      if(loop.names.length!==2||loop.iterators.length!==1||c?.kind!=="call"||c.open||c.args.length!==1||
+        c.callee.kind!=="identifier"||c.callee.name!=="pairs"||owners.has(c.callee)||baseline.globalWrites.has("pairs"))return;
+      return bare(c.args[0]!);
+    };
+    const copy=(s:Statement|undefined,loop:GenericForStatement,statics:boolean):boolean=>{
+      if(s?.kind!=="assign"||s.targets.length!==1||s.values.length!==1)return false;
+      const target=bare(s.targets[0]!);
+      if(target.kind!=="index"||
+         !(statics?isProperty(target.table,"static",receiver):owners.get(bare(target.table))===receiver))return false;
+      const key=owners.get(bare(target.key)),value=owners.get(bare(s.values[0]!));
+      return key?.declaration===loop&&value?.declaration===loop&&key.declarationIndex===0&&value.declarationIndex===1;
+    };
+    let memberCopy=false,staticCopy=false,included=false;
+    for(const s of statements){
+      if(s.kind==="generic-for"){
+        const e=directPairs(s);
+        if(!e||s.body.statements.length!==1)continue;
+        const first=s.body.statements[0]!;
+        if(owners.get(e)===donor&&first.kind==="if"&&!first.alternate&&!first.branches.length&&first.consequent.statements.length===1){
+          const test=bare(first.test),seen=new Set<string>();
+          if(test.kind!=="binary"||test.op!=="and")continue;
+          for(const side of [bare(test.left),bare(test.right)]){
+            if(side.kind!=="binary"||side.op!=="~=")continue;
+            const left=bare(side.left),right=bare(side.right);
+            const key=owners.get(left)??owners.get(right),literal=owners.has(left)?right:left;
+            if(key?.declaration===s&&key.declarationIndex===0&&literal.kind==="literal"&&typeof literal.value==="string")
+              seen.add(literal.value);
+          }
+          memberCopy ||= seen.has("included")&&seen.has("static")&&copy(first.consequent.statements[0],s,false);
+        }else if(e.kind==="binary"&&e.op==="or"&&isProperty(e.left,"static",donor)){
+          const fallback=bare(e.right);
+          staticCopy ||= fallback.kind==="table"&&!fallback.fields.length&&copy(first,s,true);
+        }
+      }else if(s.kind==="if"&&!s.branches.length&&!s.alternate&&s.consequent.statements.length===1){
+        const guard=bare(s.test),first=s.consequent.statements[0]!;
+        if(guard.kind!=="binary"||guard.op!=="=="||first.kind!=="expression-stmt")continue;
+        const [l,r]=[bare(guard.left),bare(guard.right)],t=l.kind==="call"?l:r,lit=t===l?r:l;
+        const c=bare(first.expression);
+        included ||= lit.kind==="literal"&&lit.value==="function"&&t.kind==="call"&&!t.open&&t.args.length===1&&
+          t.callee.kind==="identifier"&&t.callee.name==="type"&&!owners.has(t.callee)&&
+          isProperty(t.args[0]!,"included",donor)&&c.kind==="method-call"&&c.name==="included"&&c.args.length===1&&
+          owners.get(bare(c.object))===donor&&owners.get(bare(c.args[0]!))===receiver;
+      }
+    }
+    return memberCopy&&staticCopy&&included;
+  };
   const keep=new Map<LexicalBinding,{label:string,fn:Fn}|null>();
   const consecutive=new Map<Fn,{i:number,label:string,parameter:LexicalBinding,tag:string,pc:number}[]>();
   for(const fn of functions)for(let i=0;i<fn.body.statements.length;i++){
@@ -135,8 +197,18 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
       param.reads.some(r=>r.declarationRoot||owners.get(r.node)!==param))continue;
     const slot=param.declarationIndex, proto=nativeChild(fn);
     if(direct){
-      if(proto?.id!==call.evaluation.ownerProtoId||tag.value!==direct[2]||fn.isVararg||fn.params.length<3||fn.params.length>8||
+      if(proto?.id!==call.evaluation.ownerProtoId||tag.value!==direct[2]||fn.isVararg||
         !typePacket(proto,inspect.evaluation.pc,slot,inspect.callee.name)||!assertPacket(proto,call.evaluation.pc,msg.value))continue;
+      if(tag.value==="table"&&i===0&&slot===1&&fn.params.length===2&&
+        !proto.locals.some(l=>l.register===slot&&l.startPc===0&&l.endPc>0&&l.name!==label)&&
+        classExtensionReceiver(fn,param)){
+        if(param.name!==label){
+          const old=keep.get(param);
+          keep.set(param,old===undefined||old?.label===label?{label,fn}:null);
+        }
+        continue;
+      }
+      if(fn.params.length<3||fn.params.length>8)continue;
       const found=consecutive.get(fn)??[];
       found.push({i,label,parameter:param,tag:tag.value,pc:call.evaluation.pc});
       consecutive.set(fn,found);
