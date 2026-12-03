@@ -69,7 +69,13 @@ class Printer {
     let previous:Statement|undefined;
     for (const statement of body.statements) {
       if (this.indentLevel === 0 && previous && topLevelBoundary(previous,statement)) this.pendingBlank = true;
+      const before=this.lines.length;
       this.printStatement(statement, previous !== undefined);
+      if (previous && before>0 && this.lines.length===before+1 && !this.options.functionLineComments &&
+          !this.options.upvalueComments && this.canShareNativeLine(previous,statement) &&
+          !this.lines[before]!.includes("\n")) {
+        this.lines[before-1] = this.lines[before-1]!.replace(/;$/u,"") + "; " + this.lines.pop()!.trimStart();
+      }
       previous=statement;
     }
     if (wrap) {
@@ -272,9 +278,13 @@ class Printer {
       case "table":
         return this.table(expression.fields);
       case "function-expr": {
-        const text = `function${formatGenerics(expression.genericParams)}(${formatParams(expression.params, expression.isVararg, expression.paramTypes, expression.varargType)})${
+        const header = `function${formatGenerics(expression.genericParams)}(${formatParams(expression.params, expression.isVararg, expression.paramTypes, expression.varargType)})${
           expression.returnType ? `: ${expression.returnType}` : ""
-        }\n${this.nested(expression)}end`;
+        }`;
+        const inline=expression.nativeSingleLineBody && !this.options.upvalueComments && !this.options.functionLineComments
+          ? this.compactNativeBody(expression.body) : undefined;
+        const text=inline!==undefined && !inline.includes("\n")
+          ? `${header} ${inline} end` : `${header}\n${this.nested(expression)}end`;
         return parent > 0 ? `(${text})` : text;
       }
       case "if-expr": {
@@ -393,6 +403,56 @@ class Printer {
       const names = [...captures].map(name => name.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, " "));
       this.write(`-- Upvalues: ${names.join(", ")}`);
     }
+  }
+
+  private canShareNativeLine(previous:Statement,next:Statement):boolean {
+    const fn=previous.kind==="local" && previous.names.length===1 && previous.values.length===1
+      ? previous.values[0]:undefined;
+    if(fn?.kind!=="function-expr" || !fn.line || !fn.creationSite)return false;
+    const value=(next.kind==="local"||next.kind==="assign") && next.values.length===1
+      ? next.values[0] : next.kind==="expression-stmt" ? next.expression : undefined;
+    if(value?.kind==="function-expr")
+      return fn.nativeSingleLineBody===true && value.nativeSingleLineBody===true && value.line===fn.line &&
+        value.creationSite?.ownerProtoId===fn.creationSite.ownerProtoId;
+    // CALL's debug line is the start of the source call expression,
+    // even when an anonymous argument extends to following lines.
+    return value?.kind==="call" && value.nativeSourceLine===fn.line &&
+      fn.nativeLastBodyLine!==undefined &&
+      value.evaluation?.ownerProtoId===fn.creationSite.ownerProtoId && previous.kind==="local" &&
+      value.args.some(x=>x.kind==="identifier" && x.name===previous.names[0]);
+  }
+
+  /** Use one physical line only where native debug info proves a one-line
+   * closure and its reconstructed block fits the small unambiguous subset. */
+  private compactNativeBody(body:Block,depth=0):string|undefined {
+    if (depth>1 || body.statements.length>3) return undefined;
+    const parts:string[]=[];
+    for (const statement of body.statements) {
+      let text:string;
+      switch(statement.kind) {
+        case "return":
+          text=statement.values.length?`return ${this.expressionList(statement.values)}`:"return"; break;
+        case "expression-stmt":
+          text=this.expr(statement.expression); break;
+        case "local": {
+          const names=formatTypedNames(statement.names,statement.types);
+          const keyword=this.bindings.constants.has(statement)?"const":"local";
+          text=statement.values.length?`${keyword} ${names} = ${this.expressionList(statement.values,statement.names.length===statement.values.length)}`:`local ${names}`;
+          break;
+        }
+        case "if": {
+          if(statement.branches.length || statement.alternate)return undefined;
+          const inner=this.compactNativeBody(statement.consequent,depth+1);
+          if(inner===undefined)return undefined;
+          text=`if ${this.scalarExpression(statement.test)} then ${inner} end`;break;
+        }
+        default: return undefined;
+      }
+      if(text.includes("\n"))return undefined;
+      parts.push(text);
+    }
+    const result=parts.join("; ");
+    return result.length<=128?result:undefined;
   }
 
   private nested(fn: PrintedFunction): string {

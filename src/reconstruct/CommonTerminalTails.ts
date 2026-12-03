@@ -62,7 +62,7 @@ export function recoverCommonTerminalTails(ast: Chunk): Chunk {
   const recoveredGuards=new Set<IfStatement>();
   for(const {outer,inner} of nestedEffectCandidates(root.body)){
     if(fuel<=0)break;
-    if(!same(inner.consequent.statements[0],outer.alternate!.statements[0],new Map()))continue;
+    if(!same(inner.consequent.statements,outer.alternate!.statements,new Map()))continue;
     // In the failure arm B is only observed when A was true. In the
     // success arm no effect is emitted. Inverting in condition context keeps
     // the same left-to-right observations even for non-boolean truthy values.
@@ -233,6 +233,30 @@ function inverseTest(value:Expression, budget=32):Expression {
   return {kind:'unary',op:'not',argument:value};
 }
 
+/** Duplicated multi-statement effect lanes may join only when the native
+ * call PC agrees. Equal printed calls on separate authored paths don't
+ * identify the same observation site. */
+function sameNativeEffectLane(a: Statement[], b: Statement[]): boolean {
+  if (a.length<2 || a.length>8 || a.length!==b.length) return false;
+  const final=(body: Statement[])=>{
+    const s=body.at(-1);
+    const e=s?.kind==="expression-stmt"?s.expression:undefined;
+    return e?.kind==="method-call"||e?.kind==="call"?e.evaluation:undefined;
+  };
+  const x=final(a), y=final(b);
+  return x!==undefined&&y!==undefined&&x.ownerProtoId===y.ownerProtoId&&x.pc===y.pc&&
+    [...a.slice(0,-1),...b.slice(0,-1)].every(s=>s.kind==="assign"||s.kind==="compound-assign");
+}
+
+function nativeOrderedGuard(test:Expression, budget=8):boolean {
+  if (budget<1) return false;
+  if (test.kind==="paren") return nativeOrderedGuard(test.expression,budget-1);
+  if (test.kind==="unary" && test.op==="not") return nativeOrderedGuard(test.argument,budget-1);
+  return test.kind==="binary" && (test.nativeReadOrder===true ||
+    (test.op==="and"||test.op==="or") &&
+    (nativeOrderedGuard(test.left,budget-1)||nativeOrderedGuard(test.right,budget-1)));
+}
+
 function nestedEffectCandidates(root:Block):Array<{outer:IfStatement;inner:IfStatement}> {
   const candidates:Array<{outer:IfStatement;inner:IfStatement}>=[];
   const pending:unknown[]=[root];
@@ -241,11 +265,12 @@ function nestedEffectCandidates(root:Block):Array<{outer:IfStatement;inner:IfSta
     if(!node||typeof node!=='object')continue;
     pending.push(...Object.values(node));
     const outer=node as IfStatement;
-    if(outer.kind!=='if'||outer.branches.length||outer.consequent.statements.length!==1||
-      outer.alternate?.statements.length!==1||outer.alternate.statements[0]?.kind!=='expression-stmt')continue;
+    if(outer.kind!=='if'||outer.branches.length||outer.consequent.statements.length!==1||!outer.alternate)continue;
     const inner=outer.consequent.statements[0];
-    if(inner?.kind!=='if'||inner.branches.length||inner.alternate||inner.consequent.statements.length!==1||
-      inner.consequent.statements[0]?.kind!=='expression-stmt')continue;
+    if(inner?.kind!=='if'||inner.branches.length||inner.alternate)continue;
+    const a=inner.consequent.statements,b=outer.alternate.statements;
+    if (!(a.length===1&&b.length===1&&a[0]?.kind==="expression-stmt"&&b[0]?.kind==="expression-stmt") &&
+        !(nativeOrderedGuard(outer.test) && sameNativeEffectLane(a,b))) continue;
     candidates.push({outer,inner});
   }
   return candidates.reverse();

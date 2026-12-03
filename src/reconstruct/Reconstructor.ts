@@ -18,7 +18,7 @@ import { structureControlFlow, type StructureInfo } from "../cfg/Structure.js";
 import type { LuauConstant } from "../decode/Constant.js";
 import type { DecodedInstruction } from "../decode/DecodedInstruction.js";
 import { CaptureType, Opcode, isFastCall } from "../decode/Opcode.js";
-import type { BytecodeModule, Prototype } from "../decode/Prototype.js";
+import {lineAt, type BytecodeModule, type Prototype} from "../decode/Prototype.js";
 import type { Diagnostic } from "../diagnostics.js";
 import { buildSsa, type SsaFunction } from "../ssa/SsaBuilder.js";
 import { openTailsAt } from "../dataflow/OpenTails.js";
@@ -792,13 +792,13 @@ class SourceBuilder {
       // A synthetic, stepless numeric region is entered through its prep.
       // Its body may also be the shared return of an unrelated path. An
       // edge to that body must not replay the prep or use stale loop slots.
-      const loop = this.loopsByHeader.get(current)?.find(candidate =>
+      const loop: NaturalLoop | undefined = this.loopsByHeader.get(current)?.find(candidate =>
         (candidate.kind !== "numeric-for" || candidate.backEdges.length !== 0) &&
         !visited.has(this.loopVisitKeys.get(candidate)!));
       if (loop) {
         visited.add(this.loopVisitKeys.get(loop)!);
         statements.push(...this.emitLoop(loop, visited));
-        current = this.loopFollow(loop);
+        current = this.scopedExitContinuations.get(loop) ?? this.loopFollow(loop);
         if (activeLoop && loop !== activeLoop && current === activeLoop.header &&
             current !== requestedStop && current !== stop) {
           // A completed inner loop can return directly to the outer test.
@@ -824,6 +824,11 @@ class SourceBuilder {
         }
         directTransfer = true;
         continue;
+      }
+      const terminalPrep = this.emitReturningNumericPrep(block);
+      if (terminalPrep) {
+        statements.push(...terminalPrep);
+        break;
       }
       const exhaustedPrep = this.emitCloseOnlyNumericPrep(block) ??
         this.emitStepLessNumericBody(block, visited);
@@ -1000,10 +1005,19 @@ class SourceBuilder {
       const merged = new Set((follow === undefined ? [] : this.ir.ssa.phis.get(follow) ?? []).map(phi => phi.register));
       // Terminal alternatives do not belong to the natural loop. Their writes
       // must not leak into the normal exit, except through an explicit phi.
-      const closeLevel = [...entryEnv.values()].some(binding => binding.forwardRef)
+      const closeLevel = [...entryEnv.values(), ...this.env.values()].some(binding => binding.forwardRef)
         ? this.completingCloseLevel(loop, normal ?? follow) : Infinity;
       for (const [register, binding] of entryEnv) {
-        if (!written.has(register) && !merged.has(register)) this.env.set(register, binding);
+        const completing = this.env.get(register);
+        // CAPTURE REF opens a cell even though it is not a register write.
+        // Keep writes after the loop attached to the enclosing binding if
+        // the loop pinned the same local and no completing path closes it.
+        // A zero-trip path still owns that same local, just without a new closure.
+        const opened = register < closeLevel && binding.name && binding.pinned && !binding.alias &&
+          completing?.forwardRef && !completing.alias && completing.name === binding.name &&
+          this.isDeclaredInScope(binding.name);
+        if (!written.has(register) && !merged.has(register))
+          this.env.set(register, opened ? {...binding, forwardRef: true} : binding);
         // A terminal return may close a cell while the completing iteration
         // keeps it open. Emitting that terminal path must not close the normal
         // exit's cell. Only restore an entry cell if no completing path closes
@@ -1148,7 +1162,7 @@ class SourceBuilder {
   private liveness?: Liveness;
 
   private liveAfterLoop(loop: NaturalLoop, register: number): boolean {
-    const follow = this.loopFollow(loop);
+    const follow = this.scopedExitContinuations.get(loop) ?? this.loopFollow(loop);
     if (follow === undefined) return false;
     // A phi at the exit already owns the register on every path.
     if (this.ir.ssa.phis.get(follow)?.some(phi => phi.register === register)) return false;
@@ -1164,10 +1178,14 @@ class SourceBuilder {
     // capture is not itself a phi operand. Keep every write to this open
     // cell in the same binding through the completing numeric loop.
     const follow = this.loopFollow(loop);
-    const prep = numericInputs?.prep;
-    if (loop.kind === "numeric-for" && prep?.opcode === Opcode.FORNPREP && follow !== undefined) {
+    const prep = numericInputs?.prep ?? genericInputs?.prep;
+    const generic = loop.kind === "generic-for" && prep?.opcode === Opcode.FORGPREP;
+    const numeric = loop.kind === "numeric-for" && prep?.opcode === Opcode.FORNPREP;
+    const pretested = loop.kind === "while";
+    if ((numeric || generic || pretested) && follow !== undefined) {
+      const base = prep?.a ?? Infinity;
       const captured = new Set(loop.blocks.flatMap(id => this.ir.cfg.blocks[id]!.instructions.flatMap(insn =>
-        insn.capture?.type === CaptureType.REF && insn.capture.source < prep.a ? [insn.capture.source] : [])));
+        insn.capture?.type === CaptureType.REF && insn.capture.source < base ? [insn.capture.source] : [])));
       if (captured.size) {
         // Check side exits too: a CLOSE after a branch leaves the natural
         // loop region can still end the cell before the lexical follow.
@@ -1183,13 +1201,21 @@ class SourceBuilder {
             closesFrom = Math.min(closesFrom, insn.a);
           scan.push(...basic.successors);
         }
-        for (const phi of this.ir.ssa.phis.get(follow) ?? []) {
-          if (!captured.has(phi.register) || phi.register >= closesFrom) continue;
-          const binding = this.env.get(phi.register);
-          const name = this.phiNames.get(`phi:${follow}:${phi.register}`);
-          if (!name || binding?.name !== name || !binding.pinned || binding.alias ||
-              !this.isDeclaredInScope(name)) continue;
-          this.env.set(phi.register, { ...binding, forwardRef: true });
+        // A generic iterator can carry that same outer binding at its
+        // latch even without a separate phi at the iterator's exhaustion.
+        // The prep edge supplies the zero-trip value in that same slot.
+        for (const boundary of generic ? new Set([follow, loop.latch]) :
+            pretested ? new Set([follow, loop.header]) : [follow]) {
+          for (const phi of this.ir.ssa.phis.get(boundary) ?? []) {
+            if (!captured.has(phi.register) || phi.register >= closesFrom ||
+                ((pretested || boundary !== follow) &&
+                 !phi.operands.some(operand => !loop.blocks.includes(operand.pred)))) continue;
+            const binding = this.env.get(phi.register);
+            const name = this.phiNames.get(`phi:${boundary}:${phi.register}`);
+            if (!name || binding?.name !== name || !binding.pinned || binding.alias ||
+                !this.isDeclaredInScope(name)) continue;
+            this.env.set(phi.register, { ...binding, forwardRef: true });
+          }
         }
       }
     }
@@ -1223,6 +1249,19 @@ class SourceBuilder {
         test = this.conditionFrom(last, bodyCandidate === header.fallthrough);
         const exit = header.successors.find(id => !loop.blocks.includes(id));
         const follow = this.loopFollow(loop);
+        const scopedTail = exit !== undefined && exit === follow && !this.loopTails.has(loop)
+          ? this.scopedCaptureExit(loop, header, exit) : undefined;
+        if (scopedTail) {
+          // The successful edge writes the still-open iteration cell. Emit
+          // it alongside the header before leaving the lexical loop scope.
+          const savedEnv = new Map(this.env);
+          this.pushScope();
+          try { exitSetup.push(...this.emitStraight(scopedTail.tail)); }
+          finally { this.popScope(); }
+          this.env.clear();
+          for (const [register, binding] of savedEnv) this.env.set(register, binding);
+          this.scopedExitContinuations.set(loop, scopedTail.continuation);
+        }
         if (!this.loopTails.has(loop) && exit !== undefined && follow !== undefined && followPureJumps(this.ir.cfg, exit) !== follow) {
           // Inlined returns may join after a normal-exit fallback assignment.
           // Execute that region only when the entry test fails, not on break.
@@ -1265,6 +1304,47 @@ class SourceBuilder {
       this.loopHoists.set(loop, hoists);
       this.popScope();
     }
+  }
+
+  private readonly scopedExitContinuations = new Map<NaturalLoop, number>();
+
+  /** An inlined repeat-until call can leave an update on the successful
+   * edge while the backedge closes its own cell. Do not hoist such a write
+   * beyond that cell's lexical boundary. Accept only a single in-place
+   * update on a private edge, followed immediately by the matching close. */
+  private scopedCaptureExit(loop: NaturalLoop, header: BasicBlock, exit: number):
+    {tail: BasicBlock; continuation: number} | undefined {
+    if (loop.kind !== "while" || this.openPacks.size ||
+        this.pendingStack.some(table => !table.flushed)) return undefined;
+    const cfg = this.ir.cfg, members = new Set(loop.blocks);
+    if (loop.blocks.some(id => cfg.blocks[id]!.successors.some(s =>
+        !members.has(s) && (id !== header.id || s !== exit)))) return undefined;
+    const tail = cfg.blocks[exit];
+    if (!tail || tail.unreachable || tail.predecessors.length !== 1 || tail.predecessors[0] !== header.id ||
+        tail.successors.length !== 1 || this.emitted.has(exit)) return undefined;
+    const continuation = tail.successors[0]!;
+    if (members.has(continuation) || continuation === exit) return undefined;
+    const statements = tail.instructions.filter(i => i.opcode !== Opcode.NOP && i.opcode !== Opcode.JUMP);
+    const update = statements[0];
+    // The inlined until can also populate a dead boolean result after
+    // its successful update; that constant load must not jump or escape.
+    const result = statements[1];
+    if (!update || statements.length > 2 || update.a !== update.b ||
+        (result && (result.opcode !== Opcode.LOADB || result.c !== 0 || result.a === update.a)) ||
+        ![Opcode.ADDK,Opcode.SUBK,Opcode.MULK,Opcode.DIVK,Opcode.IDIVK,Opcode.MODK,Opcode.POWK].includes(update.opcode))
+      return undefined;
+    const register = update.a, binding = this.env.get(register);
+    if (!binding?.name || !binding.forwardRef || binding.alias ||
+        !this.scopeStack.at(-1)!.has(binding.name) ||
+        !header.instructions.some(i => i.capture?.type === CaptureType.REF && i.capture.source === register)) return undefined;
+    const close = cfg.blocks[continuation]?.instructions.find(i => i.opcode !== Opcode.NOP);
+    if (close?.opcode !== Opcode.CLOSEUPVALS || close.a > register ||
+        loop.backEdges.some(({from}) => !cfg.blocks[from]?.instructions.some(i =>
+          i.opcode === Opcode.CLOSEUPVALS && i.a <= register))) return undefined;
+    this.liveness ??= computeLiveness(cfg);
+    if (this.liveness.liveIn[continuation]?.has(register) ||
+        (result && (this.liveness.liveIn[continuation]?.has(result.a) || this.env.get(result.a)?.forwardRef))) return undefined;
+    return {tail, continuation};
   }
 
   private emitRepeat(loop: NaturalLoop, header: BasicBlock, visited: Set<number>): Statement {
@@ -1448,6 +1528,45 @@ class SourceBuilder {
       }
     }
     return undefined;
+  }
+
+  /** Native optimization can leave a prep whose taken and skipped
+   * edges each immediately return the same preexisting values. Keep the
+   * input evaluation and numeric coercion, even though neither edge steps. */
+  private emitReturningNumericPrep(header: BasicBlock): Statement[] | undefined {
+    const prep = header.instructions.at(-1);
+    if (prep?.opcode !== Opcode.FORNPREP || header.branch === undefined || header.fallthrough === undefined ||
+        header.branch === header.fallthrough || this.openPacks.size ||
+        this.pendingStack.some(t => !t.flushed)) return undefined;
+    const lane = (id:number) => {
+      const b = this.ir.cfg.blocks[id];
+      if (!b || b.unreachable || b.successors.length || b.predecessors.length !== 1 ||
+          b.predecessors[0] !== header.id || this.emitted.has(id)) return;
+      const insns = b.instructions.filter(i => i.opcode !== Opcode.NOP);
+      const last = insns.length === 1 ? insns[0] : undefined;
+      if (last?.opcode === Opcode.RETURN && last.b > 0) return { block:b, last };
+    };
+    const taken=lane(header.fallthrough), skipped=lane(header.branch);
+    if (!taken || !skipped || taken.last.b !== skipped.last.b || taken.last.a !== skipped.last.a) return undefined;
+    const slots=[prep.a,prep.a+1,prep.a+2];
+    if (taken.last.uses.some(r => slots.includes(r)) ||
+        !this.noOpenCellsAtPrep(header.id,prep.pc,prep.a)) return undefined;
+    // Source for evaluates its three inputs in source order. For this
+    // proof at least two inputs in the same block are inert literal loads,
+    // so there is at most one evaluation with observable order.
+    const setup = header.instructions.slice(0,-1).reverse();
+    if (setup.some(i => i.call?.resultCount === "multret" ||
+        (i.opcode === Opcode.GETVARARGS && i.b === 0))) return undefined;
+    const ints = slots.filter(r => setup.find(i => i.defs.includes(r))?.opcode === Opcode.LOADN);
+    if (ints.length < 2) return undefined;
+    const statements=this.emitStraight(header);
+    const start=this.readRegister(prep.a+2,prep), limit=this.readRegister(prep.a,prep),
+      stride=this.readRegister(prep.a+1,prep);
+    const name=this.allocator.reserve("index");
+    statements.push({kind:"numeric-for",name,start,stop:limit,
+      step:isLiteralOne(stride)?undefined:stride,body:block(this.emitStraight(taken.block))});
+    statements.push(...this.emitStraight(skipped.block));
+    return statements;
   }
 
   /** Some permuted chunks retain a numeric prep and its close-only body
@@ -2031,6 +2150,7 @@ class SourceBuilder {
     this.consumed.add(last.pc);
     const statements = this.emitStraight(basic);
     this.declareJoinPhis(join, statements);
+    this.bindSharedOpenBranchCells(basic.id, thenId, elseId, join);
     // Copies made before the split keep the old value on either path. Taking
     // separate snapshots inside each arm loses them when branchEnv is restored
     // at the join, and those branch locals cannot be referenced afterward.
@@ -2386,6 +2506,45 @@ class SourceBuilder {
     return false;
   }
 
+  /** Both branches can capture an existing outer slot before the final
+   * reaching write. A nested phi must not introduce a new local when the
+   * real cell stays open across the split and the join reads that slot. */
+  private bindSharedOpenBranchCells(split: number, thenId: number, elseId: number, join: number): void {
+    const cfg = this.ir.cfg, phis = this.ir.ssa.phis.get(join);
+    if (!phis?.length || thenId === join || elseId === join ||
+        !this.ir.postDominators.postDominates(join, thenId) ||
+        !this.ir.postDominators.postDominates(join, elseId)) return;
+    const scan = (start: number) => {
+      const seen = new Set<number>(),todo = [start],captured = new Set<number>();
+      let closesFrom = Infinity, fuel = 700;
+      while (todo.length) {
+        const id = todo.pop()!;
+        if (id === join || seen.has(id)) continue;
+        if (id === split || seen.size >= 40 || !this.ir.dominators.dominates(split,id)) return undefined;
+        seen.add(id);
+        const block = cfg.blocks[id];
+        if (!block || block.unreachable || !block.successors.length) return undefined;
+        for (const i of block.instructions) {
+          if (--fuel < 0) return undefined;
+          if (i.capture?.type === CaptureType.REF) captured.add(i.capture.source);
+          if (i.opcode === Opcode.CLOSEUPVALS) closesFrom = Math.min(closesFrom,i.a);
+        }
+        todo.push(...block.successors);
+      }
+      return { captured, closesFrom };
+    };
+    const a = scan(thenId), b = scan(elseId);
+    if (!a || !b) return;
+    for (const {register} of phis) {
+      const owner = this.env.get(register);
+      if (!owner?.name || !owner.pinned || owner.alias || owner.forwardRef ||
+          this.phiNames.get(`phi:${join}:${register}`) !== owner.name || !this.isDeclaredInScope(owner.name) ||
+          !a.captured.has(register) || !b.captured.has(register) ||
+          register >= Math.min(a.closesFrom,b.closesFrom)) continue;
+      this.env.set(register,{...owner,forwardRef:true});
+    }
+  }
+
   private declareJoinPhis(join: number, statements: Statement[], outerScopes = 0): void {
     if (this.isTerminalVarargJoin(join)) return;
     for (const phi of this.ir.ssa.phis.get(join) ?? []) {
@@ -2500,7 +2659,15 @@ class SourceBuilder {
     this.consumed.add(last.pc);
     const usedAfterJoin = this.usedAfterPc(this.ir.cfg.blocks[join]!.startPc, thenInsn.a);
     const mergedName = this.phiNameFor(`phi:${join}:${thenInsn.a}`, thenInsn.a, this.ir.cfg.blocks[join]!.startPc);
-    const statements = [...walk.statements, ...this.define(thenInsn.a, expr, last, usedAfterJoin, mergedName)];
+    // If the complete comparison precedes a distinct lookup in the join,
+    // an effectful guard cannot be folded into a later call argument/arm.
+    const preserve = this.lookupBeforeGuardUse(this.ir.cfg.blocks[join]!.instructions, thenInsn.a) &&
+      (expr.kind === "binary" || (expr.kind === "unary" && expr.argument.kind === "binary"));
+    const result = this.define(thenInsn.a, expr, last, usedAfterJoin || preserve, mergedName);
+    if (preserve) for (const statement of result) {
+      if (statement.kind === "local") statement.preserveEvaluationOrder = true;
+    }
+    const statements = [...walk.statements, ...result];
     return { statements, follow: join };
   }
 
@@ -2597,9 +2764,15 @@ class SourceBuilder {
     const truthiness = last.opcode === Opcode.JUMPIF || last.opcode === Opcode.JUMPIFNOT;
     const truthyValue = last.opcode === Opcode.JUMPIFNOT ? thenValue : elseValue;
     const falsyValue = last.opcode === Opcode.JUMPIFNOT ? elseValue : thenValue;
-    const orForm = truthiness && thenPath.guards.length === 0 && sameExpr(truthyValue, condReg);
+    // A short-circuit form carries the value already tested. Two
+    // separately evaluated globals, calls, or properties are not one
+    // value just because they have the same printed expression.
+    const carriesTestedValue = (value:Expression) => value===condReg ||
+      ((condReg.kind==="literal" || (condReg.kind==="identifier" && this.isDeclaredInScope(condReg.name))) &&
+        sameExpr(value,condReg));
+    const orForm = truthiness && thenPath.guards.length === 0 && carriesTestedValue(truthyValue);
     const andForm = truthiness && !orForm && thenPath.guards.length === 0 &&
-      thenPath.value !== undefined && sameExpr(falsyValue, condReg);
+      thenPath.value !== undefined && carriesTestedValue(falsyValue);
     // A genuine truthy arm can explicitly copy the input, then jump over a
     // separate fallback. Preserve its if-expression; a short-circuit or
     // carries the operand to the join instead. Only duplicate a lexical read.
@@ -3008,7 +3181,30 @@ class SourceBuilder {
       // Even a primitive load writes observable state when its destination
       // is an open REF cell. Snapshot earlier field effects before that write.
       insn.defs.some(register => this.env.get(register)?.forwardRef);
-    if (observesCell || ["call", "mutation", "metamethod", "table-read", "global-read"].includes(effectOf(insn))) {
+    const writtenNames = new Set(insn.defs.flatMap(r => {
+      const name = this.env.get(r)?.name;
+      return name !== undefined ? [name] : [];
+    }));
+    const readsWritten = (value: unknown): boolean => {
+      if (!value || typeof value !== "object") return false;
+      const node = value as {kind?:string; name?:string};
+      if (node.kind === "function-expr") return false;
+      if (node.kind === "identifier") return node.name !== undefined && writtenNames.has(node.name);
+      return Object.values(value).some(readsWritten);
+    };
+    const writesPendingOperand = writtenNames.size > 0 && this.pendingStack.some(t =>
+      !t.flushed && t.fields.some(f => readsWritten(f.value) || readsWritten(f.key)));
+    if (observesCell || writesPendingOperand || insn.opcode === Opcode.CLOSEUPVALS ||
+        ["call", "mutation", "metamethod", "table-read", "global-read"].includes(effectOf(insn))) {
+      let cells: Set<string> | undefined;
+      const isCell = (name: string) => {
+        if (!cells) {
+          cells = new Set<string>();
+          for (const binding of this.env.values()) if (binding.name && binding.forwardRef) cells.add(binding.name);
+          for (const [index, binding] of this.captures) if (binding.mutable) cells.add(this.upvalueName(index));
+        }
+        return cells.has(name);
+      };
       // Constructor fields are writes at their bytecode position. Delaying
       // their reads/calls until the literal is flushed can snapshot state
       // AFTER a callback mutates it. Materialize scalar field expressions,
@@ -3032,7 +3228,11 @@ class SourceBuilder {
         }
         if (literalList) continue;
         const snapshot = (value: Expression): Expression => {
-          if (value.kind === "literal" || value.kind === "identifier" || value.kind === "function-expr") return value;
+          // Identifier syntax alone does not make a read immutable. User
+          // code can write a REF cell without an explicit register definition
+          // in this function, even after CLOSEUPVALS detaches that register.
+          if (value.kind === "literal" || value.kind === "function-expr" ||
+              (value.kind === "identifier" && !writtenNames.has(value.name) && !isCell(value.name))) return value;
           const name = this.allocator.reserve("field");
           this.declareInScope(name);
           statements.push({kind: "local", names: [name], values: [singleValue(value)]});
@@ -3859,11 +4059,56 @@ class SourceBuilder {
         // compiler constant folding uses pow. Recovered immutable locals can
         // expose new folds and change the last bits. Preserve that VM order
         // only for proven numbers and operands that are safe to read again.
-        if (right.kind === "literal" && (right.value === 2 || right.value === 3) &&
-            (left.kind === "literal" || left.kind === "identifier") &&
+        if (right.kind === "literal" && right.value === 0.5 &&
+            left.kind === "literal" && typeof left.value === "number" && left.value >= 0) {
+          // POWK uses sqrt at runtime, unlike a newly exposed source
+          // constant fold through pow. In particular sqrt(-0) is -0.
+          expression = lit(Math.sqrt(left.value));
+        } else if (right.kind === "literal" && right.value === 0.5 &&
+            (left.kind === "literal" || left.kind === "identifier")) {
+          const base = left.kind === "literal" && typeof left.value === "number"
+            ? left.value : this.immediateNumericValue(value, insn.pc);
+          if (base !== undefined && (base < 0 || Object.is(base, -0))) {
+            // Keep the original runtime sqrt for negative constants; a
+            // constant-folded pow turns sqrt(-inf) into +inf. Also avoid
+            // serializing a host-generated NaN or changing its raw bits.
+            const scratch = this.allocator.reserve("root");
+            this.declareInScope(scratch);
+            statements.push({kind: "local", names: [scratch], values: [left]},
+              {kind: "assign", targets: [ident(scratch)], values: [
+                {kind: "binary", op: "^", left: ident(scratch), right}]});
+            expression = ident(scratch);
+          }
+        } else if (right.kind === "literal" && (right.value === 2 || right.value === 3) &&
             !this.env.get(insn.b)?.forwardRef && this.isKnownNumber(value, insn.pc)) {
-          expression = {kind: "binary", op: "*", left, right: cloneExpr(left)};
-          if (right.value === 3) expression = {kind: "binary", op: "*", left: expression, right: cloneExpr(left)};
+          let operand = left;
+          if (left.kind !== "literal" && left.kind !== "identifier") {
+            // Materialize the reaching numeric expression only once. A
+            // recompiled power with two constant operands can use pow and
+            // round differently from this opcode's left-associated multiply.
+            const name = this.allocator.reserve("base");
+            this.declareInScope(name);
+            statements.push({kind:"local",names:[name],values:[left]});
+            operand = ident(name);
+          }
+          expression = {kind: "binary", op: "*", left: operand, right: cloneExpr(operand)};
+          if (right.value === 3) expression = {kind: "binary", op: "*", left: expression, right: cloneExpr(operand)};
+        } else if (this.module.version<=6 && insn.c===255 && right.kind==="literal" &&
+            (right.value===2 || right.value===3 || right.value===0.5) &&
+            this.proto.maxStackSize<=180 &&
+            !this.module.strings.some(name=>name==="debug" || name==="getfenv" || name==="setfenv") &&
+            this.proto.instructions.filter(site=>site.opcode===Opcode.POWK && site.c===255).length===1) {
+          // A saturated legacy constant table can move the exponent beyond
+          // the one-byte slot on recompilation, silently replacing POWK by
+          // POW and losing the VM's specialized operation. A bounded local
+          // helper has its own constant pool, evaluates the base once, and
+          // leaves the VM's mixed-type/metamethod dispatch intact.
+          const helper=this.allocator.reserve("power");
+          const operand=this.allocator.reserve("operand");
+          this.declareInScope(helper);
+          statements.push({kind:"function-decl",local:true,name:helper,params:[operand],isVararg:false,
+            body:block([{kind:"return",values:[{kind:"binary",op:"^",left:ident(operand),right}]}])});
+          expression={kind:"call",callee:ident(helper),args:[left],open:false,preserveBoundary:true};
         }
         statements.push(...this.define(insn.a, expression, insn));
         break;
@@ -3940,8 +4185,10 @@ class SourceBuilder {
               args.push(i === argCount - 1 ? singleValue(arg) : arg);
             }
           }
+          const raw = normalizationSource(this.proto);
+          const nativeSourceLine = lineAt(raw,insn.originalPc??insn.pc);
           expression = { kind: "call", callee: this.readRegister(insn.a, insn), args, open: argCount === "multret",
-            evaluation: this.callEvaluation(insn, args.length, false),
+            nativeSourceLine, evaluation: this.callEvaluation(insn, args.length, false),
             ...(this.needsCallBoundary(insn) ? {preserveBoundary: true} : {}) };
         }
         // A call consumes the previous top and establishes its own results.
@@ -4241,8 +4488,19 @@ class SourceBuilder {
       }
     }
     const reconstructed = buildFunction(this.module, child, new NameAllocator(this.allocator), captureMap, this.reconstructionNames);
+    const rawChild=normalizationSource(child);
+    let nativeLastBodyLine = rawChild.lineDefined;
+    let linesProven = rawChild.lineDefined > 0 && rawChild.instructions.length > 0;
+    for(const instruction of rawChild.instructions) {
+      const line = lineAt(rawChild,instruction.pc);
+      if (line===undefined || line<rawChild.lineDefined) { linesProven=false; break; }
+      nativeLastBodyLine=Math.max(nativeLastBodyLine,line);
+    }
+    const singleLineBody=linesProven && nativeLastBodyLine===rawChild.lineDefined;
     const fn: Expression = {
       kind: "function-expr",
+      ...(linesProven ? {nativeLastBodyLine}:{}),
+      ...(singleLineBody ? {nativeSingleLineBody:true as const}:{}),
       debugName: child.debugName,
       firstParameterDebugName: child.numParams > 0 ? debugNameAt(child, 0, 0) ?? variadicEntryLabel(child, 0) : undefined,
       params: reconstructed.params,
@@ -5058,7 +5316,11 @@ class SourceBuilder {
     // compiler folds such a local away, and its consumer reads it either way.
     const declared = expression.kind !== "identifier" && expression.kind !== "literal" &&
       this.readAsDeclaredLocal(register, insn);
+    const preserveLookupOrder = this.comparisonLookupOrderNeedsSnapshot(register, insn) ||
+      this.captureLookupOrderNeedsSnapshot(register, insn) ||
+      this.lookupAfterMaterializedGuardNeedsSnapshot(register, insn);
     const pin =
+      preserveLookupOrder ||
       forceLocal ||
       Boolean(debug) ||
       refCaptured ||
@@ -5090,7 +5352,7 @@ class SourceBuilder {
           this.declareInScope(existing);
           this.env.set(register, { name: existing, expression: ident(existing), pinned: true, nilLiteral });
           if (sourceLocal) this.allocator.declaredLocals.add(existing);
-          return [{ kind: "local", names: [existing], values: [expression], debugDeclaration, definition }];
+          return [{ kind: "local", names: [existing], values: [expression], debugDeclaration, definition, ...(preserveLookupOrder ? { preserveEvaluationOrder: true } : {}) }];
         }
         const aliases = this.snapshotRegisterAliases(register, existing);
         this.env.set(register, { name: existing, expression: ident(existing), pinned: true, nilLiteral });
@@ -5102,7 +5364,7 @@ class SourceBuilder {
       this.declareInScope(name);
       this.env.set(register, { name, expression: ident(name), pinned: true, nilLiteral });
       if (sourceLocal) this.allocator.declaredLocals.add(name);
-      return [{ kind: "local", names: [name], values: [expression], debugDeclaration, definition }];
+      return [{ kind: "local", names: [name], values: [expression], debugDeclaration, definition, ...(preserveLookupOrder ? { preserveEvaluationOrder: true } : {}) }];
     }
     this.env.set(register, { name: undefined, expression, pinned: false, nilLiteral: isNilLiteral(expression) });
     // Even if no subsequent instruction reads this register, its evaluation
@@ -5117,6 +5379,107 @@ class SourceBuilder {
       return [{ kind: "local", names: [discard], values: [expression] }];
     }
     return [];
+  }
+
+  /** Keep this native lookup between an already materialized comparison
+   * and a second guard using the comparison. Otherwise folding the callee,
+   * followed by the prior comparison, can switch their evaluation order. */
+  private lookupAfterMaterializedGuardNeedsSnapshot(register: number, definition: DecodedInstruction): boolean {
+    if (definition.opcode !== Opcode.GETGLOBAL && definition.opcode !== Opcode.GETIMPORT) return false;
+    const home = this.ir.cfg.blockOfPc.get(definition.pc);
+    if (home === undefined) return false;
+    const block = this.ir.cfg.blocks[home]!, test=block.instructions.at(-1);
+    if (!test || (test.opcode !== Opcode.JUMPIF && test.opcode !== Opcode.JUMPIFNOT) ||
+        test.a === register || block.predecessors.length !== 2 ||
+        block.instructions.some(i=>i.defs.includes(test.a) &&
+          !(i.opcode===Opcode.MOVE && i.a===test.a && i.b===test.a))) return false;
+    const [a,b]=block.predecessors.map(id=>this.ir.cfg.blocks[id]!);
+    if (!a || !b || a.instructions.length!==1 || b.instructions.length!==1 ||
+        a.predecessors.length!==1 || b.predecessors.length!==1 ||
+        a.predecessors[0]!==b.predecessors[0]) return false;
+    const x=a.instructions[0]!,y=b.instructions[0]!;
+    const prior=this.ir.cfg.blocks[a.predecessors[0]!]!.instructions.at(-1);
+    return x.opcode===Opcode.LOADB && y.opcode===Opcode.LOADB && x.a===test.a &&
+      y.a===test.a && x.b!==y.b && prior!==undefined &&
+      (prior.opcode===Opcode.JUMPIFLT || prior.opcode===Opcode.JUMPIFLE ||
+       prior.opcode===Opcode.JUMPIFNOTLT || prior.opcode===Opcode.JUMPIFNOTLE ||
+       prior.opcode===Opcode.JUMPIFEQ || prior.opcode===Opcode.JUMPIFNOTEQ);
+  }
+
+  private lookupBeforeGuardUse(instructions: readonly DecodedInstruction[], register: number): boolean {
+    let read = false;
+    for (const i of instructions) {
+      if (isFastCall(i.opcode)) continue;
+      if (i.uses.includes(register)) return read;
+      if (i.defs.includes(register)) return false;
+      if (i.opcode === Opcode.GETGLOBAL || i.opcode === Opcode.GETIMPORT) read = true;
+    }
+    return false;
+  }
+
+  /** CAPTURE VAL copies the existing value, not a lookup performed when the
+   * closure is emitted. Don't sink a global initializer past another read. */
+  private captureLookupOrderNeedsSnapshot(register: number, definition: DecodedInstruction): boolean {
+    if (definition.opcode !== Opcode.GETGLOBAL && definition.opcode !== Opcode.GETIMPORT) return false;
+    const home = this.ir.cfg.blockOfPc.get(definition.pc);
+    if (home === undefined) return false;
+    const code = this.ir.cfg.blocks[home]!.instructions;
+    const start = firstInstructionAtOrAfter(code, definition.pc + 1);
+    let read = false;
+    for (let k = start; k < code.length && k < start + 128; k++) {
+      const i = code[k]!;
+      if (isFastCall(i.opcode)) continue;
+      if (i.opcode === Opcode.CAPTURE && i.capture?.type === CaptureType.VAL && i.capture.source === register) return read;
+      if (i.uses.includes(register) || i.defs.includes(register)) return false;
+      if (i.opcode === Opcode.GETGLOBAL || i.opcode === Opcode.GETIMPORT) read = true;
+    }
+    return false;
+  }
+
+  /** Don't sink a fixed-result call into a condition after the VM's
+   * later lookup of the containing call's callee. A later call in this
+   * same block already materializes the first call and may be a valid
+   * ordered comparison operand rather than an intervening callee. */
+  private comparisonLookupOrderNeedsSnapshot(register: number, definition: DecodedInstruction): boolean {
+    if ((definition.opcode !== Opcode.CALL && definition.opcode !== Opcode.CALLFB) ||
+        definition.call?.resultCount !== 1) return false;
+    const home = this.ir.cfg.blockOfPc.get(definition.pc);
+    if (home === undefined) return false;
+    const code = this.ir.cfg.blocks[home]!.instructions;
+    const comparison = code.at(-1);
+    if (!comparison || !isCompare(comparison.opcode) || !comparison.uses.includes(register)) return false;
+    let laterLookup = false;
+    for (let i = firstInstructionAtOrAfter(code, definition.pc + 1); i < code.length - 1; i++) {
+      const next = code[i]!;
+      if (isFastCall(next.opcode)) continue;
+      if (next.call || next.defs.includes(register) || next.uses.includes(register)) return false;
+      if (next.opcode === Opcode.GETGLOBAL || next.opcode === Opcode.GETIMPORT ||
+          next.opcode === Opcode.GETTABLEKS || next.opcode === Opcode.GETTABLE ||
+          next.opcode === Opcode.GETTABLEN) laterLookup = true;
+    }
+    return laterLookup;
+  }
+
+  /** Luau compiles > or >= by reversing VM operand slots, without changing
+   * the source evaluation order. When both operands are consecutive dynamic
+   * reads, spelling that relation keeps their read and metamethod order. */
+  private nativeRelationReadsReversed(insn: DecodedInstruction): boolean {
+    if (insn.opcode !== Opcode.JUMPIFLT && insn.opcode !== Opcode.JUMPIFNOTLT &&
+        insn.opcode !== Opcode.JUMPIFLE && insn.opcode !== Opcode.JUMPIFNOTLE) return false;
+    const home = this.ir.cfg.blockOfPc.get(insn.pc);
+    if (home === undefined || insn.aux === undefined || insn.aux === insn.a) return false;
+    const code = this.ir.cfg.blocks[home]!.instructions;
+    const at = firstInstructionAtOrAfter(code, insn.pc);
+    const right = code[at-2], left = code[at-1], prefix = code[at-3];
+    const lookup = (x: DecodedInstruction | undefined, result: number): boolean => !!x && x.a===result &&
+      (x.opcode===Opcode.GETIMPORT || x.opcode===Opcode.GETGLOBAL || x.opcode===Opcode.GETTABLEKS ||
+       x.opcode===Opcode.GETTABLEN || x.opcode===Opcode.GETTABLE);
+    if (lookup(right,insn.aux) && lookup(left,insn.a)) return !left!.uses.includes(insn.aux);
+    // O0 lowers an import to a root read and a property read. Those two
+    // instructions are also consecutive and write/consume the same slot.
+    return lookup(prefix,insn.aux) && right?.opcode===Opcode.GETGLOBAL && right.a===insn.a &&
+      left?.opcode===Opcode.GETTABLEKS && left.a===left.b && left.a===insn.a &&
+      !left.uses.includes(insn.aux);
   }
 
   /** Whether the next reader of this definition takes it as an operand from
@@ -5137,9 +5500,43 @@ class SourceBuilder {
     return false;
   }
 
+  /** A single private argument access can stay behind a native callee
+   * lookup without a separate statement. Require one straight fixed call,
+   * no independently observable argument lane, and one ordered access path. */
+  private isDirectLookupArgument(register: number, definition: DecodedInstruction,
+    instructions: readonly DecodedInstruction[]): boolean {
+    const start = firstInstructionAtOrAfter(instructions, definition.pc + 1);
+    let lane: number | undefined;
+    let laneDef: DecodedInstruction | undefined;
+    let hasField = false;
+    for (let k=start; k<instructions.length && k<start+16; k++) {
+      const i = instructions[k]!;
+      if (i.opcode===Opcode.CALL || i.opcode===Opcode.CALLFB) {
+        return hasField && lane!==undefined && laneDef!==undefined && i.a===register &&
+          i.b>1 && lane>i.a && lane<i.a+i.b &&
+          this.useCount(lane,laneDef.pc)===1 && !this.usedOutsideBlock(lane,laneDef) &&
+          !debugNameAt(this.proto,lane,laneDef.pc + laneDef.width) &&
+          !this.willBeRefCaptured(lane,laneDef.pc);
+      }
+      if (i.uses.includes(register) || i.defs.includes(register)) return false;
+      if (i.opcode===Opcode.GETGLOBAL || i.opcode===Opcode.GETIMPORT) {
+        if (lane!==undefined || i.a<=register) return false;
+        lane=i.a; laneDef=i;
+      } else if (i.opcode===Opcode.GETTABLEKS || i.opcode===Opcode.GETTABLEN) {
+        if (lane!==undefined && (lane!==i.a || lane!==i.b)) return false;
+        if (i.a<=register || (laneDef && this.useCount(lane!,laneDef.pc)!==1)) return false;
+        lane=i.a; laneDef=i; hasField=true;
+      } else if (i.opcode!==Opcode.NOP && i.opcode!==Opcode.LOADK && i.opcode!==Opcode.LOADN &&
+          i.opcode!==Opcode.LOADNIL && i.opcode!==Opcode.LOADB && i.opcode!==Opcode.MOVE) return false;
+      else if (lane!==undefined && (i.uses.includes(lane) || i.defs.includes(lane))) return false;
+    }
+    return false;
+  }
+
   /** Keep evaluation before statements that cannot become part of its consumer. */
   private crossesStatementBeforeUse(register: number, definition: DecodedInstruction, expression?: Expression): boolean {
-    const copiedCell = definition.opcode === Opcode.MOVE && this.env.get(definition.b)?.forwardRef;
+    const copiedCell = (definition.opcode === Opcode.MOVE && this.env.get(definition.b)?.forwardRef) ||
+      (definition.opcode === Opcode.GETUPVAL && this.captures.get(definition.b)?.mutable);
     const dependencies = new Set<string>();
     const deferredEffect = effectOf(definition);
     let invokesUserCode = deferredEffect === "call" || deferredEffect === "table-read" || deferredEffect === "metamethod";
@@ -5185,8 +5582,12 @@ class SourceBuilder {
       // MOVE snapshots an open REF cell. A call or metamethod can mutate
       // that cell without an explicit bytecode write to its register.
       if ((invokesUserCode || copiedCell) && (nextEffect === "call" || nextEffect === "table-read" || nextEffect === "metamethod")) return true;
-      // Snapshot a global lookup before an independent call can replace it.
-      if (deferredEffect === "global-read" && nextEffect === "call") return true;
+      // A lookup can be observable and can return a value changed by
+      // an independent call, table access, or overloaded arithmetic.
+      // Preserve the earlier read even if its eventual consumer is a call.
+      if (deferredEffect === "global-read" &&
+          (nextEffect === "call" || nextEffect === "metamethod" ||
+           (nextEffect === "table-read" && !this.isDirectLookupArgument(register, definition, instructions)))) return true;
       // An independent call can later be materialized before this deferred
       // value (e.g. an inlined constructor argument). Only a direct consumer
       // may nest it; that case returned above when checking register uses.
@@ -5206,6 +5607,23 @@ class SourceBuilder {
 
   /** A closed numeric proof for VM arithmetic specializations. Unknown reads,
    * calls, phis and reference-captured slots cannot exclude metamethods. */
+  private immediateNumericValue(value: number | undefined, readPc: number, seen = new Set<number>()): number | undefined {
+    if (value === undefined || seen.has(value) || seen.size >= 12) return undefined;
+    const numeric = (index: number) => {
+      const constant = this.proto.constants[index];
+      return constant?.kind === "number" ? constant.value : undefined;
+    };
+    if (value < 0) return numeric(-value - 1);
+    const definition = this.ir.ssa.values[value];
+    if (!definition || this.referenceCaptureCanReach(definition.register, readPc)) return undefined;
+    seen.add(value);
+    const op = definition.op;
+    if (op.kind === "immediate" && typeof op.value === "number") return op.value;
+    if (op.kind === "constant") return numeric(op.constantIndex);
+    if (op.kind === "move") return this.immediateNumericValue(op.source, definition.pc, seen);
+    return undefined;
+  }
+
   private isKnownNumber(value: number | undefined, readPc: number, seen = new Set<number>()): boolean {
     if (value === undefined || seen.has(value) || seen.size >= 32) return false;
     if (value < 0) return this.proto.constants[-value - 1]?.kind === "number";
@@ -5592,11 +6010,14 @@ class SourceBuilder {
       case Opcode.JUMPIFLE:
       case Opcode.JUMPIFNOTLT:
       case Opcode.JUMPIFNOTLE:
+        const relation = compareOp(insn.opcode);
+        const reversed = this.nativeRelationReadsReversed(insn);
         test = {
           kind: "binary",
-          op: compareOp(insn.opcode),
-          left: this.readRegister(insn.a, insn),
-          right: this.readRegister(insn.aux ?? 0, insn),
+          op: reversed ? (relation === "<" ? ">" : ">=") : relation,
+          ...(reversed ? {nativeReadOrder:true} : {}),
+          left: this.readRegister(reversed ? insn.aux! : insn.a, insn),
+          right: this.readRegister(reversed ? insn.a : (insn.aux ?? 0), insn),
         };
         if (
           insn.opcode === Opcode.JUMPIFNOTEQ ||

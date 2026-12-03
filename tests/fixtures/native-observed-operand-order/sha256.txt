@@ -1,0 +1,3 @@
+9224baca4c3aab2fc85c8726f0be8edfadb2fd6ed5a9dfd5bfe44456dabafacc  operand-order.luauc
+a39989246a78773d76c0721f15371bc698f8442253b3b0e21a89d2c955ad8a4f  call-guard-order-g1.luauc
+545574a976a53c5b156d022abf0e109aa082e206763538f4f1824e7e83c6517c  guard-join-order.luauc
