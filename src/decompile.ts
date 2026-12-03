@@ -46,6 +46,7 @@ import {reconcileWrittenLocalTypes} from "./reconstruct/InferredLocalTypes.js";
 import {recoverNativeTailCompound} from "./reconstruct/NativeTailCompound.js";
 import {restoreReturnedNativeRecordName} from "./reconstruct/ReturnedNativeRecordName.js";
 import {recoverDirectModuleReturn} from "./reconstruct/DirectModuleReturn.js";
+import {recoverNativeRecordCallPrefix} from "./reconstruct/NativeRecordCallPrefix.js";
 import {recoverNamedScalarExport} from "./reconstruct/NamedScalarExport.js";
 import {recoverCallArgumentScratch} from "./reconstruct/CallArgumentScratch.js";
 import {removeImpossibleLoopGuards} from "./reconstruct/ImpossibleLoopGuards.js";
@@ -303,6 +304,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverNativeParameterDefaults(ast, decoded.module);
       ast = recoverDirectModuleReturn(ast, reconstructionModule, decoded.module);
       if (preserveCasing) ast = recoverNamedScalarExport(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeRecordCallPrefix(ast, reconstructionModule, decoded.module);
     }
     if (!options.nameCasing || options.nameCasing === "preserve") ast = restoreReturnedNativeRecordName(ast, reconstructionModule, decoded.module);
     ast = recoverNativeTailCompound(ast, reconstructionModule, decoded.module);
