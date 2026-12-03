@@ -307,7 +307,10 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (preserveCasing) ast = recoverObserverScopeNames(ast, debugNames);
     if (preserveCasing) ast = recoverProtectedPackNames(ast, debugNames);
     if (preserveCasing) ast = recoverPrototypeReceiverNames(ast, debugNames);
-    if (preserveCasing) ast = recoverReconcilerNodeNames(ast, debugNames);
+    if (preserveCasing) {
+      ast = recoverReconcilerNodeNames(ast, debugNames);
+      ast = recoverRelativeIndexRoles(ast, debugNames);
+    }
     if (!options.typeAnnotations || options.typeAnnotations === "useful") ast = reconcileWrittenLocalTypes(ast);
     const validation = validateAst(ast);
     for (const failure of validation) {

@@ -44,6 +44,8 @@ export function recoverRelativeIndexRoles(ast: Chunk, nativeNames: ReadonlySet<s
   const collectionLoop: Array<{source: LexicalBinding; iterator: LexicalBinding}> = [];
   const nodes: unknown[] = [fn.body];
   const comparisons: Expression[] = [];
+  const finds: Array<Extract<Expression,{kind:"call"}>> = [];
+  let writesFind = false;
   const allIndices: Array<{owner: LexicalBinding; key: LexicalBinding}> = [];
   let budget=16_000;
   while (nodes.length) {
@@ -53,11 +55,24 @@ export function recoverRelativeIndexRoles(ast: Chunk, nativeNames: ReadonlySet<s
     const n=raw as Statement | Expression;
     if (n.kind==="function-decl" || n.kind==="function-expr") continue;
     if (n.kind==="numeric-for") loops.push(n);
+    if(n.kind==="assign"||n.kind==="compound-assign"){
+      const targets=n.kind==="assign"?n.targets:[n.target];
+      if(targets.some(t=>{
+        if(t.kind==="property")return t.name==="find"&&t.object.kind==="identifier"&&t.object.name==="table";
+        return t.kind==="index"&&t.table.kind==="identifier"&&t.table.name==="table"&&
+          (t.key.kind!=="literal"||t.key.value==="find");
+      }))writesFind=true;
+    }
     if (n.kind==="index") {
       const k=binding(n.key), object=binding(n.table);
       if (k && object) allIndices.push({owner:object,key:k});
     }
     if (n.kind==="binary" && (n.op==="==" || n.op==="~=")) comparisons.push(n);
+    if(n.kind==="call"&&n.args.length===3){
+      const c=atom(n.callee);
+      if(c.kind==="property"&&c.name==="find"&&c.object.kind==="identifier"&&
+         c.object.name==="table"&&!globalWrites.has("table")&&!owners.has(c.object))finds.push(n);
+    }
     if (n.kind==="generic-for" && n.iterators.length===1 && n.iterators[0]?.kind==="call") {
       const call=n.iterators[0], callee=call.callee, source=binding(call.args[0]);
       const iterator=bindings.find(b => b.declaration===n && b.declarationIndex===0);
@@ -102,6 +117,33 @@ export function recoverRelativeIndexRoles(ast: Chunk, nativeNames: ReadonlySet<s
     roles.set(target,ordinal ? (binding(ordinal.start)===target ? "from" : "to") : "index");
     lengths.add(length);
     sequences.add(source);
+  }
+  // A number-checked optional start may already have become an if value.
+  // Only name a bound whose normalized offset and later array use agree:
+  // the exact third argument of table.find or a numeric loop's start.
+  for(const statement of fn.body.statements){
+    if(statement.kind!=="assign"||statement.targets.length!==1||statement.values.length!==1)continue;
+    const target=binding(statement.targets[0]), value=atom(statement.values[0]!);
+    if(!formal(target)||value.kind!=="if-expr"||value.branches.length)continue;
+    const proof=atom(value.test),relative=atom(value.consequent);
+    if(proof.kind!=="binary"||proof.op!=="=="||proof.right.kind!=="literal"||proof.right.value!=="number"||
+       proof.left.kind!=="call"||proof.left.args.length!==1||binding(proof.left.args[0])!==target)continue;
+    const type=atom(proof.left.callee);
+    if(type.kind!=="identifier"||(type.name!=="type"&&type.name!=="typeof")||
+       owners.has(type)||globalWrites.has(type.name)||relative.kind!=="if-expr"||relative.branches.length||
+       binding(relative.alternate)!==target)continue;
+    const cmp=atom(relative.test),offset=atom(relative.consequent);
+    if(cmp.kind!=="binary"||cmp.op!=="<"||binding(cmp.left)!==target||!isOne(cmp.right)||
+       offset.kind!=="binary"||offset.op!=="+")continue;
+    const l=binding(offset.left),r=binding(offset.right);
+    const length=l===target?r:r===target?l:undefined;
+    const source=length&&seeds.get(length);
+    if(!length||length.writes.length||!source||
+      (!isOne(atom(value.alternate))&&binding(value.alternate)!==length))continue;
+    if((writesFind||!finds.some(c=>binding(c.args[0])===source&&binding(c.args[2])===target))&&
+       !loops.some(loop=>binding(loop.start)===target&&
+         allIndices.some(({owner,key})=>owner===source&&key.declaration===loop)))continue;
+    roles.set(target,"from");lengths.add(length);sequences.add(source);
   }
   if (!roles.size || lengths.size!==1 || sequences.size!==1) return ast;
   // A single range endpoint is still a range role, but two different
