@@ -15,8 +15,8 @@ const firstCall=(stmt:Statement|undefined): Call|undefined=>
  * and closure has the exact same original native origin, and the AST copies
  * match with one-to-one lexical bindings. */
 export function recoverNativeSharedCallTails(ast:Chunk, normalized:BytecodeModule, raw:BytecodeModule):Chunk{
-  const eligible=new Set(raw.prototypes.filter(p=>p.instructions.some(i=>i.opcode===Opcode.NEWCLOSURE||i.opcode===Opcode.DUPCLOSURE)
-    &&p.instructions.filter(i=>i.call).length>=3&&p.instructions.some(i=>i.jumpTarget!==undefined)).map(p=>p.id));
+  const eligible=new Set(raw.prototypes.filter(p=>
+    p.instructions.filter(i=>i.call).length>=3&&p.instructions.some(i=>i.jumpTarget!==undefined)).map(p=>p.id));
   if(!eligible.size)return ast;
   const {bindings}=analyzeBindings(ast.body);
   const declarations=new Map<object,LexicalBinding[]>();
@@ -34,7 +34,7 @@ export function recoverNativeSharedCallTails(ast:Chunk, normalized:BytecodeModul
     const origin=normalizedStep?.originalPc??normalizedStep?.pc;
     return raw.prototypes[id]?.instructions.find(i=>i.pc===origin);
   };
-  function equalTail(a:readonly Statement[],b:readonly Statement[],id:number):boolean{
+  function equalTail(a:readonly Statement[],b:readonly Statement[],id:number,wantClosure=true):boolean{
     const aliases=new Map<LexicalBinding,LexicalBinding>(),inverse=new Set<LexicalBinding>();
     let fuel=1500;
     const editions={calls:0,closures:0};
@@ -78,8 +78,39 @@ export function recoverNativeSharedCallTails(ast:Chunk, normalized:BytecodeModul
       }
       return [...keys].every(k=>same(l[k],r[k]));
     }
-    return same(a,b)&&editions.calls>=3&&editions.closures===1;
+    return same(a,b)&&editions.calls>=3&&editions.closures===(wantClosure?1:0);
   }
+  function callOwner(nodes:readonly Statement[]):number|undefined {
+    const pending:unknown[]=[nodes];
+    for(let fuel=400;pending.length&&fuel>0;fuel--){
+      const node=pending.pop();
+      if(!node||typeof node!=="object")continue;
+      const value=node as Expression;
+      if(isCall(value)&&value.evaluation)return value.evaluation.ownerProtoId;
+      for(const child of Object.values(node))if(child&&typeof child==="object")pending.push(child);
+    }
+  }
+  /** A JUMPIFEQ into an effect lane and the following comparison's successful
+   * fallthrough can appear as two copies in the structured AST. Rejoin that
+   * lane without touching the comparisons or its alternative body. */
+  const either=(b:typeof ast.body):typeof ast.body=>{
+    for(const [index,outer] of b.statements.entries()){
+      if(outer.kind!=="if"||outer.alternate||outer.branches.length||outer.test.kind!=="binary"||
+        outer.test.op!=="~="||outer.consequent.statements.length<3)continue;
+      const [inner,...other]=outer.consequent.statements;
+      if(inner?.kind!=="if"||inner.alternate||inner.branches.length||inner.test.kind!=="binary"||
+        inner.test.op!=="=="||other.at(-1)?.kind!=="return")continue;
+      const shared=b.statements.slice(index+1), replay=inner.consequent.statements;
+      if(shared.length<4||shared.length>12||shared.length!==replay.length||
+        shared.at(-1)?.kind!=="return"||replay.at(-1)?.kind!=="return")continue;
+      const id=callOwner(shared);
+      if(id===undefined||!eligible.has(id)||!equalTail(replay,shared,id,false))continue;
+      return {...b,statements:[...b.statements.slice(0,index),{...outer,
+        test:{kind:"binary",op:"or",left:{...outer.test,op:"=="},right:inner.test},
+        consequent:block(shared),alternate:block(other)}]};
+    }
+    return b;
+  };
   const body=rewriteBlocks(ast.body,(b,isFunctionBody)=>{
     if(!isFunctionBody||b===ast.body||b.statements.length<7||b.statements.length>25)return b;
     for(const [i,s] of b.statements.entries()){
@@ -116,5 +147,6 @@ export function recoverNativeSharedCallTails(ast:Chunk, normalized:BytecodeModul
     }
     return b;
   });
-  return body===ast.body?ast:{...ast,body};
+  const joined=rewriteBlocks(body,either);
+  return joined===ast.body?ast:{...ast,body:joined};
 }
