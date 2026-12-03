@@ -1,3 +1,4 @@
+import { recoverDocumentedClosureOwnership } from "./reconstruct/DocumentedClosureOwnership.js";
 import { restoreLinkedClosureNames } from "./reconstruct/LinkedClosureNames.js";
 import { recoverAssertedParameterLabels } from "./reconstruct/AssertedParameterLabels.js";
 import { normalizeControlFlow } from "./decode/NormalizeControlFlow.js";
@@ -189,6 +190,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (!options.nameCasing || options.nameCasing === "preserve") {
       const names = new Set(decoded.module.prototypes.flatMap(p => p.locals.map(l => l.name)));
       recoverAssertedParameterLabels(ast, names, reconstructionModule, decoded.module);
+      recoverDocumentedClosureOwnership(ast, reconstructionModule, decoded.module);
     }
     const validation = validateAst(ast);
     for (const failure of validation) {
