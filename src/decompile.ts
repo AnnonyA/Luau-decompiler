@@ -1,3 +1,4 @@
+import { recoverIndexedStoreRoles } from "./reconstruct/IndexedStoreRoles.js";
 import { recoverNativeDelayedKeyedStores } from "./reconstruct/NativeDelayedKeyedStores.js";
 import { recoverNativeFieldFunctions } from "./reconstruct/NativeFieldFunctions.js";
 import { recoverNativeMetatableFields } from "./reconstruct/NativeMetatableFields.js";
@@ -235,6 +236,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       roles = recoverPackageRootNames(roles, debugNames);
       roles = recoverNumericArrayRoles(roles, debugNames);
       roles = recoverRelativeIndexRoles(roles, debugNames);
+      roles = recoverIndexedStoreRoles(roles, debugNames);
       roles = recoverCollectionCallbackNames(roles, debugNames);
       roles = recoverFactoryVariantNames(roles, debugNames);
       roles = recoverConstructorReceiverNames(roles, debugNames);
