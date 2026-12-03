@@ -284,30 +284,50 @@ export function recoverNativeSharedCallTails(ast:Chunk, normalized:BytecodeModul
       test:{kind:"binary",op:"or",left:{...outer.test,op:"=="},right:{...inner.test,op:"=="}},
       consequent:block([fallback])},inner.consequent.statements[0]]};
   });
-  // Two short-circuit paths can share one call followed by an indexed
-  // write. Merge only the original CALL/SETTABLE packet, not two equal-looking
-  // authored assignments. Keep receiver lookup and argument order intact.
-  const indexedWrite=rewriteBlocks(eitherReturn,b=>{
+  // Distinct guard routes can share an indexed store or a no-result
+  // call followed by local scalar resets. Recover the native lane only
+  // when both emitted copies use the same CALL and destinations.
+  const restoredEffects=rewriteBlocks(eitherReturn,b=>{
     let changed=false;
     const statements=b.statements.map(outer=>{
       if(outer.kind!=="if"||outer.branches.length||outer.consequent.statements.length!==1||
-        outer.alternate?.statements.length!==1)return outer;
-      const [inner]=outer.consequent.statements, [shared]=outer.alternate.statements;
-      if(inner?.kind!=="if"||inner.branches.length||inner.alternate||inner.consequent.statements.length!==1||
-        shared?.kind!=="assign"||shared.targets.length!==1||shared.targets[0]?.kind!=="index"||
-        shared.values.length!==1||shared.values[0]?.kind!=="method-call")return outer;
-      const ev=shared.values[0].evaluation;
+        !outer.alternate||outer.alternate.statements.length>3)return outer;
+      const [inner]=outer.consequent.statements, shared=outer.alternate.statements;
+      if(inner?.kind!=="if"||inner.branches.length||inner.alternate||
+        inner.consequent.statements.length!==shared.length)return outer;
+      const indexed=shared.length===1&&shared[0]?.kind==="assign"&&shared[0].targets.length===1&&
+        shared[0].targets[0]?.kind==="index"&&shared[0].values.length===1&&shared[0].values[0]?.kind==="method-call"
+        ? shared[0].values[0] : undefined;
+      const resetCall=shared.length===3&&shared[0]?.kind==="expression-stmt"&&isCall(shared[0].expression)
+        ? shared[0].expression : undefined;
+      const ev=(indexed??resetCall)?.evaluation;
       if(!ev)return outer;
       const call=rawStep(ev.ownerProtoId,ev.pc), p=raw.prototypes[ev.ownerProtoId];
       const at=p?.instructions.findIndex(i=>i===call)??-1;
-      const store=p?.instructions[at+1];
-      if(at<1||!call?.call||call.call.resultCount!==1||store?.opcode!==Opcode.SETTABLE||store.a!==call.a||
-        !equalTail([shared],inner.consequent.statements,ev.ownerProtoId,false,1))return outer;
+      const store=p?.instructions[at+1], second=p?.instructions[at+2];
+      if(at<1||!call?.call)return outer;
+      if(indexed){
+        if(call.call.resultCount!==1||store?.opcode!==Opcode.SETTABLE||store.a!==call.a)return outer;
+      }else{
+        const zero=(i:typeof store):i is NonNullable<typeof store>=>{
+          if(i?.opcode===Opcode.LOADN)return i.d===0;
+          const c=i?.constantIndex===undefined?undefined:p?.constants[i.constantIndex];
+          return i?.opcode===Opcode.LOADK&&c?.kind==="number"&&Object.is(c.value,0);
+        };
+        if(call.call.resultCount!==0||!zero(store)||!zero(second)||store.a===second.a)return outer;
+        const slots=shared.slice(1).map(s=>{
+          if(s.kind!=="assign"||s.targets.length!==1||s.targets[0]?.kind!=="identifier"||
+             s.values.length!==1||s.values[0]?.kind!=="literal"||!Object.is(s.values[0].value,0))return undefined;
+          return references.get(s.targets[0]);
+        });
+        if(!slots[0]||!slots[1]||slots[0]===slots[1])return outer;
+      }
+      if(!equalTail(shared,inner.consequent.statements,ev.ownerProtoId,false,1))return outer;
       changed=true;
       return {...outer,test:{kind:"binary" as const,op:"or" as const,left:inverse(outer.test),right:inner.test},
         consequent:outer.alternate,alternate:undefined};
     });
     return changed?{...b,statements}:b;
   });
-  return indexedWrite===ast.body?ast:{...ast,body:indexedWrite};
+  return restoredEffects===ast.body?ast:{...ast,body:restoredEffects};
 }
