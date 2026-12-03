@@ -1,6 +1,6 @@
 import {analyzeBindings,type LexicalBinding,type Reference} from "../analysis/Bindings.js";
 import type {Chunk,Expression,FunctionDeclaration,FunctionExpression} from "../ast/Ast.js";
-import {Opcode} from "../decode/Opcode.js";
+import {BuiltinFunction,Opcode} from "../decode/Opcode.js";
 import type {BytecodeModule,Prototype} from "../decode/Prototype.js";
 import {isValidIdentifier} from "./Naming.js";
 
@@ -9,6 +9,7 @@ const ordinal=/^(?:Bad )?(?:Argument|Parameter) #([1-9][0-9]?) \(([A-Za-z_][A-Za
 // Accept an exact, redundantly annotated signature, not a prose substring.
 const usage=/^Usage: [A-Za-z_][A-Za-z_0-9]*:([A-Za-z_][A-Za-z_0-9]*)\(([A-Za-z_][A-Za-z_0-9]*(?:, [A-Za-z_][A-Za-z_0-9]*)*)\): '([A-Za-z_][A-Za-z_0-9]*)' - (number|string|boolean|function|table|thread|buffer|userdata) expected got '%s'\.$/;
 const groupedUsage=/^Usage: [A-Za-z_][A-Za-z_0-9]*:([A-Za-z_][A-Za-z_0-9]*)\(([A-Za-z_][A-Za-z_0-9]*(?:, [A-Za-z_][A-Za-z_0-9]*)+)\): All arguments must be (number|string|boolean|function|table|thread|buffer|userdata)\.$/;
+const directArgument=/^([A-Za-z_][A-Za-z_0-9]{0,47}) must be an? (number|string|boolean|function|table|thread|buffer|userdata)\.?$/;
 function bare(x:Expression):Expression {
   while(x.kind==="paren")x=x.expression;
   return x;
@@ -33,7 +34,7 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
     if(q.kind==="assign")for(const t of q.targets??[])targets.add(t);
     if(q.kind==="compound-assign"&&q.target)targets.add(q.target);
     if((e.kind==="function-decl"||e.kind==="function-expr")&&e.params.length)functions.add(e);
-    if(e.kind==="literal"&&typeof e.value==="string"&&(ordinal.test(e.value)||usage.test(e.value)||groupedUsage.test(e.value)))any=true;
+    if(e.kind==="literal"&&typeof e.value==="string"&&(ordinal.test(e.value)||usage.test(e.value)||groupedUsage.test(e.value)||directArgument.test(e.value)))any=true;
     for(const [k,x] of Object.entries(n)){
       if(["types","paramTypes","returnType","varargType","genericParams"].includes(k)){
         for(const t of Array.isArray(x)?x:[x])if(typeof t==="string")
@@ -60,9 +61,38 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
     const checked=child?.numParams===f.params.length+Number(f.kind==="function-decl"&&f.name.includes(":"))&&child.isVararg===f.isVararg?child:undefined;
     prototypes.set(f,checked);return checked;
   };
+  const nativeCall=(p:Prototype,pc:number)=>{
+    const n=module.prototypes[p.id]?.instructions.find(i=>i.pc===pc);
+    const at=p.instructions.findIndex(i=>i.pc===(n?.originalPc??n?.pc));
+    const call=p.instructions[at];
+    if(call?.opcode!==Opcode.CALL&&call?.opcode!==Opcode.CALLFB)return;
+    return {call,at};
+  };
+  const typePacket=(p:Prototype,pc:number,formal:number,name:string):boolean=>{
+    const proof=nativeCall(p,pc);
+    if(!proof)return false;
+    const {call,at}=proof,ins=p.instructions,fast=ins[at-3],copy=ins[at-2],callee=ins[at-1];
+    const item=callee&&p.constants[callee.constantIndex??-1];
+    const want=name==="type"?BuiltinFunction.TYPE:BuiltinFunction.TYPEOF;
+    return call.b===2&&call.c===2&&fast?.opcode===Opcode.FASTCALL1&&fast.builtinId===want&&
+      fast.b===formal&&fast.jumpTarget===call.pc+call.width&&
+      copy?.opcode===Opcode.MOVE&&copy.a===call.a+1&&copy.b===formal&&callee?.opcode===Opcode.GETIMPORT&&
+      callee.a===call.a&&item?.kind==="import"&&item.path.length===1&&item.path[0]===name;
+  };
+  const assertPacket=(p:Prototype,pc:number,text:string):boolean=>{
+    const proof=nativeCall(p,pc);
+    if(!proof)return false;
+    const {call,at}=proof,ins=p.instructions,fast=ins[at-3],copy=ins[at-2],callee=ins[at-1];
+    const item=callee&&p.constants[callee.constantIndex??-1],label=fast&&p.constants[fast.constantIndex??-1];
+    return call.b===3&&call.c===1&&fast?.opcode===Opcode.FASTCALL2K&&fast.builtinId===BuiltinFunction.ASSERT&&
+      fast.b===call.a+1&&fast.jumpTarget===call.pc+call.width&&label?.kind==="string"&&label.value===text&&
+      copy?.opcode===Opcode.LOADK&&copy.a===call.a+2&&copy.constantIndex===fast.constantIndex&&
+      callee?.opcode===Opcode.GETIMPORT&&callee.a===call.a&&item?.kind==="import"&&item.path.length===1&&item.path[0]==="assert";
+  };
   const keep=new Map<LexicalBinding,{label:string,fn:Fn}|null>();
+  const consecutive=new Map<Fn,{i:number,label:string,parameter:LexicalBinding,tag:string,pc:number}[]>();
   for(const fn of functions)for(let i=0;i<fn.body.statements.length;i++){
-    if(baseline.globals.has("_G")||fn.kind==="function-decl"&&fn.name.includes(":"))continue;
+    if(fn.kind==="function-decl"&&fn.name.includes(":"))continue;
     const st=fn.body.statements[i]!;
     if(st.kind!=="expression-stmt")continue;
     const call=bare(st.expression);
@@ -77,9 +107,9 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
     }
     const msg=call.args[1]!;
     if(msg.kind!=="literal"||typeof msg.value!=="string")continue;
-    const match=ordinal.exec(msg.value);
-    if(!match)continue;
-    const slot=Number(match[1])-1, label=match[2]!;
+    const match=ordinal.exec(msg.value),direct=match?null:directArgument.exec(msg.value);
+    if(!match&&!direct)continue;
+    const label=(match?.[2]??direct?.[1])!;
     if(!isValidIdentifier(label)||types.has(label)||baseline.globals.has(label))continue;
     let guard=bare(call.args[0]!);
     if(guard.kind==="identifier"){
@@ -100,11 +130,19 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
       inspect.evaluation.ownerProtoId!==call.evaluation.ownerProtoId||inspect.evaluation.pc>=call.evaluation.pc||
       inspect.callee.kind!=="identifier"||!["type","typeof"].includes(inspect.callee.name)||owners.has(inspect.callee))continue;
     const param=owners.get(bare(inspect.args[0]!));
-    if(!param||param.declaration!==fn||param.scope!==fn.body||param.declarationIndex!==slot||param.writes.length||
-      !/^(?:[a-z]|arg|value|number|string)\d*$/.test(param.name)||
-      types.has(param.name)||baseline.globals.has(param.name)||param.name===label||
+    if(!param||param.declaration!==fn||param.scope!==fn.body||param.declarationIndex===undefined||param.writes.length||
+      types.has(param.name)||baseline.globals.has(param.name)||
       param.reads.some(r=>r.declarationRoot||owners.get(r.node)!==param))continue;
-    const proto=nativeChild(fn);
+    const slot=param.declarationIndex, proto=nativeChild(fn);
+    if(direct){
+      if(proto?.id!==call.evaluation.ownerProtoId||tag.value!==direct[2]||fn.isVararg||fn.params.length<3||fn.params.length>8||
+        !typePacket(proto,inspect.evaluation.pc,slot,inspect.callee.name)||!assertPacket(proto,call.evaluation.pc,msg.value))continue;
+      const found=consecutive.get(fn)??[];
+      found.push({i,label,parameter:param,tag:tag.value,pc:call.evaluation.pc});
+      consecutive.set(fn,found);
+      continue;
+    }
+    if(baseline.globals.has("_G")||Number(match![1])!==slot+1||!/^(?:[a-z]|arg|value|number|string)\d*$/.test(param.name)||param.name===label)continue;
     if(proto){
       const first=proto.instructions[0],entry=first?.opcode===Opcode.PREPVARARGS?first.pc+first.width:0;
       // The pinned VM's canonical modern variadic form opens authored
@@ -116,6 +154,21 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
     }else if(nativeNames.has(param.name)||nativeNames.has(label))continue;
     const old=keep.get(param);
     keep.set(param,old===undefined||old?.label===label?{label,fn}:null);
+  }
+  // An isolated prose subject can name a concept rather than the formal.
+  // Only use a full consecutive signature covering all slots in declaration
+  // order, with each diagnostic testing its own unchanged actual formal.
+  for(const [fn,rows] of consecutive){
+    const p=nativeChild(fn);
+    if(!p||rows.length!==fn.params.length||new Set(rows.map(x=>x.label)).size!==rows.length||
+      !rows.every((x,i)=>x.parameter.declarationIndex===i&&x.tag===rows[0]!.tag&&
+        (i===0||x.i-rows[i-1]!.i<=2&&x.pc>rows[i-1]!.pc)))continue;
+    if(rows.some((x,i)=>p.locals.some(l=>l.register===i&&l.startPc===0&&l.endPc>0&&l.name!==x.label)))continue;
+    for(const {label,parameter} of rows){
+      if(parameter.name===label)continue;
+      const old=keep.get(parameter);
+      keep.set(parameter,old===undefined||old?.label===label?{label,fn}:null);
+    }
   }
   const builtin=(e:Expression,name:string):boolean=>{
     if(e.kind!=="identifier")return false;
