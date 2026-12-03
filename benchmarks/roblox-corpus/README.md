@@ -163,3 +163,22 @@ python3 benchmarks/roblox-corpus/validate_sift_specs.py \
 Add `--save-traces DIRECTORY` to retain both versions' stdout and stderr for
 every profile. The harness checks all 193 Sift artifact pairs per profile,
 including modules that are not loaded by these specs.
+
+### Optional selected upstream Roact specs
+
+Replay 31 pinned Roact spec modules, covering the component lifecycle,
+bindings, refs, elements, signals and related utilities. Per profile, 163
+cases and 360 assertions run; six cases are skipped by the upstream specs
+and are reported separately. The validator preserves both raw trace hashes
+and only ignores recompiled line positions in two source-trace observations.
+It compares function names, frame order, assertion values, and all other
+observations and stderr.
+
+```sh
+python3 benchmarks/roblox-corpus/validate_roact_specs.py \
+  --results RESULTS.json --compiler LUAU_COMPILE --host CORPUS_HOST
+```
+
+Use `--save-traces DIRECTORY` for the unmodified traces. This is a headless
+subset, not a claim about the full Roact suite or Roblox Studio behavior,
+and does not affect frozen scoring.
