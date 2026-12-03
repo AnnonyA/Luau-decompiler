@@ -129,7 +129,11 @@ python3 benchmarks/roblox-corpus/validate_comm_middleware.py --results RESULTS.j
 
 ### Optional compiler-semantics replays
 
-Ten additional checks replay the original and rebuilt artifacts directly in
+The Fusion debugger replay verifies inactive guards, provider lookup and
+replacement order, error-object identity, and bare-return arity on the
+original and rebuilt ExternalDebug module in all six profiles.
+
+Eleven additional checks replay the original and rebuilt artifacts directly in
 the pinned Luau VM. They cover Rodux assertion lookup order and constructor
 capture/return arity, Fusion scalar choices and equality metamethods, RbxUtil
 Option identity, Sift relative indexes and vararg-list iteration, and the
