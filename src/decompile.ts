@@ -1,3 +1,4 @@
+import { recoverNativeFieldFunctions } from "./reconstruct/NativeFieldFunctions.js";
 import { recoverNativeMetatableFields } from "./reconstruct/NativeMetatableFields.js";
 import { recoverNativeGenericVararg } from "./reconstruct/NativeGenericVararg.js";
 import { recoverRelativeIndexRoles } from "./reconstruct/RelativeIndexRoles.js";
@@ -265,6 +266,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverNativeAssertArguments(ast, reconstructionModule, decoded.module);
       ast = recoverNativeMetatableArguments(ast, reconstructionModule, decoded.module);
       ast = recoverNativeMetatableFields(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeFieldFunctions(ast, reconstructionModule, decoded.module);
       ast = recoverNativeGenericVararg(ast, reconstructionModule, decoded.module);
       ast = recoverGuardedDebugAliases(ast, reconstructionModule, decoded.module);
       ast = recoverNativeBranchLocalJoin(ast, reconstructionModule, decoded.module);
