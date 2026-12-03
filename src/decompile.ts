@@ -1,3 +1,4 @@
+import { recoverRelativeIndexRoles } from "./reconstruct/RelativeIndexRoles.js";
 import { recoverNativeMetatableArguments } from "./reconstruct/NativeMetatableArguments.js";
 import { recoverNativeAssertArguments } from "./reconstruct/NativeAssertArguments.js";
 import { recoverNativeBranchReturnSelect } from "./reconstruct/NativeBranchReturnSelect.js";
@@ -229,6 +230,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (preserveCasing) {
       roles = recoverPackageRootNames(roles, debugNames);
       roles = recoverNumericArrayRoles(roles, debugNames);
+      roles = recoverRelativeIndexRoles(roles, debugNames);
       roles = recoverCollectionCallbackNames(roles, debugNames);
       roles = recoverFactoryVariantNames(roles, debugNames);
       roles = recoverConstructorReceiverNames(roles, debugNames);
