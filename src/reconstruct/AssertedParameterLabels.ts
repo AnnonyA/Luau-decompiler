@@ -96,7 +96,11 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
     const proto=nativeChild(fn);
     if(proto){
       const first=proto.instructions[0],entry=first?.opcode===Opcode.PREPVARARGS?first.pc+first.width:0;
-      const active=proto.locals.filter(l=>l.register===slot&&l.startPc<=entry&&entry<l.endPc);
+      // The pinned VM's canonical modern variadic form opens authored
+      // formal ranges after PREPVARARGS. A stale pre-entry range cannot
+      // override a label linked to the actual checked formal.
+      const exactEntry=raw.version>=14&&proto.isVararg&&first?.pc===0&&first.opcode===Opcode.PREPVARARGS;
+      const active=proto.locals.filter(l=>l.register===slot&&(exactEntry?l.startPc===entry:l.startPc<=entry)&&entry<l.endPc);
       if(active.length>1||active.length===1&&active[0]!.name!==label)continue;
     }else if(nativeNames.has(param.name)||nativeNames.has(label))continue;
     const old=keep.get(param);

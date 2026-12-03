@@ -47,3 +47,11 @@ print(calls,x.n,y.n,ok1,ok2)
     expect(exec(result.source)).toBe(exec(read("roster.luau").toString()));
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+it("preserves a genuine variadic entry label against disagreeing diagnostic text",()=>{
+  const result=decompile(read("conflicting-O2g2.luauc"),{opcodeEncoding:"official"});
+  if(!result.ok)throw new Error(result.error);
+  const proto=result.module.prototypes.find(p=>p.debugName==="run")!;
+  expect(proto.locals.some(l=>l.register===0&&l.startPc===1&&l.name==="actual")).toBe(true);
+  expect(result.source).not.toMatch(/function run\(decoy\b/);
+  expect(result.source).toContain("Parameter #1 (decoy)");
+});
