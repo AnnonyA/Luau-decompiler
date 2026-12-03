@@ -1,6 +1,6 @@
 import {analyzeBindings,type LexicalBinding} from "../analysis/Bindings.js";
 import {mapStatementExpressions,rewriteExpression} from "../ast/AstWalk.js";
-import type {CallExpression,Chunk,Expression,FunctionExpression,TableField} from "../ast/Ast.js";
+import type {CallExpression,Chunk,Expression,FunctionExpression,Statement,TableField} from "../ast/Ast.js";
 import {Opcode} from "../decode/Opcode.js";
 import {lineAt,type BytecodeModule} from "../decode/Prototype.js";
 import {isValidIdentifier} from "./Naming.js";
@@ -35,8 +35,9 @@ export function recoverNativeClosureCallRecords(ast:Chunk,normal:BytecodeModule,
       template?.kind==="table"?template.keys.map(key=>({key,value:-1})):undefined;
     if(!entries||entries.length<2||entries.length>12||entries.some(e=>e.value!==-1)||
       new Set(entries.map(e=>e.key)).size!==entries.length||value.fields.length+b.reads.length!==entries.length+1)continue;
-    const own=b.reads.at(-1)!,consume=body[begin+b.reads.length];
-    if(!consume||own.statement!==consume||own.scope!==b.scope||owners.get(own.node)!==b)continue;
+    const own=b.reads.at(-1)!,consume=own.statement,stop=body.indexOf(consume);
+    if(stop<=begin||stop-begin>36||own.scope!==b.scope||owners.get(own.node)!==b)continue;
+    const replaced=new Set<Statement>([decl]);
     if(consume.kind!=="local"&&consume.kind!=="return"&&consume.kind!=="expression-stmt")continue;
     if(consume.kind!=="expression-stmt"&&consume.values.length!==1)continue;
     let head=consume.kind==="expression-stmt"?consume.expression:consume.values[0];
@@ -54,18 +55,24 @@ export function recoverNativeClosureCallRecords(ast:Chunk,normal:BytecodeModule,
     let at=i+1;
     const fields:TableField[]=[];
     for(const [fieldIndex,entry] of entries.entries()){
-      const name=p.constants[entry.key],op=ins[at];
+      const name=p.constants[entry.key],keyIns=ins[at];
+      const keyed=(keyIns?.opcode===Opcode.LOADK||keyIns?.opcode===Opcode.LOADKX)&&
+        keyIns.a===alloc.a+1&&keyIns.constantIndex===entry.key;
+      const op=ins[at+Number(keyed)];
       if(name?.kind!=="string"||!isValidIdentifier(name.value)||!op||
-        (op.opcode!==Opcode.NEWCLOSURE&&op.opcode!==Opcode.DUPCLOSURE)||op.a!==alloc.a+1)break;
+        (op.opcode!==Opcode.NEWCLOSURE&&op.opcode!==Opcode.DUPCLOSURE)||op.a!==alloc.a+1+Number(keyed))break;
       const pool=op.opcode===Opcode.DUPCLOSURE?p.constants[op.d]:undefined;
       const childId=op.opcode===Opcode.NEWCLOSURE?p.childProtoIds[op.d]:pool?.kind==="closure"?pool.protoId:undefined;
       const child=raw.prototypes[childId??-1];
       if(!child||child.debugName!==name.value||child.numUpvalues>24||
         op.opcode===Opcode.DUPCLOSURE&&child.numUpvalues!==0)break;
-      const end=at+1+child.numUpvalues,store=ins[end];
-      if(store?.opcode!==Opcode.SETTABLEKS||store.a!==op.a||store.b!==alloc.a||store.constantIndex!==entry.key||
+      const end=at+Number(keyed)+1+child.numUpvalues,store=ins[end];
+      if(!store||store.a!==op.a||store.b!==alloc.a||
+        (keyed?(store.opcode!==Opcode.SETTABLE||store.c!==keyIns.a||lineAt(p,keyIns.pc)!==lineAt(p,op.pc)):
+          (store.opcode!==Opcode.SETTABLEKS||store.constantIndex!==entry.key))||
         lineAt(p,op.pc)!==lineAt(p,store.pc)||
-        ins.slice(at+1,end).some(x=>x.opcode!==Opcode.CAPTURE||x.a>2||x.a!==2&&x.b>=alloc.a))break;
+        ins.slice(at+Number(keyed)+1,end).some(x=>x.opcode!==Opcode.CAPTURE||x.a>2||x.a!==2&&x.b>=alloc.a)||
+        keyed&&p.locals.some(l=>l.register===op.a&&l.startPc<=store.pc&&l.endPc>op.pc))break;
       const represented=value.fields[fieldIndex];
       let fieldValue:FunctionExpression;
       if(represented){
@@ -73,11 +80,38 @@ export function recoverNativeClosureCallRecords(ast:Chunk,normal:BytecodeModule,
         fieldValue=represented.value;
       }else{
         const suffix=fieldIndex-value.fields.length;
-        const member=body[begin+1+suffix],read=b.reads[suffix];
-        if(member?.kind!=="function-decl"||member.local||member.name!==b.name+"."+name.value||
-          read?.statement!==member||!read.declarationRoot||read.scope!==b.scope)break;
-        const {kind:_,local:__,name:___,...rest}=member;
-        fieldValue={...rest,kind:"function-expr",debugName:name.value};
+        const read=b.reads[suffix],member=read?.statement;
+        if(!member||read.scope!==b.scope||!body.slice(begin+1,stop).includes(member))break;
+        if(member.kind==="function-decl"&&!member.local&&read.declarationRoot&&member.name===b.name+"."+name.value){
+          const {kind:_,local:__,name:___,...rest}=member;
+          fieldValue={...rest,kind:"function-expr",debugName:name.value};
+        }else{
+          // O0 stages the literal key in a register, then assigns a separately
+          // printed closure to the private record. Only consume the synthetic
+          // function binding when no other reference sees that binding.
+          if(!keyed||member.kind!=="assign"||member.targets.length!==1||member.values.length!==1)break;
+          const target=member.targets[0],source=member.values[0];
+          if(target?.kind!=="index"||read.node!==target.table||target.key.kind!=="literal"||
+            target.key.value!==name.value||source?.kind!=="identifier")break;
+          const alias=owners.get(source),d=alias?.declaration;
+          if(!alias||!d||alias===b||alias.scope!==b.scope||alias.captured||alias.reads.length!==1)break;
+          const start=body.indexOf(d as Statement),storeIndex=body.indexOf(member);
+          if(start<Math.max(0,begin-2)||start>=storeIndex||storeIndex>=stop)break;
+          if(d.kind==="function-decl"&&d.local&&alias.writes.length===0&&d.name===name.value){
+            const {kind:_,local:__,name:___,...rest}=d;
+            fieldValue={...rest,kind:"function-expr",debugName:name.value};
+          }else{
+            if(d.kind!=="local"||d.names.length!==1||d.values.length!==0||d.debugDeclaration||
+              d.definition?.debugName||d.slotDefinitions||d.types?.some(Boolean)||alias.writes.length!==1)break;
+            const write=alias.writes[0]!,set=write.statement;
+            if(write.scope!==b.scope||body[start+1]!==set||start+1>=storeIndex||
+              set.kind!=="assign"||set.targets.length!==1||set.targets[0]!==write.node||set.values.length!==1||
+              set.values[0]?.kind!=="function-expr")break;
+            fieldValue=set.values[0];replaced.add(set);
+          }
+          replaced.add(d);
+        }
+        replaced.add(member);
       }
       if(fieldValue.debugName!==child.debugName||fieldValue.isVararg!==child.isVararg||
         fieldValue.params.length!==child.numParams||fieldValue.creationSite?.ownerProtoId!==p.id||
@@ -94,10 +128,13 @@ export function recoverNativeClosureCallRecords(ast:Chunk,normal:BytecodeModule,
       call.a!==callee.a||call.b!==2||call.c!==2||origin(invoke.evaluation.pc)!==call.pc||
       ins.some(x=>x.jumpTarget!==undefined&&x.jumpTarget>callee.pc&&x.jumpTarget<=call.pc)||
       p.locals.some(l=>l.register===alloc.a&&l.startPc<=call.pc&&l.endPc>alloc.pc))continue;
+    let first=begin;
+    while(first>0&&replaced.has(body[first-1]!))first--;
+    if(replaced.size!==stop-first||body.slice(first,stop).some(s=>!replaced.has(s)))continue;
     const result=mapStatementExpressions(consume,e=>rewriteExpression(e,
       node=>node===invoke?{...invoke,args:[{...value,fields}]}:node));
     if(result===consume)continue;
-    body.splice(begin,b.reads.length+1,result);
+    body.splice(first,stop-first+1,result);
   }
   return ast;
 }

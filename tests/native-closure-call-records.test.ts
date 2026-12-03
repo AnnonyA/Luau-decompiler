@@ -16,7 +16,7 @@ it.each(cases)("replays $mode closure-record ownership in $opt$g",({mode,opt,g})
   const result=decompile(bytes,{opcodeEncoding:"official"});
   if(!result.ok)throw Error(result.error);
   expect(result.validation).toEqual([]);
-  if(mode==="literal"&&opt!=="O0")expect(result.source).toMatch(/consum(?:e|er)\(\{\s*bump = function/);
+  if(mode==="literal")expect(result.source).toMatch(/consum(?:e|er)\(\{\s*bump = function/);
   if(mode==="escaped")expect(result.source).toMatch(/observePartial\(\w+\)[\s\S]*consum(?:e|er)\(\w+\)/);
   const vm=process.env.LUVEX_NATIVE_LUAU;
   if(!vm)return;
