@@ -71,12 +71,18 @@ export function recoverDirectModuleReturn(ast:Chunk,module:BytecodeModule,raw:By
   const constant=create?.opcode===Opcode.DUPCLOSURE?proto.constants[create.d]:undefined;
   const child=constant?.kind==='closure'?raw.prototypes[constant.protoId]:undefined;
   if(!create||child?.debugName!==key||child.numUpvalues||
-    proto.instructions.filter(i=>i.opcode===Opcode.DUPCLOSURE&&i.d===create.d).length!==1||
-    !proto.locals.some(l=>l.name===key&&l.register===create.a&&l.startPc===create.pc+create.width&&l.endPc>exit.pc))return ast;
+    proto.instructions.filter(i=>i.opcode===Opcode.DUPCLOSURE&&i.d===create.d).length!==1)return ast;
+  const creationLine=lineAt(proto,create.pc);
+  const liveNames=proto.locals.filter(l=>l.register===create.a&&l.startPc<=exit.pc&&l.endPc>create.pc);
+  const linked=liveNames.length===1&&liveNames[0]!.name===key&&liveNames[0]!.startPc===create.pc+create.width&&
+    liveNames[0]!.endPc>exit.pc;
+  if(liveNames.length&&!linked)return ast;
   const prefix=proto.instructions.filter(i=>i.pc>create.pc&&i.pc<exit.pc);
   const tableWrite=prefix.find(i=>i.opcode===Opcode.DUPTABLE&&i.a===exit.a);
   const publish=prefix.find(i=>i.opcode===Opcode.SETTABLEKS&&i.a===create.a&&i.b===exit.a);
   const field=publish?.constantIndex!==undefined?proto.constants[publish.constantIndex]:undefined;
+  const tableLine=tableWrite&&lineAt(proto,tableWrite.pc);
+  if(!linked&&(creationLine===undefined||tableLine===undefined||creationLine>=tableLine))return ast;
   if(!tableWrite||!publish||publish.pc<tableWrite.pc||field?.kind!=='string'||field.value!==key||
     prefix[0]!==tableWrite||prefix.at(-1)!==publish||
     prefix.slice(1).some(i=>i.opcode!==Opcode.SETTABLEKS||i.b!==exit.a))return ast;

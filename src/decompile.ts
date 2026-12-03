@@ -40,11 +40,13 @@ import { recoverPrivateTemplateTails } from "./reconstruct/PrivateTemplateTails.
 import { recoverPrivateBooleanSelections, recoverSharedScalarFallbacks } from "./ast/StructureRefinement.js";
 import { recoverInlineNativeCallees } from "./reconstruct/InlineNativeCallees.js";
 import { recoverNativeLeadingCallFold } from "./reconstruct/NativeLeadingCallFold.js";
+import { recoverPreallocatedCallArguments } from "./reconstruct/PreallocatedCallArguments.js";
 import { recoverPrivateParallelSwaps } from "./reconstruct/PrivateParallelSwaps.js";
 import {reconcileWrittenLocalTypes} from "./reconstruct/InferredLocalTypes.js";
 import {recoverNativeTailCompound} from "./reconstruct/NativeTailCompound.js";
 import {restoreReturnedNativeRecordName} from "./reconstruct/ReturnedNativeRecordName.js";
 import {recoverDirectModuleReturn} from "./reconstruct/DirectModuleReturn.js";
+import {recoverNamedScalarExport} from "./reconstruct/NamedScalarExport.js";
 import {recoverCallArgumentScratch} from "./reconstruct/CallArgumentScratch.js";
 import {removeImpossibleLoopGuards} from "./reconstruct/ImpossibleLoopGuards.js";
 import { annotateNativeFormals } from "./reconstruct/NativeFormalTypes.js";
@@ -286,6 +288,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverNativeDelayedKeyedStores(ast, reconstructionModule, decoded.module);
       ast = recoverNativeCallScopes(ast, reconstructionModule, decoded.module);
       ast = recoverNativeLeadingCallFold(ast, reconstructionModule, decoded.module);
+      if (preserveCasing) ast = recoverPreallocatedCallArguments(ast, reconstructionModule, decoded.module);
       ast = recoverNativeAssertArguments(ast, reconstructionModule, decoded.module);
       ast = recoverNativeMetatableArguments(ast, reconstructionModule, decoded.module);
       ast = recoverNativeMetatableFields(ast, reconstructionModule, decoded.module);
@@ -299,6 +302,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverForwardConstructors(ast, decoded.module);
       ast = recoverNativeParameterDefaults(ast, decoded.module);
       ast = recoverDirectModuleReturn(ast, reconstructionModule, decoded.module);
+      if (preserveCasing) ast = recoverNamedScalarExport(ast, reconstructionModule, decoded.module);
     }
     if (!options.nameCasing || options.nameCasing === "preserve") ast = restoreReturnedNativeRecordName(ast, reconstructionModule, decoded.module);
     ast = recoverNativeTailCompound(ast, reconstructionModule, decoded.module);
