@@ -209,3 +209,22 @@ Add `--save-traces DIRECTORY` to retain raw stdout and stderr. Only the locked
 headless subset is covered; Instance-dependent specs and upstream cases that
 don't pass in the pinned CLI environment are not included. This doesn't
 change the frozen profile inventory, the 66 scored scenarios, or similarity.
+
+### Optional selected upstream RbxUtil tests
+
+Replay the pinned Option, Signal, Symbol and Trove tests via RbxUtil's
+unmodified runner: 81 cases per profile. Each profile crosses original and
+rebuilt production bytecode with original and rebuilt test modules. The
+mocked heartbeat and Instance tree cover only the operations these suites
+exercise; they do not establish Roblox Studio or scheduler equivalence.
+The replay also checks the two scheduled Trove errors in order, ignoring
+just the recompiled spec line coordinates in those error messages.
+
+```sh
+python3 benchmarks/roblox-corpus/validate_rbxutil_tests.py \
+  --results RESULTS.json --upstream PINNED_RBXUTIL_CHECKOUT \
+  --compiler LUAU_COMPILE --host CORPUS_HOST --engine BUILT_LUVEX
+```
+
+Use `--save-traces DIRECTORY` to keep raw harness stdout and stderr. The
+optional checks leave the frozen scoring inputs and scenarios unchanged.

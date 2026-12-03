@@ -1,0 +1,17 @@
+{
+  "revision": "5437776752daaeb2f6e43b23c03be2ee5af71a56",
+  "packages": [
+    "option",
+    "signal",
+    "symbol",
+    "trove"
+  ],
+  "source_sha256": {
+    "ci/Test.luau": "f73c325daaad253fb580cd81804c526e8277bf42dafda6fa8cf31934520a0d1d",
+    "modules/option/init.test.luau": "e6273820e80913d23e2d70ebbee24bd7ad1de32f12c437f7c5d77bebeda5a3a2",
+    "modules/signal/init.test.luau": "124fb877609ce603dffc799c9d7a8d37601abd4d267a8eeb4a1c91cf921994a2",
+    "modules/symbol/init.test.luau": "65efb98c9b1c7489dd0882b97d43954399b56ce95ba73353f5478f511261e668",
+    "modules/trove/init.test.luau": "3d5b04c0a3391bd71db41fc5630a41d91471153bf71117da52dc42569d3da4e4"
+  },
+  "cases": 81
+}
