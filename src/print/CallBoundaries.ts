@@ -21,11 +21,14 @@ export function analyzeCallBoundaries(body: Block): CallBoundaryPresentation {
   const calls: CallExpression[] = [];
   const returns = new Set<CallExpression>();
   const occurrences = new Map<CallExpression,number>();
+  const functionOccurrences = new Map<object,number>();
   const pending: unknown[] = [body];
   while (pending.length) {
     const value = pending.pop();
     if (!value || typeof value !== "object") continue;
     const node = value as {kind?: string};
+    if(node.kind==="function-decl"||node.kind==="function-expr")
+      functionOccurrences.set(node,(functionOccurrences.get(node)??0)+1);
     if (node.kind === "call") {
       const call = value as CallExpression;
       if (call.preserveBoundary && !call.inlineForIdentity) {
@@ -160,11 +163,33 @@ export function analyzeCallBoundaries(body: Block): CallBoundaryPresentation {
   // but fixed-arity parameters are deliberately not runtime proofs: when the
   // enclosing function is inlined, compileInlinedCall substitutes argument
   // initializers and analyzes its builtins again.
+  // The pinned inliner only substitutes calls inside this compiled AST.
+  // A closure used solely as a direct module return has no AST call site
+  // from which a constant renderer or a builtin table can be supplied.
+  // Do not infer this for function-valued table fields or forward aliases.
+  const exported=new Set<object>();
+  const moduleReturn=body.statements.at(-1);
+  if(moduleReturn?.kind==="return")for(const value of moduleReturn.values){
+    const e=ungroup(value);
+    if(e.kind==="function-expr"){if(functionOccurrences.get(e)===1)exported.add(e);continue;}
+    if(e.kind!=="identifier")continue;
+    const b=references.get(e);
+    if(!b||b.scope!==body||b.writes.length||b.captured||b.reads.length!==1||
+      b.reads[0]!.node!==e||b.reads[0]!.statement!==moduleReturn)continue;
+    const declaration=b.declaration;
+    if(declaration.kind==="function-decl"&&declaration.local&&
+      functionOccurrences.get(declaration)===1)exported.add(declaration);
+    else if(declaration.kind==="local"&&declaration.names.length===1&&declaration.values.length===1){
+      const init=ungroup(declaration.values[0]!);
+      if(init.kind==="function-expr"&&functionOccurrences.get(init)===1)exported.add(init);
+    }
+  }
   const runtimeReceiver = (binding: LexicalBinding): boolean => {
     const decl = binding.declaration;
     return binding.writes.length !== 0 || decl.kind === "generic-for" || decl.kind === "numeric-for" ||
       ((decl.kind === "function-expr" || decl.kind === "function-decl") && binding.scope === decl.body &&
-        (decl.isVararg || usesFunctionEnvironment || (decl.kind === "function-decl" && decl.name.includes(":"))));
+        (decl.isVararg || usesFunctionEnvironment || exported.has(decl) ||
+          (decl.kind === "function-decl" && decl.name.includes(":"))));
   };
   // ValueTracking marks an assigned global Written for the whole chunk.
   // getBuiltin and canImport then reject that global, including library

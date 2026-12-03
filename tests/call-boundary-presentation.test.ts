@@ -127,3 +127,28 @@ it.each([undefined, "other", "run"])("preserves a table function's recorded debu
   const table: Expression = {kind: "table", fields: [{key: lit("run"), value}]};
   expect(output([], table)).toContain(debugName === "run" ? "run = function" : '["run"] = function');
 });
+
+it("prints receiver fields ungrouped only for an uncalled direct module export",()=>{
+  const use=invoke({kind:"property",object:ident("renderer"),name:"draw"});
+  const exportReturn:Statement={kind:"return",values:[ident("create")]};
+  const factory:Statement={kind:"function-decl",local:true,name:"create",params:["renderer"],isVararg:false,
+    body:block([{kind:"return",values:[{kind:"function-expr",params:[],isVararg:false,
+      body:block([{kind:"return",values:[use]}])}]}])};
+  expect(printLuau(chunk([factory,exportReturn]))).toContain("return renderer.draw()");
+  const internal:Statement={kind:"expression-stmt",expression:{kind:"call",callee:ident("create"),
+    args:[{kind:"table",fields:[{name:"draw",value:fn()}]}],open:false}};
+  expect(printLuau(chunk([factory,internal,exportReturn]))).toContain("return (renderer.draw)()");
+  expect(printLuau(chunk([factory,{kind:"return",values:[{kind:"table",fields:[{name:"factory",value:ident("create")}]}]}])))
+    .toContain("return (renderer.draw)()");
+});
+
+it("does not use a returned function expression as proof when its node is shared with a local call",()=>{
+  const use=invoke({kind:"property",object:ident("renderer"),name:"draw"});
+  const literal:Expression={kind:"function-expr",params:["renderer"],isVararg:false,
+    body:block([{kind:"return",values:[use]}])};
+  expect(printLuau(chunk([{kind:"return",values:[literal]}]))).toContain("return renderer.draw()");
+  const internal:Statement={kind:"expression-stmt",expression:{kind:"call",callee:ident("private"),
+    args:[{kind:"table",fields:[{name:"draw",value:fn()}]}],open:false}};
+  expect(printLuau(chunk([local("private",literal),internal,{kind:"return",values:[literal]}])))
+    .toContain("return (true and renderer.draw)()");
+});
