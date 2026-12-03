@@ -47,6 +47,7 @@ import {recoverNativeTailCompound} from "./reconstruct/NativeTailCompound.js";
 import {restoreReturnedNativeRecordName} from "./reconstruct/ReturnedNativeRecordName.js";
 import {recoverDirectModuleReturn} from "./reconstruct/DirectModuleReturn.js";
 import {recoverNativeMethodClosureArgument} from "./reconstruct/NativeMethodClosureArgument.js";
+import {recoverNativeConditionalLabels} from "./reconstruct/NativeConditionalLabels.js";
 import {recoverNativeRecordClosureTransfer} from "./reconstruct/NativeRecordClosureTransfer.js";
 import {recoverNativeRecordCallPrefix} from "./reconstruct/NativeRecordCallPrefix.js";
 import {recoverNamedScalarExport} from "./reconstruct/NamedScalarExport.js";
@@ -329,6 +330,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverComponentLiteralNames(ast, debugNames);
       ast = recoverAssertedParameterLabels(ast, debugNames, reconstructionModule, decoded.module);
       ast = recoverSpecialKeyCacheNames(ast, debugNames);
+      ast = recoverNativeConditionalLabels(ast, reconstructionModule, decoded.module);
       ast = recoverRelativeIndexRoles(ast, debugNames);
     }
     // Recover names on the proved receiver/field declarations before
