@@ -7,7 +7,7 @@ import {expect,it} from "vitest";
 import {decompile} from "../src/decompile.js";
 
 const fixture=(file:string)=>readFileSync(new URL(`./fixtures/forward-constructor/${file}`,import.meta.url));
-it.each(["private-O0g2","private-O2g2","captured-O0g2","captured-O2g2"])(
+it.each(["private-O0g1","private-O2g1","private-O0g2","private-O2g2","captured-O0g1","captured-O2g1","captured-O0g2","captured-O2g2"])(
   "retains blank declaration and the constructor's single evaluation in %s",stem=>{
     const captured=stem.startsWith("captured");
     const raw=fixture(stem+".luauc");
@@ -16,8 +16,8 @@ it.each(["private-O0g2","private-O2g2","captured-O0g2","captured-O2g2"])(
     const result=decompile(raw,{opcodeEncoding:"official"});
     if(!result.ok)throw Error(result.error);
     expect(result.validation).toEqual([]);
-    if(captured)expect(result.source).toMatch(/local product = nil[\s\S]+return product/);
-    else expect(result.source).toMatch(/local product\s+product = \{ item = build\(value\) \}/);
+    if(captured)expect(result.source).toMatch(/local (\w+) = nil[\s\S]+return \1/);
+    else expect(result.source).toMatch(/local (\w+)\s+\1 = \{ item = \w+\(\w+\) \}/);
     const vm=process.env.LUVEX_NATIVE_LUAU;if(!vm)return;
     const dir=mkdtempSync(join(tmpdir(),"luvex-forward-constructor-"));
     try{
