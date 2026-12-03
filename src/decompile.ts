@@ -1,3 +1,4 @@
+import { recoverMetamethodRoleNames } from "./reconstruct/MetamethodRoleNames.js";
 import type { Statement } from "./ast/Ast.js";
 import { nativeSeparateReturnSlots } from "./reconstruct/NativeSeparateReturnSlots.js";
 import { recoverNativeEmptyTableInitializers } from "./reconstruct/NativeEmptyTableInitializers.js";
@@ -363,6 +364,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverNativeMethodClosureArgument(ast, reconstructionModule, decoded.module);
     }
     if (preserveCasing) ast = recoverNativeLexicalWrites(ast, reconstructionModule, decoded.module);
+    if (preserveCasing) ast = recoverMetamethodRoleNames(ast, debugNames);
     if (preserveCasing) ast = recoverArrayConsumerNames(ast, debugNames);
     if (!options.typeAnnotations || options.typeAnnotations === "useful") ast = reconcileWrittenLocalTypes(ast);
     const validation = validateAst(ast);

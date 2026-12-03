@@ -96,6 +96,26 @@ export function recoverProtectedPackNames(ast:Chunk,nativeNames:ReadonlySet<stri
           a.reads.every((r,k)=>ref(r)===ref(b.reads[k]!))&&a.writes.every((r,k)=>ref(r)===ref(b.writes[k]!));
       });
   };
+  const roleLocals=(b:LexicalBinding,pattern:RegExp):b is LexicalBinding&{declaration:Local}=>
+    b.declaration.kind==="local"&&b.declarationIndex!==undefined&&pattern.test(b.name)&&
+    !nativeNames.has(b.name)&&!types.has(b.name)&&!baseline.globals.has(b.name)&&
+    b.reads.length>0&&b.reads.every(r=>!r.declarationRoot&&owners.get(r.node)===b);
+  const captures=(temp:LexicalBinding,tuple:Local)=>{
+    const read=temp.reads.length===1?temp.reads[0]:undefined,stmt=read?.statement;
+    if(!read||read.scope!==temp.scope||temp.writes.length||stmt?.kind!=="assign"||
+      stmt.targets.length!==stmt.values.length||stmt.targets.length>2)return;
+    const i=stmt.values.indexOf(read.node),where=temp.scope.statements.indexOf(stmt),at=temp.scope.statements.indexOf(tuple);
+    if(i<0||at<0||where<=at||where>at+2)return;
+    const target=stmt.targets[i]!,b=owners.get(target);
+    if(!b||!b.captured||b.scope===temp.scope||b.writes.length!==1||b.writes[0]?.node!==target||
+      b.declaration.kind!=="local"||b.declaration.names.length!==1||
+      (b.declaration.values.length!==0&&(b.declaration.values[0]?.kind!=="literal"||b.declaration.values[0].value!==null)))return;
+    return b;
+  };
+  function setRole(b:LexicalBinding&{declaration:Local},n:string){
+    b.declaration.names[b.declarationIndex!]=n;
+    for(const r of [...b.reads,...b.writes])r.node.name=n;
+  }
   let trials=0;
   for(const tuple of tuples){
     const call=tuple.values[0] as Call;
@@ -108,16 +128,25 @@ export function recoverProtectedPackNames(ast:Chunk,nativeNames:ReadonlySet<stri
       // distinguish this pair from arbitrary length-like tuple positions.
       if(!pairs.has(wrapper.declaration as Fn))continue;
       const length=slots.find(x=>x.declarationIndex===0),values=slots.find(x=>x.declarationIndex===1);
-      if(!length||!values||!tupleUses.has(length)||!/^(?:result|count|value)\d*$/.test(length.name)||
-         !/^list\d*$/.test(values.name)||types.has("length")||types.has("values")||
-         [length,values].some(b=>b.writes.length||nativeNames.has(b.name)||types.has(b.name)||
-            baseline.globals.has(b.name)||b.reads.some(r=>r.declarationRoot||owners.get(r.node)!==b))||trials++>=64)continue;
-      const update=(b:LexicalBinding,name:string)=>{
-        tuple.names[b.declarationIndex!]=name;
-        for(const r of b.reads)r.node.name=name;
-      };
-      update(length,"length");update(values,"values");
-      if(!equivalent()){update(length,length.name);update(values,values.name);}
+      if(!length||!values||length.writes.length||values.writes.length)continue;
+      const a=call.open&&call.args.length===1?call.args[0]:undefined;
+      if(a?.kind==="vararg"){
+        const n=captures(length,tuple),v=captures(values,tuple);
+        if(n&&v&&n!==v&&n.scope===v.scope&&roleLocals(n,/^(?:result|count|value)\d*$/)&&
+          roleLocals(v,/^(?:result|list|values?)\d*$/)&&
+          !types.has("argsLength")&&!types.has("args")&&!baseline.globals.has("argsLength")&&!baseline.globals.has("args")&&
+          trials++<64){
+          setRole(n,"argsLength");setRole(v,"args");
+          if(!equivalent()){setRole(n,n.name);setRole(v,v.name);}
+          else continue;
+        }
+      }
+      const future=a?.kind==="method-call"&&a.name==="_unwrap"&&a.args.length===0;
+      const labels=future?["resultLength","result"]:["length","values"];
+      if((!future&&!tupleUses.has(length))||!roleLocals(length,/^(?:result|count|value)\d*$/)||
+        !roleLocals(values,/^list\d*$/)||labels.some(n=>types.has(n)||baseline.globals.has(n))||trials++>=64)continue;
+      setRole(length,labels[0]!);setRole(values,labels[1]!);
+      if(!equivalent()){setRole(length,length.name);setRole(values,values.name);}
       continue;
     }
     if(!wrappers.has(wrapper.declaration as Fn))continue;
