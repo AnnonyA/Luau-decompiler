@@ -1,3 +1,4 @@
+import { recoverNativeModuleSchedule } from "./reconstruct/NativeModuleSchedule.js";
 import { recoverNativeExportFieldDeclaration } from "./reconstruct/NativeExportFieldDeclaration.js";
 import { recoverNativeClosureCallRecords } from "./reconstruct/NativeClosureCallRecords.js";
 import { recoverNativeScopedFlagNames } from "./reconstruct/NativeScopedFlagNames.js";
@@ -342,6 +343,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverNativeRecordClosureTransfer(ast, reconstructionModule, decoded.module);
       ast = recoverNativeClosureCallRecords(ast, reconstructionModule, decoded.module);
       ast = recoverNativeExportFieldDeclaration(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeModuleSchedule(ast, reconstructionModule, decoded.module);
       ast = recoverNativeMethodClosureArgument(ast, reconstructionModule, decoded.module);
     }
     if (preserveCasing) ast = recoverNativeLexicalWrites(ast, reconstructionModule, decoded.module);
