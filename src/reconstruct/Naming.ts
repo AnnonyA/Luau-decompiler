@@ -175,7 +175,7 @@ export function debugNameAt(prototype: Prototype, register: number, pc: number):
 /** The native compiler emits PREPVARARGS before opening the lexical
  * ranges of its fixed arguments. The operand counts those exact slots. A
  * later reused register or an ambiguous lifetime cannot name a formal. */
-function variadicEntryLabel(prototype:Prototype, register:number):string|undefined {
+export function variadicEntryLabel(prototype:Prototype, register:number):string|undefined {
   const first=prototype.instructions[0];
   if(!prototype.isVararg||!prototype.lineInfo||first?.pc!==0||
     first.opcode!==Opcode.PREPVARARGS||first.a!==prototype.numParams||

@@ -23,7 +23,7 @@ import type { Diagnostic } from "../diagnostics.js";
 import { buildSsa, type SsaFunction } from "../ssa/SsaBuilder.js";
 import { openTailsAt } from "../dataflow/OpenTails.js";
 import { computeLiveness, type Liveness } from "../dataflow/Liveness.js";
-import { NameAllocator, debugNameAt, isValidIdentifier, parameterNames } from "./Naming.js";
+import { NameAllocator, debugNameAt, isValidIdentifier, parameterNames, variadicEntryLabel } from "./Naming.js";
 import { nativeGenericIterationNames, nativeNumericInductionName } from "./NumericInductionDebug.js";
 import { repeatedArithmeticRegion } from "./RepeatedArithmetic.js";
 import { sharedPrototypeFamily } from "./SharedPrototypeFamily.js";
@@ -4242,7 +4242,7 @@ class SourceBuilder {
     const fn: Expression = {
       kind: "function-expr",
       debugName: child.debugName,
-      firstParameterDebugName: child.numParams > 0 ? debugNameAt(child, 0, 0) : undefined,
+      firstParameterDebugName: child.numParams > 0 ? debugNameAt(child, 0, 0) ?? variadicEntryLabel(child, 0) : undefined,
       params: reconstructed.params,
       isVararg: child.isVararg,
       body: reconstructed.body,
