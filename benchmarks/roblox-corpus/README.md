@@ -387,3 +387,22 @@ Only their filename/line prefix and the number of assertions reached before
 failure may differ; a changed reason, an additional failure, or changed
 passing observations fails the replay. Use `--save-traces new-dir` to retain
 the raw and unnormalized output of all 24 runs.
+
+### Optional upstream RbxUtil Component spec replay
+
+Use the same sealed module and spec bytecode in all four original/rebuilt
+combinations, in a native Luau host with deterministic time and collection
+tags. This is an additional replay, not a change to the scored harness:
+
+```sh
+python3 benchmarks/roblox-corpus/validate_component_specs.py \
+  --results path/to/results.json --upstream path/to/upstream/rbxutil \
+  --compiler path/to/luau-compile --host path/to/corpus-host
+```
+
+All **nine pinned upstream Component specs** pass per profile. The suite
+covers extension gates, tag and ancestry transitions, component links,
+heartbeat/step delivery, yielding construction, and `WaitForInstance`.
+The script rejects changed pass totals, coverage, traces, or unsealed
+inputs. Studio networking, client rendering, and wall-clock behavior
+are outside the deterministic server-side replay.
