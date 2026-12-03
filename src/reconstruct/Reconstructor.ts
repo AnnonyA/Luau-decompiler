@@ -1262,7 +1262,15 @@ class SourceBuilder {
           for (const [register, binding] of savedEnv) this.env.set(register, binding);
           this.scopedExitContinuations.set(loop, scopedTail.continuation);
         }
-        if (!this.loopTails.has(loop) && exit !== undefined && follow !== undefined && followPureJumps(this.ir.cfg, exit) !== follow) {
+        if (!scopedTail && exit !== undefined && follow !== undefined && !this.loopTails.has(loop)) {
+          const prefix = this.scopedCaptureExitPrefix(loop, header, exit, follow);
+          if (prefix) {
+            exitSetup.push(prefix);
+            this.scopedExitContinuations.set(loop, follow);
+          }
+        }
+        if (!this.scopedExitContinuations.has(loop) && !this.loopTails.has(loop) &&
+            exit !== undefined && follow !== undefined && followPureJumps(this.ir.cfg, exit) !== follow) {
           // Inlined returns may join after a normal-exit fallback assignment.
           // Execute that region only when the entry test fails, not on break.
           this.declareJoinPhis(follow, declarations, 1);
@@ -1345,6 +1353,63 @@ class SourceBuilder {
     if (this.liveness.liveIn[continuation]?.has(register) ||
         (result && (this.liveness.liveIn[continuation]?.has(result.a) || this.env.get(result.a)?.forwardRef))) return undefined;
     return {tail, continuation};
+  }
+
+  /** A private plain-jump exit can put the final write and the matching
+   * close at the start of a larger continuation block. Hoist only the
+   * cell update into the terminating iteration, not any later effects. */
+  private scopedCaptureExitPrefix(loop: NaturalLoop, header: BasicBlock, exit: number, follow: number): Statement | undefined {
+    if (loop.kind !== "while" || this.openPacks.size || this.pendingStack.some(table => !table.flushed)) return;
+    const cfg = this.ir.cfg, members = new Set(loop.blocks);
+    if (members.has(follow) || loop.blocks.some(id => cfg.blocks[id]!.successors.some(to =>
+      !members.has(to) && (id !== header.id || to !== exit)))) return;
+    let previous = header.id, target = exit;
+    const bridges = new Set<number>();
+    for (;;) {
+      if (bridges.size >= 6 || bridges.has(target) || members.has(target) || this.emitted.has(target)) return;
+      const b = cfg.blocks[target];
+      if (!b || b.unreachable || b.predecessors.length !== 1 || b.predecessors[0] !== previous) return;
+      if (target === follow) break;
+      if (b.successors.length !== 1 || !b.instructions.every(i => i.opcode === Opcode.NOP || i.opcode === Opcode.JUMP)) return;
+      bridges.add(target);
+      previous = target;
+      target = b.successors[0]!;
+    }
+    const tail = cfg.blocks[follow]!;
+    const ops = tail.instructions.filter(i => i.opcode !== Opcode.NOP);
+    const [constant, add] = ops;
+    if (!constant || !add || this.consumed.has(constant.pc) || this.consumed.has(add.pc) ||
+        (constant.opcode !== Opcode.LOADK && constant.opcode !== Opcode.LOADN) ||
+        add.opcode !== Opcode.ADD || add.a !== add.b || add.c !== constant.a || add.a === constant.a) return;
+    const register = add.a, binding = this.env.get(register);
+    if (!binding?.name || !binding.pinned || binding.alias || !binding.forwardRef ||
+        !this.scopeStack.at(-1)!.has(binding.name) ||
+        !header.instructions.some(i => i.capture?.type === CaptureType.REF && i.capture.source === register)) return;
+    const bool = ops[2]?.opcode === Opcode.LOADB ? ops[2] : undefined;
+    const closeAt = bool ? 3 : 2, close = ops[closeAt];
+    if (close?.opcode !== Opcode.CLOSEUPVALS || close.a !== register || this.consumed.has(close.pc) ||
+        (bool && (bool.c !== 0 || bool.a === constant.a || bool.a === register || this.consumed.has(bool.pc))) ||
+        loop.backEdges.some(({from}) => !cfg.blocks[from]?.instructions.some(i =>
+          i.opcode === Opcode.CLOSEUPVALS && i.a === register))) return;
+    for (const [slot, item] of this.env) {
+      if (slot !== register && (slot >= register || slot === constant.a || slot === bool?.a) && item.forwardRef) return;
+    }
+    // Require an actual unread kill in the same block, not approximated
+    // liveness across a branch or an open CALL/vararg pack.
+    const unreadKill = (slot: number): boolean => {
+      for (const op of ops.slice(closeAt + 1)) {
+        if (op.uses.includes(slot) || op.jumpTarget !== undefined ||
+            op.call?.argumentCount === "multret" || op.opcode === Opcode.RETURN || op.opcode === Opcode.SETLIST && op.c === 0) return false;
+        if (op.defs.includes(slot)) return true;
+      }
+      return false;
+    };
+    if (!unreadKill(register) || !unreadKill(constant.a) || (bool && !unreadKill(bool.a))) return;
+    const value = constant.opcode === Opcode.LOADN ? lit(constant.d) : this.constantExpr(constant.constantIndex ?? constant.d);
+    if (value.kind !== "literal" || typeof value.value !== "number" || !Number.isFinite(value.value)) return;
+    for (const op of [constant, add, ...(bool ? [bool] : []), close]) this.consumed.add(op.pc);
+    return {kind: "assign", targets:[ident(binding.name)],
+      values:[{kind: "binary", op: "+", left: ident(binding.name), right: value}]};
   }
 
   private emitRepeat(loop: NaturalLoop, header: BasicBlock, visited: Set<number>): Statement {
@@ -1617,19 +1682,22 @@ class SourceBuilder {
     if (cfg.blocks[arm]?.predecessors.length!==1 || cfg.blocks[arm]?.predecessors[0]!==header.id) return undefined;
     const controls=new Set([prep.a,prep.a+1,prep.a+2]), writes=new Set<number>();
     const active=new Set<number>(), checked=new Set<number>();
-    let budget=100;
+    let budget=100, reachesFollow=false;
     const walk=(id:number):boolean=>{
-      if (id===follow) return true;
+      if (id===follow) { reachesFollow=true; return true; }
       if (visited.has(id) || active.has(id) || checked.size+active.size>=8) return false;
       if (checked.has(id)) return true;
       const b=cfg.blocks[id];
-      if (!b || b.unreachable || !this.ir.dominators.dominates(arm,id) || !b.successors.length) return false;
+      if (!b || b.unreachable || !this.ir.dominators.dominates(arm,id)) return false;
+      const last=b.instructions.at(-1);
+      const returns=b.successors.length===0&&last?.opcode===Opcode.RETURN&&last.b>0;
+      if (!b.successors.length&&!returns) return false;
       active.add(id);
       for (const i of b.instructions) {
         if (--budget<0 || i.uses.some(r=>controls.has(r)) || i.defs.some(r=>controls.has(r)) ||
             i.opcode===Opcode.JUMPBACK || i.opcode===Opcode.JUMPX || i.opcode===Opcode.CLOSEUPVALS ||
             i.opcode===Opcode.FORNLOOP || i.opcode===Opcode.FORNPREP ||
-            i.opcode===Opcode.FORGLOOP || isGenericPrep(i.opcode) || i.opcode===Opcode.RETURN ||
+            i.opcode===Opcode.FORGLOOP || isGenericPrep(i.opcode) || (i.opcode===Opcode.RETURN && (!returns || i!==last)) ||
             i.opcode===Opcode.NATIVECALL || i.opcode===Opcode.CAPTURE ||
             (i.call?.argumentCount==="multret" && i.a+1<=prep.a+2) ||
             i.call?.resultCount==="multret" ||
@@ -1644,7 +1712,7 @@ class SourceBuilder {
     };
     if(!walk(arm) || !this.noOpenCellsAtPrep(header.id,prep.pc,Math.min(prep.a,...writes))) return undefined;
     this.liveness??=computeLiveness(cfg);
-    if([...this.liveness.liveIn[follow]??[]].some(r=>controls.has(r)||writes.has(r))) return undefined;
+    if([...this.liveness.liveIn[follow]??[]].some(r=>controls.has(r)||(reachesFollow&&writes.has(r)))) return undefined;
     const statements=this.emitStraight(header);
     const start=this.readRegister(prep.a+2,prep), limit=this.readRegister(prep.a,prep), stride=this.readRegister(prep.a+1,prep);
     const name=this.allocator.reserve("index");
@@ -1655,7 +1723,7 @@ class SourceBuilder {
     this.env.clear();
     for (const [register, value] of saved) this.env.set(register, value);
     for(const r of controls) this.env.delete(r);
-    body.push({kind:"break"});
+    if(reachesFollow && body.at(-1)?.kind!=="return")body.push({kind:"break"});
     statements.push({kind:"numeric-for",name,start,stop:limit,step:isLiteralOne(stride)?undefined:stride,body:block(body)});
     return {statements,follow};
   }

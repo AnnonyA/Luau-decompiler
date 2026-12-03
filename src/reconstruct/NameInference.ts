@@ -495,10 +495,9 @@ function coalesceInStatements(statements: Statement[]): Statement[] {
   const rename = new Map<string, string>();
   const root: Block = { kind: "block", statements };
   const { bindings } = analyzeBindings(root);
-  const bindingOf = (name: string) => {
-    const matches = bindings.filter(binding => binding.name === name);
-    return matches.length === 1 ? matches[0] : undefined;
-  };
+  const byName=new Map<string,LexicalBinding|undefined>();
+  for(const binding of bindings)byName.set(binding.name,byName.has(binding.name)?undefined:binding);
+  const bindingOf = (name: string) => byName.get(name);
   let acc: string | undefined;
   let members: string[] = [];
   for (const name of empties) {
@@ -517,7 +516,8 @@ function coalesceInStatements(statements: Statement[]): Statement[] {
     // header (or by repeat's until), even if it follows the last textual use.
     // Keep storage sharing inside one declaration scope.
     if (owner.scope !== binding.scope ||
-        members.some(member => nameReadAfterDecl(statements, member, name))) {
+        members.some(member => nameUsedAfterDecl(statements, member, name,
+          new Set(bindingOf(member)!.writes.map(write => write.statement))))) {
       acc = name;
       members = [name];
       continue;
@@ -575,7 +575,8 @@ function gatherEmptyGenerated(statements: Statement[], out: string[]): void {
   }
 }
 
-function nameReadAfterDecl(statements: Statement[], acc: string, afterName: string): boolean {
+function nameUsedAfterDecl(statements: Statement[], acc: string, afterName: string,
+  writes: ReadonlySet<Statement>): boolean {
   let seen = false;
   const walk = (items: Statement[]): boolean => {
     for (const item of items) {
@@ -584,7 +585,9 @@ function nameReadAfterDecl(statements: Statement[], acc: string, afterName: stri
         seen = true;
         continue;
       }
-      if (seen && statementReadsName(item, acc)) {
+      // A write-only later use of the old binding can still overwrite
+      // the live replacement. Last-read analysis alone is not enough.
+      if (seen && (writes.has(item) || statementReadsName(item, acc))) {
         return true;
       }
       switch (item.kind) {
