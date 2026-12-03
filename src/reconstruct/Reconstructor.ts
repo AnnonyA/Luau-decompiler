@@ -1639,7 +1639,8 @@ class SourceBuilder {
     this.env.delete(base);
     this.env.delete(base + 1);
     this.env.delete(base + 2);
-    return { kind: "numeric-for", name, start, stop, step, body: block(body) };
+    return { kind: "numeric-for", name, start, stop, step, body: block(body),
+      ...(label ? {nativeIteratorName: label} : {}) };
   }
 
   private genericInputs(loop: NaturalLoop): GenericInputs {
@@ -1704,7 +1705,8 @@ class SourceBuilder {
     for (let i = 0; i < count; i++) {
       this.env.delete(base + 3 + i);
     }
-    return { kind: "generic-for", names, iterators, body: block(body) };
+    return { kind: "generic-for", names, iterators, body: block(body), ...(labels
+      ? {nativeIteratorNames: names.map((_,i)=>labels.get(base+3+i))} : {}) };
   }
 
   private loopFollow(loop: NaturalLoop): number | undefined {

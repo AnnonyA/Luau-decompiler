@@ -120,6 +120,7 @@ export interface RepeatStatement {
 export interface NumericForStatement {
   kind: "numeric-for";
   name: string;
+  nativeIteratorName?: string;
   start: Expression;
   stop: Expression;
   step?: Expression;
@@ -129,6 +130,7 @@ export interface NumericForStatement {
 export interface GenericForStatement {
   kind: "generic-for";
   names: string[];
+  nativeIteratorNames?: Array<string | undefined>;
   iterators: Expression[];
   body: Block;
 }

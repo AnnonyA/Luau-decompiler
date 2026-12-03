@@ -24,13 +24,19 @@ export function restoreDebugShadowNames(ast: Chunk, module?: BytecodeModule, ori
   while (pending.length > 0 && budget-- > 0) {
     const value = pending.pop();
     if (!value || typeof value !== 'object') continue;
-    const node = value as {kind?:string; names?:string[]; params?:string[]; definition?:{debugName?:string}; slotDefinitions?:LocalDeclaration['slotDefinitions']};
+    const node = value as {kind?:string; name?:string; names?:string[]; params?:string[]; definition?:{debugName?:string};
+      slotDefinitions?:LocalDeclaration['slotDefinitions']; nativeIteratorName?:string; nativeIteratorNames?:Array<string|undefined>};
     if (node.kind === 'local' && (suffixed(node.names?.[0], node.definition?.debugName) ||
         canCheckDefinitions && (node.definition?.debugName !== undefined && node.definition.debugName !== node.names?.[0] ||
         node.slotDefinitions?.some((d,i)=>d?.debugName!==undefined&&d.debugName!==node.names?.[i]))) ||
         canCheckFormals && (node.kind === 'function-decl' || node.kind === 'function-expr') &&
         node.params?.some(name => /[0-9]$/.test(name))) {
       candidate = true;
+      break;
+    }
+    if (node.kind==='numeric-for'&&suffixed(node.name,node.nativeIteratorName) ||
+        node.kind==='generic-for'&&node.nativeIteratorNames?.some((name,i)=>suffixed(node.names?.[i],name))) {
+      candidate=true;
       break;
     }
     if (canCheckDefinitions && node.kind==='local' && (node.names?.length??0)>1 &&
@@ -44,6 +50,25 @@ export function restoreDebugShadowNames(ast: Chunk, module?: BytecodeModule, ori
   const baseline = analyzeBindings(ast.body);
   if (baseline.bindings.length > 1500) return ast;
   const changes: Rename[] = [];
+  let opaqueTypes: Set<string> | undefined;
+  const types = (): Set<string> => {
+    if (opaqueTypes) return opaqueTypes;
+    opaqueTypes=new Set();
+    const nodes:unknown[]=[ast.body];
+    let budget=90_000;
+    while(nodes.length){
+      if(--budget===0){opaqueTypes.add("*");break;}
+      const n=nodes.pop();
+      if(!n||typeof n!=="object")continue;
+      for(const [key,value] of Object.entries(n)){
+        if(["types","paramTypes","returnType","genericParams","varargType"].includes(key)){
+          for(const t of Array.isArray(value)?value:[value])if(typeof t==="string")
+            for(const name of t.match(/[A-Za-z_]\w*/g)??[])opaqueTypes.add(name);
+        }else nodes.push(value);
+      }
+    }
+    return opaqueTypes;
+  };
   const childAtSite = new Map<number,Map<number,Prototype>>();
   function childAt(ownerId: number, pc: number): Prototype|undefined {
     if (!module) return;
@@ -139,6 +164,16 @@ export function restoreDebugShadowNames(ast: Chunk, module?: BytecodeModule, ori
       if (proto?.numParams !== decl.params.length + implicit) continue;
       original = debugNameAt(proto,index+implicit,0);
       set = name => { decl.params[index] = name; };
+    }
+    if (decl.kind==='numeric-for' && binding.scope===decl.body && decl.nativeIteratorName) {
+      original=decl.nativeIteratorName;
+      if(suffixed(binding.name,original) && !["*",original,binding.name].some(n=>types().has(n)))
+        set=name=>{decl.name=name;};
+    } else if (decl.kind==='generic-for' && binding.scope===decl.body && index!==undefined &&
+               decl.nativeIteratorNames?.length===decl.names.length) {
+      original=decl.nativeIteratorNames[index];
+      if(original && suffixed(binding.name,original) && !["*",original,binding.name].some(n=>types().has(n)))
+        set=name=>{decl.names[index]=name;};
     }
     if (!set || !original || binding.name===original || !isValidIdentifier(original) ||
         (!exactOrigin && !suffixed(binding.name,original)) || baseline.globals.has(original)) continue;
