@@ -404,5 +404,27 @@ export function recoverNativeSharedCallTails(ast:Chunk, normalized:BytecodeModul
     });
     return changed?{...b,statements}:b;
   });
-  return alternateLane===ast.body?ast:{...ast,body:alternateLane};
+  // A failed first probe and an incompatible second value can both reach
+  // the same native diagnostic call, ahead of unrelated success arms.
+  const diagnosticLane=rewriteBlocks(alternateLane,b=>{
+    let changed=false;
+    const statements=b.statements.map(outer=>{
+      if(outer.kind!=="if"||outer.branches.length||outer.test.kind!=="identifier"||
+        outer.consequent.statements.length!==1||outer.alternate?.statements.length!==1)return outer;
+      const [inner]=outer.consequent.statements,[shared]=outer.alternate.statements;
+      if(inner?.kind!=="if"||inner.test.kind!=="binary"||inner.test.op!=="~="||inner.branches.length!==1||
+        !inner.alternate||inner.consequent.statements.length!==1||
+        shared?.kind!=="expression-stmt"||shared.expression.kind!=="call"||shared.expression.open)return outer;
+      const site=shared.expression.evaluation;
+      if(!site)return outer;
+      const call=rawStep(site.ownerProtoId,site.pc)?.call;
+      if(!call||call.resultCount!==0||call.argumentCount!==shared.expression.args.length||
+        !equalTail([shared],inner.consequent.statements,site.ownerProtoId,false,1))return outer;
+      changed=true;
+      return {...outer,test:{kind:"binary" as const,op:"or" as const,left:inverse(outer.test),right:inner.test},
+        consequent:outer.alternate,branches:inner.branches,alternate:inner.alternate};
+    });
+    return changed?{...b,statements}:b;
+  });
+  return diagnosticLane===ast.body?ast:{...ast,body:diagnosticLane};
 }
