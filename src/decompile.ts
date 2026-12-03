@@ -2,6 +2,7 @@ import { recoverPromiseRoleNames } from "./reconstruct/PromiseRoleNames.js";
 import { recoverLifecycleScopeNames } from "./reconstruct/LifecycleScopeNames.js";
 import { recoverLifecycleDestructorNames } from "./reconstruct/LifecycleDestructorNames.js";
 import { recoverPrototypeClassNames } from "./reconstruct/PrototypeClassNames.js";
+import { recoverPrototypeStores } from "./reconstruct/PrototypeStores.js";
 import { recoverPrivateArraySuffixes } from "./reconstruct/PrivateArraySuffixes.js";
 import { recoverO0PrivateRecords } from "./reconstruct/O0PrivateRecords.js";
 import { recoverNativeParameterDefaults } from "./reconstruct/NativeParameterDefaults.js";
@@ -248,6 +249,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverPrivateTemplateTails(ast, decoded.module);
       ast = recoverPrivateArraySuffixes(ast, decoded.module);
       ast = recoverO0PrivateRecords(ast, reconstructionModule, decoded.module);
+      ast = recoverPrototypeStores(ast, reconstructionModule, decoded.module);
       ast = recoverForwardConstructors(ast, decoded.module);
       ast = recoverNativeParameterDefaults(ast, decoded.module);
       ast = recoverDirectModuleReturn(ast, reconstructionModule, decoded.module);
