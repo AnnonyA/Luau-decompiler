@@ -50,6 +50,67 @@ export function recoverPrivateLogicalReturns(ast: Chunk): Chunk {
   })};
 }
 
+/** A dead private cell can represent one returned boolean decision tree.
+ * Admit only terminal reads, exact owning writes, exhaustive leaves and boolean
+ * payloads; no call-produced value, closure or early exit is moved. */
+export function recoverPrivateBooleanSelections(ast:Chunk):Chunk {
+  const owners=new Map<Statement,ReturnType<typeof analyzeBindings>["bindings"][number]>();
+  for(const slot of analyzeBindings(ast.body).bindings){
+    if(slot.declaration.kind==="local"&&!slot.captured&&slot.reads.length>0&&slot.reads.length<=9&&slot.writes.length>=2)
+      owners.set(slot.declaration,slot);
+  }
+  if(!owners.size)return ast;
+  const known=(x:Expression,depth=0):boolean=>{
+    if(depth>9)return false;
+    if(x.kind==="if-expr")return known(x.consequent,depth+1)&&known(x.alternate,depth+1)&&x.branches.every(q=>known(q.value,depth+1));
+    if(x.kind==="paren")return known(x.expression,depth+1);
+    if(x.kind==="binary"&&(x.op==="and"||x.op==="or"))return known(x.left,depth+1)&&known(x.right,depth+1);
+    return booleanResult(x);
+  };
+  const body=rewriteBlocks(ast.body,b=>{
+    const [decl,select,ret]=b.statements.slice(-3);
+    if(decl?.kind!=="local"||decl.names.length!==1||decl.values.length||decl.definition?.debugName||
+       decl.debugDeclaration||decl.types?.some(Boolean)||select?.kind!=="if"||
+       !select.alternate||select.branches.length||ret?.kind!=="return"||ret.values.length!==1)return b;
+    const binding=owners.get(decl);
+    if(!binding)return b;
+    const reads=new Set(binding.reads.map(r=>r.node));
+    if(ret.values[0]?.kind!=="identifier"||!reads.delete(ret.values[0]))return b;
+    const writes=new Set(binding.writes.map(w=>w.node));
+    let budget=28;
+    function evaluate(nodes:readonly Statement[],incoming?:Expression):Expression|undefined{
+      if(--budget<0||nodes.length>2)return undefined;
+      let value=incoming;
+      for(const s of nodes){
+        if(s.kind==="assign"&&s.targets.length===1&&s.targets[0]?.kind==="identifier"&&writes.delete(s.targets[0])&&
+           s.values.length===1&&known(s.values[0]!)&&!containsFunction(s.values[0]!)){
+          // A fallthrough may only carry a literal, not a deferred lookup
+          // or call that originally ran before the following condition.
+          if(s!==nodes.at(-1)&&s.values[0]!.kind!=="literal"&&nodes.at(-1)?.kind!=="return")return undefined;
+          value=s.values[0];
+        }else if(s.kind==="return"&&s===nodes.at(-1)&&s.values.length===1&&s.values[0]?.kind==="identifier"&&reads.delete(s.values[0])&&value){
+          return value;
+        }else if(s.kind==="if"&&!s.branches.length&&s===nodes.at(-1)&&
+                 !containsFunction(s.test)&&(value===undefined||value.kind==="literal")){
+          const yes=evaluate(s.consequent.statements,value);
+          const no=s.alternate?evaluate(s.alternate.statements,value):value;
+          if(!yes||!no)return undefined;
+          if(known(s.test)&&no.kind==="literal"&&typeof no.value==="boolean"){
+            value=no.value?disjunction(negateTest(s.test),yes):conjunction(s.test,yes);
+          }else{
+            value=simplifyExpression({kind:"if-expr",test:s.test,consequent:yes,branches:[],alternate:no});
+          }
+        }else return undefined;
+      }
+      return value;
+    }
+    const value=evaluate([select]);
+    if(!value||writes.size||reads.size)return b;
+    return {...b,statements:[...b.statements.slice(0,-3),{...ret,values:[value]}]};
+  });
+  return body===ast.body?ast:{...ast,body};
+}
+
 function structuralBindings(ast: Chunk) {
   const captured = new Set<string>();
   const stableInputs = new Set<Expression>();
