@@ -49,7 +49,7 @@ export function foldTemporaries(ast: Chunk, options: TempFoldingOptions = {}): C
   const sourceDeclared = (declaration: LocalDeclaration, name: string): boolean => {
     // Explicit caller-provided protection always wins. The scoped inventory
     // only refines inferred spelling hints that otherwise apply module-wide.
-    if (sourceNames.has(name) || declaration.definition?.debugName !== undefined) return true;
+    if (declaration.preserveEvaluationOrder || sourceNames.has(name) || declaration.definition?.debugName !== undefined) return true;
     const names = declaration.definition && options.declarationNamesByPrototype?.get(declaration.definition.prototypeId);
     return names ? names.has(name) : Boolean(options.debugNames?.has(name) || options.inferredSourceNames?.has(name));
   };
@@ -89,7 +89,7 @@ export function foldTemporaries(ast: Chunk, options: TempFoldingOptions = {}): C
     if (statement.kind !== "local" || statement.names.length !== 1 || statement.values.length !== 1) return undefined;
     const binding = byDeclaration.get(statement);
     const value = statement.values[0]!;
-    if (!binding || binding.captured || binding.writes.length > 0 || binding.reads.length !== 1) return undefined;
+    if (statement.preserveEvaluationOrder || !binding || binding.captured || binding.writes.length > 0 || binding.reads.length !== 1) return undefined;
     if (binding.name === "_") return undefined;
     if (options.onlyProvenScratch
       ? !options.onlyProvenScratch(statement, consumer, binding.reads[0]!.node)

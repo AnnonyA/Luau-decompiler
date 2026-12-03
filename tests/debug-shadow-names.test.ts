@@ -47,5 +47,9 @@ it("recovers a method parameter only from its actual native entry slot", async (
   formal.declaration.params[formal.declarationIndex!] = 'active2';
   for (const reference of [...formal.reads,...formal.writes]) reference.node.name = 'active2';
   const rebuilt = printLuau(restoreDebugShadowNames(result.ast,result.module));
-  expect(rebuilt).toMatch(/object:read\(at: number\?, active: boolean, other\)/);
+  // Renaming the parameter must not discard any independently recovered
+  // native type (including the third parameter's structural TABLE tag).
+  expect(rebuilt).toMatch(/object:read\(at: number\?, active: boolean, other: \{ \[any\]: any \}\)/);
+  expect(rebuilt).not.toContain("active2");
+  expect(rebuilt).toContain("return self[at or 1], active, other.payload");
 });

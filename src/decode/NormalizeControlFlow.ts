@@ -15,7 +15,8 @@ import type { LuauConstant } from "./Constant.js";
 
 // Facts name VM registers, not source bindings. No heap values or library
 // identities enter this lattice: comparisons may otherwise call metamethods.
-type Scalar = null | boolean | number | string;
+const numericJoin = Symbol("definitely numeric");
+type Scalar = null | boolean | number | string | typeof numericJoin;
 type Facts = Map<number, Scalar>;
 const unknown = Symbol("unknown");
 type Known = Scalar | typeof unknown;
@@ -40,12 +41,112 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const shared = factorClosedRepeatGate(factorPrivateConstructorArms(shareOpenListLanes(factorRefGuardArms(laidOutNormalized, module.prototypes))), module.prototypes);
     const ready = restoreLiteralFirstWhileTest(shareRepeatParityEntry(shareRefGuardReentry(sharePeeledRepeatContinue(recoverCapturedLoopScratch(threadLiteralLatchEntry(shareStepLessPrepExit(foldStepLessLiteralPrep(shared))))), module.prototypes)));
     const linked = splitLinearOpenConsumer(shareUpvalueLoopHeader(shareKnownFirstRepeatGuard(shareRepeatTableTail(shareNumericLatchTests(linkInvariantNumericGuard(factorCompleteOpenArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes)))))))));
-    const normalized = splitLoopEntryGuards(shareLengthLoopHeader(shareLoopLengthSetup(shareCallSetupPrefix(shareLiteralCounterEntry(shareRefResetRepeat(sharePollingLoopEntry(shareInlinedLoopExitGuard(shareInitialCapturedTableCell(linked))), module.prototypes))))));
+    const normalized = restoreKnownRepeatBreakTest(threadFirstNumericComparison(splitLoopEntryGuards(shareLengthLoopHeader(shareLoopLengthSetup(shareCallSetupPrefix(shareLiteralCounterEntry(shareRefResetRepeat(sharePollingLoopEntry(shareInlinedLoopExitGuard(shareInitialCapturedTableCell(linked))), module.prototypes))))))));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
   return prototypes.some((prototype, index) => prototype !== module.prototypes[index])
     ? { ...module, prototypes } : module;
+}
+
+/** An optimized break from a numeric loop can bypass a surrounding
+ * repeat test when it just wrote the repeat flag. Recover the shared test
+ * only on that known edge; keep the manufacturer's real loop transfer. */
+export function restoreKnownRepeatBreakTest(proto:Prototype):Prototype {
+  if(proto.locals.length || proto.feedback.length || !proto.instructions.some(i=>i.opcode===Opcode.FORNPREP))return proto;
+  const ops=proto.instructions, byPc=new Map(ops.map((i,n)=>[i.pc,n]));
+  const touched=new Set<number>();
+  for(const i of ops) {
+    if(i.jumpTarget!==undefined && (isFastCall(i.opcode)||i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT))
+      for(let pc=i.pc;pc<=i.jumpTarget;pc++)touched.add(pc);
+  }
+  const ordinary=(pc:number|undefined):number|undefined=>{
+    const seen=new Set<number>();
+    for(let n=0;n<6 && pc!==undefined && !seen.has(pc);n++){
+      seen.add(pc);
+      const at=byPc.get(pc), insn=at===undefined ? undefined : ops[at];
+      if(!insn || touched.has(pc) || insn.opcode===Opcode.JUMPBACK || insn.opcode===Opcode.JUMPX)return;
+      if(insn.opcode===Opcode.JUMP){pc=insn.jumpTarget;continue;}
+      if(insn.opcode===Opcode.NOP){pc=ops[at!+1]?.pc;continue;}
+      return pc;
+    }
+    return undefined;
+  };
+  const explicit=new Set(ops.flatMap(i=>i.jumpTarget===undefined?[]:[i.jumpTarget]));
+  const refs=new Set(ops.flatMap(i=>i.capture?.type===CaptureType.REF?[i.capture.source]:[]));
+  let code:Uint32Array|undefined;
+  for(const [at,step] of ops.entries()){
+    if(step.opcode!==Opcode.FORNLOOP || step.jumpTarget===undefined)continue;
+    const guardPc=ordinary(ops[at+1]?.pc);
+    if(guardPc===undefined)continue;
+    const guard=ops[byPc.get(guardPc)!]!, guardAt=byPc.get(guardPc)!;
+    if(guard.opcode!==Opcode.JUMPIFNOT || refs.has(guard.a) || guard.jumpTarget===undefined)continue;
+    const target=ordinary(guard.jumpTarget), exit=ordinary(ops[guardAt+1]?.pc);
+    if(target===undefined || exit===undefined || target===exit || target>=step.jumpTarget)continue;
+    const preps=ops.filter(i=>i.opcode===Opcode.FORNPREP && i.a===step.a && ordinary(i.jumpTarget)===guardPc);
+    if(preps.length!==1 || preps[0]!.pc>=step.jumpTarget || at-byPc.get(step.jumpTarget)!>96)continue;
+    for(let index=byPc.get(step.jumpTarget)!+1;index<at;index++){
+      const edge=ops[index]!, reset=ops[index-1]!;
+      if(edge.opcode!==Opcode.JUMP || edge.jumpTarget!==target ||
+         explicit.has(edge.pc) || touched.has(reset.pc)||touched.has(edge.pc) ||
+         reset.a!==guard.a || (reset.opcode!==Opcode.LOADNIL &&
+           (reset.opcode!==Opcode.LOADB || reset.b!==0 || reset.c!==0)))continue;
+      const offset=guardPc-edge.pc-1;
+      if(offset< -32768 || offset>32767)continue;
+      code??=proto.code.slice();code[edge.pc]=encodeAd(Opcode.JUMP,0,offset);
+    }
+  }
+  if(!code)return proto;
+  const instructions=decodeCodeStream(code,proto.constants.length);
+  for(const i of instructions)i.originalPc=ops[byPc.get(i.pc)!]?.originalPc??i.pc;
+  return {...proto,code,instructions};
+}
+
+/** Skip an already-known initial comparison only on its external entry
+ * edge. The mutable backedge test and its interrupting jump still run. */
+export function threadFirstNumericComparison(proto: Prototype): Prototype {
+  if(proto.locals.length || proto.feedback.length || !proto.instructions.some(i=>i.opcode===Opcode.JUMPBACK)) return proto;
+  const cfg=buildControlFlowGraph(proto), cycles=findCyclicBlocks(cfg);
+  const protectedPcs=new Set<number>();
+  for(const i of proto.instructions) if(i.jumpTarget!==undefined &&
+      (isFastCall(i.opcode)||i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT))
+    for(let pc=i.pc;pc<=i.jumpTarget;pc++) protectedPcs.add(pc);
+  const comparison=new Set([Opcode.JUMPIFLE,Opcode.JUMPIFLT,Opcode.JUMPIFNOTLE,Opcode.JUMPIFNOTLT]);
+  let facts: Map<number,Facts>|undefined, code: Uint32Array|undefined;
+  for(const b of cfg.blocks) {
+    const test=b.instructions[0]!;
+    if(b.unreachable || !cycles.has(b.id) || b.instructions.length!==1 ||
+       !comparison.has(test.opcode)||protectedPcs.has(test.pc) ||
+       !b.predecessors.some(id=>cfg.blocks[id]!.instructions.at(-1)?.opcode===Opcode.JUMPBACK)) continue;
+    for(const id of b.predecessors) {
+      const source=cfg.blocks[id]!, from=source.instructions.at(-1);
+      if(source.unreachable || cycles.has(id) || !from || from.jumpTarget!==test.pc ||
+         (from.opcode!==Opcode.JUMP && from.opcode!==Opcode.JUMPIF && from.opcode!==Opcode.JUMPIFNOT) ||
+         protectedPcs.has(from.pc)) continue;
+      facts??=constantsAt(proto,undefined,true);
+      const inputs=facts.get(from.pc);
+      if(!inputs) continue;
+      const decision=branchOf(test,inputs,proto);
+      if(decision===undefined) continue;
+      let selected=decision?b.branch:b.fallthrough;
+      for(let n=0;n<5 && selected!==undefined;n++) {
+        const adapter=cfg.blocks[selected]!;
+        if(adapter.successors.length!==1 || !adapter.instructions.every(i=>
+          !protectedPcs.has(i.pc) && (i.opcode===Opcode.NOP||i.opcode===Opcode.JUMP))) break;
+        selected=adapter.successors[0];
+      }
+      if(selected===undefined || selected===b.id || !cycles.has(selected)) continue;
+      const target=cfg.blocks[selected]!.startPc, offset=target-from.pc-1;
+      if(offset< -32768 || offset>32767 || protectedPcs.has(target)) continue;
+      code??=proto.code.slice();
+      code[from.pc]=encodeAd(from.opcode,from.a,offset);
+    }
+  }
+  if(!code) return proto;
+  const source=new Map(proto.instructions.map(i=>[i.pc,i.originalPc??i.pc]));
+  const instructions=decodeCodeStream(code,proto.constants.length);
+  for(const i of instructions) i.originalPc=source.get(i.pc)??i.pc;
+  return {...proto,code,instructions};
 }
 
 /** Keep each branch's scalar initialization but join an exact first
@@ -3674,7 +3775,7 @@ function resultOf(insn: DecodedInstruction, facts: Facts, proto: Prototype, allo
     case Opcode.LOADK: case Opcode.LOADKX: return constant(proto.constants[insn.constantIndex!]);
     case Opcode.MOVE: return b;
     case Opcode.NOT: return b === unknown ? unknown : !truthy(b);
-    case Opcode.MINUS: return typeof b === "number" ? -b : unknown;
+    case Opcode.MINUS: return b === numericJoin ? numericJoin : typeof b === "number" ? -b : unknown;
     case Opcode.AND: return b === unknown ? unknown : truthy(b) ? c : b;
     case Opcode.OR: return b === unknown ? unknown : truthy(b) ? b : c;
     case Opcode.DIV: {
@@ -3685,6 +3786,8 @@ function resultOf(insn: DecodedInstruction, facts: Facts, proto: Prototype, allo
       return !allowUnordered && Number.isNaN(quotient) ? unknown : quotient;
     }
     case Opcode.ADD: case Opcode.SUB: case Opcode.MUL:
+      if ((b === numericJoin && (c === numericJoin || typeof c === "number")) ||
+          (c === numericJoin && typeof b === "number")) return numericJoin;
       if (typeof b !== "number" || typeof c !== "number") return unknown;
       return insn.opcode === Opcode.ADD ? b + c : insn.opcode === Opcode.SUB ? b - c : b * c;
     default: return unknown;
@@ -3698,7 +3801,7 @@ function branchOf(insn: DecodedInstruction, facts: Facts, proto: Prototype): boo
     case Opcode.JUMPIF: return truthy(a);
     case Opcode.JUMPIFNOT: return !truthy(a);
     case Opcode.JUMPIFEQ: case Opcode.JUMPIFNOTEQ: {
-      if (!facts.has(insn.aux!)) return undefined;
+      if (!facts.has(insn.aux!) || a===numericJoin || facts.get(insn.aux!)===numericJoin) return undefined;
       const equal = a === facts.get(insn.aux!);
       return insn.opcode === Opcode.JUMPIFEQ ? equal : !equal;
     }
@@ -3717,7 +3820,7 @@ function branchOf(insn: DecodedInstruction, facts: Facts, proto: Prototype): boo
     case Opcode.JUMPXEQKNIL: case Opcode.JUMPXEQKB: case Opcode.JUMPXEQKN: case Opcode.JUMPXEQKS: {
       const b = insn.opcode === Opcode.JUMPXEQKNIL ? null : insn.opcode === Opcode.JUMPXEQKB
         ? (insn.aux! & 1) !== 0 : constant(proto.constants[insn.constantIndex!]);
-      if (b === unknown) return undefined;
+      if (b === unknown || a===numericJoin) return undefined;
       const equal = a === b;
       return (insn.aux! & 0x80000000) !== 0 ? !equal : equal;
     }
@@ -3750,7 +3853,7 @@ function isInert(opcode: Opcode): boolean {
 
 // An executable-edge constant propagation. Incoming states only lose facts as
 // additional predecessors become executable; unknown branches retain both arms.
-function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>): Map<number, Facts> {
+function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>, retainNumericJoin = false): Map<number, Facts> {
   const insns = proto.instructions, byPc = new Map(insns.map((insn, index) => [insn.pc, index]));
   // An immediately consumed empty allocation has no alias, keys, or
   // metatable. Follow only a unique, ordinary incoming path through
@@ -3798,13 +3901,24 @@ function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>): M
     const decision = branchOf(insn, state, proto);
     transfer(insn, state, proto, captured, joinedDivisions?.has(insn.pc));
     if (freshEmptyLengths.has(insn.pc)) state.set(insn.a, 0);
-    for (const target of successors(insn, insns[index + 1]?.pc, decision)) {
+    const edges=successors(insn,insns[index+1]?.pc,decision);
+    const fastEdge=retainNumericJoin && isFastCall(insn.opcode) ? insn.jumpTarget : undefined;
+    // The successful builtin path skips the fallback setup. The enhanced
+    // type lattice must not assume writes from that skipped arm dominate.
+    if (fastEdge!==undefined && !edges.includes(fastEdge)) edges.push(fastEdge);
+    for (const target of edges) {
       if (!byPc.has(target)) continue;
+      const edgeState=fastEdge===target ? new Map<number,Scalar>() : state;
       const previous = incoming.get(target);
       let changed = previous === undefined;
-      if (previous === undefined) incoming.set(target, new Map(state));
+      if (previous === undefined) incoming.set(target, new Map(edgeState));
       else for (const [register, value] of previous) {
-        if (!state.has(register) || !same(value, state.get(register)!)) { previous.delete(register); changed = true; }
+        const incomingValue=edgeState.get(register);
+        if (incomingValue!==undefined && same(value,incomingValue)) continue;
+        if (retainNumericJoin && (typeof value==="number" || value===numericJoin) &&
+            (typeof incomingValue==="number" || incomingValue===numericJoin)) {
+          if(value!==numericJoin) { previous.set(register,numericJoin); changed=true; }
+        } else { previous.delete(register); changed=true; }
       }
       if (changed && !queued.has(target)) { work.push(target); queued.add(target); }
     }
@@ -3881,8 +3995,19 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
   const facts = allocationSuffixesOnly ? undefined : constantsAt(proto, joinedDivisions);
   if (facts?.size === 0) return proto;
   const original = proto.instructions;
+  let numericFacts: Map<number,Facts>|undefined;
+  const numericCandidates = new Set(proto.locals.length === 0 && proto.feedback.length === 0 &&
+    original.some(i=>i.opcode===Opcode.JUMPBACK) ? original.flatMap((i,n)=>{
+      const move=original[n-1];
+      return (i.opcode===Opcode.JUMPIF || i.opcode===Opcode.JUMPIFNOT) &&
+        move?.opcode===Opcode.MOVE && move.a===i.a ? [i.pc] : [];
+    }) : []);
   const rewritten = facts === undefined ? [...original] : original.map(insn => {
-    const decision = branchOf(insn, facts.get(insn.pc) ?? new Map(), proto);
+    let decision = branchOf(insn,facts.get(insn.pc)??new Map(),proto);
+    if(decision===undefined && numericCandidates.has(insn.pc)) {
+      numericFacts ??= constantsAt(proto,joinedDivisions,true);
+      if(numericFacts.get(insn.pc)?.get(insn.a)===numericJoin) decision=insn.opcode===Opcode.JUMPIF;
+    }
     if (decision !== undefined) {
       if (decision) return { ...insn, opcode: Opcode.JUMP, rawWord: encodeAd(Opcode.JUMP, 0, 0), width: 1, aux: undefined, uses: [], defs: [] };
       return { ...insn, opcode: Opcode.NOP, rawWord: 0, width: 1, aux: undefined, jumpTarget: undefined, uses: [], defs: [] };
@@ -3926,7 +4051,22 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
   // only if both instruction paths perform the same register operations
   // and converge at the same actual continuations.
   let explicitTargets: ReadonlySet<number> | undefined;
-  const equivalentEntries = (first: number, second: number, numericStep?: number): boolean => {
+  const threadWithoutPoll = (start: number): number => {
+    let pc = start;
+    const seen = new Set<number>();
+    while (!seen.has(pc) && seen.size < 64 && !pinned.has(pc)) {
+      seen.add(pc);
+      const index = indexOf.get(pc);
+      if (index === undefined) break;
+      const source = original[index]!, entry = rewritten[index]!;
+      if (source.opcode === Opcode.JUMPX || source.opcode === Opcode.JUMPBACK) break;
+      if (entry.opcode === Opcode.NOP) pc = original[index+1]?.pc ?? proto.code.length;
+      else if (entry.opcode === Opcode.JUMP && entry.jumpTarget !== undefined) pc = entry.jumpTarget;
+      else break;
+    }
+    return pc;
+  };
+  const equivalentEntries = (first: number, second: number, numericStep?: number, pureForks = false): boolean => {
     const pending = [[first, second] as const];
     const visited = new Set<string>();
     let budget = 64;
@@ -3935,7 +4075,8 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
     const mutableCaptures: number[][] = [];
     while (pending.length) {
       const [left, right] = pending.pop()!;
-      const lpc = thread(left), rpc = thread(right);
+      const follow = pureForks ? threadWithoutPoll : thread;
+      const lpc = follow(left), rpc = follow(right);
       if (lpc === rpc) { converges = true; commonTargets.add(lpc); continue; }
       if (--budget < 0 || pinned.has(lpc) || pinned.has(rpc)) return false;
       const key = `${lpc}:${rpc}`;
@@ -3976,6 +4117,22 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
         pending.push([a.pc, b.pc]);
         continue;
       }
+      if (pureForks && (l.opcode !== r.opcode || l.a !== r.a)) {
+        const forkTargets = (i:DecodedInstruction, at:number) =>
+          (i.opcode===Opcode.JUMPIF || i.opcode===Opcode.JUMPIFNOT) && original[at]!.opcode===i.opcode
+            ? successors(i,original[at+1]?.pc).map(follow) : undefined;
+        const lt=forkTargets(l,li), rt=forkTargets(r,ri);
+        // When both are tests, only try peeling a side with an edge that
+        // already lands on the other test, not arbitrary reorderings.
+        const peelL=!!lt && (!rt || (lt.includes(rpc) && !rt.includes(lpc)));
+        const peelR=!!rt && (!lt || (rt.includes(lpc) && !lt.includes(rpc)));
+        if (peelL || peelR) {
+          const destinations=(peelL ? lt : rt)!;
+          if(destinations.length!==2 || destinations.includes(peelL?lpc:rpc)) return false;
+          for(const dest of destinations) pending.push(peelL?[dest,rpc]:[lpc,dest]);
+          continue;
+        }
+      }
       if (l.opcode !== r.opcode || l.width !== r.width || l.aux !== r.aux ||
           isFastCall(l.opcode) || l.opcode === Opcode.CAPTURE || l.opcode === Opcode.NEWCLOSURE ||
           l.opcode === Opcode.DUPCLOSURE || l.opcode === Opcode.CLOSEUPVALS ||
@@ -3991,6 +4148,7 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
       if (le.length === 0) endedSeparately = true;
       for (let i = 0; i < le.length; i++) pending.push([le[i]!, re[i]!]);
     }
+    if (pureForks && (revisited || endedSeparately)) return false;
     if (!converges || mutableCaptures.length === 0) return converges;
     if (endedSeparately || revisited) return false;
     // Every paired path leads into the same actual region. Require a
@@ -4062,6 +4220,85 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
       rewritten[index] = { ...rewritten[index]!, opcode: Opcode.JUMP, rawWord: encodeAd(Opcode.JUMP, 0, 0),
         width: 1, aux: undefined, a: 0, jumpTarget: target, uses: [], defs: [] };
     };
+    // Normalize a value chosen through the same unchanged, local Boolean
+    // test twice. The early arm computes to a private scratch and copies
+    // its result; the other arm computes the same operation straight into
+    // the destination. Only the original ordinary transfers may be skipped.
+    const refCells = new Set(original.flatMap(i=>i.opcode===Opcode.CAPTURE &&
+      i.capture?.type===CaptureType.REF ? [i.capture.source] : []));
+    const privateRegister = (r: number) => !refCells.has(r);
+    const splitValueOpcodes = new Set([
+      Opcode.LOADNIL,Opcode.LOADN,Opcode.LOADK,Opcode.LOADKX,Opcode.MOVE,Opcode.GETGLOBAL,
+      Opcode.GETUPVAL,Opcode.GETIMPORT,Opcode.GETTABLE,Opcode.GETTABLEKS,Opcode.GETTABLEN,
+      Opcode.ADD,Opcode.SUB,Opcode.MUL,Opcode.DIV,Opcode.MOD,Opcode.POW,Opcode.IDIV,
+      Opcode.ADDK,Opcode.SUBK,Opcode.MULK,Opcode.DIVK,Opcode.MODK,Opcode.POWK,Opcode.IDIVK,
+      Opcode.SUBRK,Opcode.DIVRK,Opcode.AND,Opcode.OR,Opcode.ANDK,Opcode.ORK,Opcode.NOT,Opcode.MINUS,Opcode.LENGTH,
+    ]);
+    const insnAt = (at:number) => {
+      const i=indexOf.get(at);
+      return i===undefined || shortWindowPcs.has(at) || pinned.has(at) ? undefined : rewritten[i];
+    };
+    const nextOf = (i:DecodedInstruction) => {
+      const at=indexOf.get(i.pc);
+      return at===undefined ? undefined : original[at+1]?.pc;
+    };
+    const after = (i:DecodedInstruction) => {
+      const pc=nextOf(i);
+      return pc===undefined ? undefined : threadWithoutPoll(pc);
+    };
+    const unchangedTest = (i:DecodedInstruction|undefined, register:number) =>
+      i?.opcode===Opcode.JUMPIFNOT && i.a===register &&
+      original[indexOf.get(i.pc)!]?.opcode===Opcode.JUMPIFNOT;
+    const nextReadsNoScratch = (start:number, scratch:number):boolean => {
+      const pending=[start], seen=new Set<number>();
+      while(pending.length) {
+        const pc=pending.pop()!;
+        if(seen.has(pc)) continue;
+        if(seen.size>=256) return false;
+        seen.add(pc);
+        const at=indexOf.get(pc);
+        const i=at===undefined ? undefined : rewritten[at];
+        if (!i) return false;
+        if (i.uses.includes(scratch) ||
+            (i.opcode===Opcode.RETURN && i.b===0 && i.a<=scratch) ||
+            (i.call?.argumentCount==="multret" && i.a<scratch) ||
+            (i.opcode===Opcode.SETLIST && i.c===0 && i.b<=scratch)) return false;
+        if(i.defs.includes(scratch)) continue;
+        pending.push(...successors(i,nextOf(i)));
+      }
+      return true;
+    };
+    for (let index=1; index<rewritten.length; index++) {
+      const first=rewritten[index]!, snapshot=rewritten[index-1]!;
+      if (snapshot.opcode!==Opcode.MOVE || snapshot.a===snapshot.b || snapshot.a>=proto.maxStackSize ||
+          first.opcode!==Opcode.JUMPIFNOT || !unchangedTest(first,snapshot.a) ||
+          shortWindowPcs.has(first.pc) || !privateRegister(snapshot.a)) continue;
+      const earlyPc=after(first), rawFirst=original[index]!.jumpTarget;
+      const early=earlyPc===undefined?undefined:insnAt(earlyPc);
+      if (!early || rawFirst===undefined || !splitValueOpcodes.has(early.opcode) ||
+          early.a===snapshot.a || early.uses.includes(early.a) || !privateRegister(early.a)) continue;
+      const secondPc=after(early);
+      const second=secondPc===undefined?undefined:insnAt(secondPc);
+      if (!second || !unchangedTest(second,snapshot.a)) continue;
+      const movePc=after(second), rawLate=original[indexOf.get(second.pc)!]!.jumpTarget;
+      if (movePc===undefined || rawLate===undefined) continue;
+      const move=insnAt(movePc), latePc=threadWithoutPoll(rawLate), late=insnAt(latePc);
+      if (!move || !late || move.opcode!==Opcode.MOVE || move.b!==early.a ||
+          (early.rawWord & ~0xff00)!==(late.rawWord & ~0xff00) || early.aux!==late.aux ||
+          late.a!==move.a || late.a===snapshot.a || late.a===early.a) continue;
+      let falsePc=threadWithoutPoll(rawFirst);
+      const falseTest=insnAt(falsePc);
+      if (falseTest && unchangedTest(falseTest,snapshot.a)) {
+        const raw=original[indexOf.get(falseTest.pc)!]!.jumpTarget;
+        if(raw!==undefined) falsePc=threadWithoutPoll(raw);
+      }
+      if(falsePc!==latePc) continue;
+      const earlyTail=after(move), lateTail=after(late);
+      if(earlyTail===undefined || lateTail===undefined ||
+         (earlyTail!==lateTail && !equivalentEntries(earlyTail,lateTail,undefined,true)) ||
+         !nextReadsNoScratch(lateTail,early.a)) continue;
+      redirectEntry(first.pc,latePc);
+    }
     const preparations = new Map<number, Array<{ entry: number; exit: number }>>();
     for (const [index, insn] of rewritten.entries()) {
       if (insn.opcode !== Opcode.FORNPREP || insn.jumpTarget === undefined || original[index + 1] === undefined) continue;
@@ -4078,8 +4315,21 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
       if (entries.length === 1) {
         const prep = entries[0]!;
         if (prep.entry !== target) {
-          if (!equivalentEntries(prep.entry, target, insn.pc)) continue;
-          rewritten[index] = { ...insn, jumpTarget: prep.entry };
+          const firstPc = indexOf.get(prep.entry);
+          const first = firstPc === undefined ? undefined : rewritten[firstPc];
+          const fall = firstPc === undefined ? undefined : original[firstPc + 1]?.pc;
+          if (first && fall !== undefined && !shortWindowPcs.has(first.pc) &&
+              (first.opcode === Opcode.JUMPIF || first.opcode === Opcode.JUMPIFNOT) &&
+              first.jumpTarget === target && threadWithoutPoll(fall) === thread(fall) &&
+              thread(fall) !== target && equivalentEntries(fall, target, undefined, true)) {
+            // The prep selects between two proven copies of one body. Leave
+            // every other incoming edge alone, and retain the numeric latch.
+            redirectEntry(first.pc, thread(fall));
+            rewritten[index] = { ...insn, jumpTarget: thread(fall) };
+          } else {
+            if (!equivalentEntries(prep.entry, target, insn.pc)) continue;
+            rewritten[index] = { ...insn, jumpTarget: prep.entry };
+          }
         }
         // A zero-trip or break path and normal exhaustion can land on copies
         // of the same enclosing test even when the outer loop is reducible.
@@ -4269,6 +4519,27 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
         // first real effects must not be moved into a pre-test region.
         const prefix = new Set([Opcode.LOADNIL, Opcode.LOADB, Opcode.LOADN, Opcode.LOADK, Opcode.LOADKX,
           Opcode.MOVE, Opcode.NOT]);
+        const fixedCallHead = (start:number): boolean => {
+          let at = start;
+          const setup = new Set([Opcode.MOVE,Opcode.LOADNIL,Opcode.LOADN,Opcode.LOADK,
+            Opcode.LOADKX,Opcode.GETGLOBAL,Opcode.GETIMPORT,Opcode.GETTABLEKS]);
+          for(let n=0;n<7;n++) {
+            const i=indexOf.get(at);
+            if(i===undefined || shortWindowPcs.has(at) || pinned.has(at)) return false;
+            const insn=rewritten[i]!, next=original[i+1]?.pc;
+            if(next===undefined || insn.jumpTarget!==undefined) return false;
+            if(insn.opcode===Opcode.CALL) {
+              const t=indexOf.get(threadWithoutPoll(next));
+              const test=t===undefined?undefined:rewritten[t];
+              return insn.b>0 && insn.c===2 &&
+                (test?.opcode===Opcode.JUMPIF || test?.opcode===Opcode.JUMPIFNOT);
+            }
+            if(!setup.has(insn.opcode)) return false;
+            at=threadWithoutPoll(next);
+          }
+          return false;
+        };
+        const hasCallGuard = fixedCallHead(head);
         let testPc = head;
         let hasTest = false;
         for (let step = 0; step < 6; step++) {
@@ -4278,16 +4549,23 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
           if (entry.jumpTarget !== undefined && !unconditional(entry) && !isFastCall(entry.opcode) &&
               entry.opcode !== Opcode.FORNLOOP && entry.opcode !== Opcode.FORNPREP &&
               entry.opcode !== Opcode.FORGLOOP && entry.opcode !== Opcode.FINCONSTRUCT) { hasTest = true; break; }
-          if (!prefix.has(entry.opcode) || entry.jumpTarget !== undefined || original[at + 1] === undefined) break;
+          // A global read can invoke an environment metamethod, so do not
+          // classify it as inert. Permit a single leading global read only
+          // when the entire copied guard is later proved to perform that
+          // exact read with identical operands and ordered continuations.
+          const leadingGlobal = step===0 && entry.opcode===Opcode.GETGLOBAL;
+          if ((!prefix.has(entry.opcode) && !leadingGlobal) ||
+              entry.jumpTarget !== undefined || original[at + 1] === undefined) break;
           testPc = thread(original[at + 1]!.pc);
         }
-        if (!hasTest) continue;
+        if (!hasTest && !hasCallGuard) continue;
         const entries = candidates.get(opcodeKey(h));
         if (!entries || entries.length > 24) continue;
         for (const c of entries) {
           const candidate = rewritten[c]!;
-          if (!equivalentEntries(head, candidate.pc)) continue;
-          redirectEntry(candidate.pc, head);
+          if (hasCallGuard && !fixedCallHead(candidate.pc)) continue;
+          if (!equivalentEntries(head,candidate.pc,undefined,hasCallGuard)) continue;
+          redirectEntry(candidate.pc,head);
         }
       }
       // A peeled repeat iteration can dispatch directly to distinct SCC
@@ -4347,6 +4625,40 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
         }
         return visited;
       };
+      // A side-effect-free entry selector may choose an extra peeled copy.
+      // Both copy heads and a real cyclic restart must agree on every
+      // execution path. Share the witnessed cyclic head, not a copied test.
+      if (proto.instructions.some(i => i.opcode === Opcode.ADDK && i.a === i.b)) {
+        for (const [selectorIndex, selector] of rewritten.entries()) {
+          if (selector.opcode !== Opcode.JUMPIF && selector.opcode !== Opcode.JUMPIFNOT) continue;
+          if (original[selectorIndex]!.opcode !== selector.opcode || shortWindowPcs.has(selector.pc)) continue;
+          const nextPc = original[selectorIndex+1]?.pc;
+          const rawTaken = original[selectorIndex]!.jumpTarget;
+          if (nextPc === undefined || rawTaken === undefined) continue;
+          const fall = threadWithoutPoll(nextPc), taken = threadWithoutPoll(rawTaken);
+          if (fall === taken || taken !== selector.jumpTarget || !repeatPrefix(fall) || !repeatPrefix(taken)) continue;
+          const first = rewritten[indexOf.get(fall)!]!, second = rewritten[indexOf.get(taken)!]!;
+          if (first.opcode !== Opcode.ADDK || first.a !== first.b ||
+              first.rawWord !== second.rawWord || !equivalentEntries(fall,taken,undefined,true)) continue;
+          const same = candidates.get(opcodeKey(first));
+          if (!same || same.length > 12) continue;
+          graph ??= collectEdges();
+          const cfg = graph;
+          const canonical = same.map(i=>rewritten[i]!.pc).filter(pc => {
+            if (pc === fall || pc === taken || !repeatPrefix(pc)) return false;
+            const forward = visit(pc,cfg.forward), reverse = visit(pc,cfg.reverse);
+            const cycle = forward && reverse && [...forward].filter(at=>reverse.has(at));
+            return !!cycle && cycle.length > 1 && !cycle.includes(fall) && !cycle.includes(taken) &&
+              reverse.has(selector.pc) &&
+              equivalentEntries(fall,pc,undefined,true) && equivalentEntries(taken,pc,undefined,true);
+          });
+          if (canonical.length !== 1) continue;
+          redirectEntry(selector.pc,canonical[0]!);
+          // Retry on the rewritten layout in the next normalization pass.
+          graph = undefined;
+          break;
+        }
+      }
       for (const head of new Set([...heads, ...comparisonHeads, ...repeatHeads])) {
         // A short-circuit local condition may have no surviving JUMPBACK:
         // the copied comparison dispatches straight to two SCC entrances.

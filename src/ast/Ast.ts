@@ -44,6 +44,8 @@ export interface LocalDeclaration {
   debugDeclaration?: { prototypeId: number; startPc: number; endPc: number; register: number };
   /** A decompiler-generated snapshot of an overwritten register alias. */
   syntheticValueSnapshot?: true;
+  /** Native order requires this expression to be evaluated independently. */
+  preserveEvaluationOrder?: true;
   /** Private control flag inserted for a loop's distinct normal-exit tail. */
   syntheticLoopTail?: true;
   /** Producer ownership used to resolve debug names in their actual function. */
@@ -202,10 +204,13 @@ export interface BinaryExpression {
   right: Expression;
   /** Native boolean materialization at a shared register comparison. */
   comparisonSite?: { ownerProtoId:number; pc:number };
+  /** The raw VM swapped operand slots after two ordered dynamic reads. */
+  nativeReadOrder?: true;
 }
 
 export interface CallExpression {
   kind: "call";
+  nativeSourceLine?: number;
   callee: Expression;
   args: Expression[];
   open: boolean;
@@ -260,6 +265,8 @@ export interface TableExpression {
 
 export interface FunctionExpression {
   kind: "function-expr";
+  nativeSingleLineBody?: true;
+  nativeLastBodyLine?: number;
   /** Actual prototype debug name, never an inferred binding name. */
   debugName?: string;
   params: string[];

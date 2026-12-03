@@ -51,7 +51,7 @@ export function recoverDocumentedClosureOwnership(ast:Chunk,normal:BytecodeModul
     const param=baseline.bindings.find(x=>x.declaration===f&&x.scope===f.body&&x.declarationIndex===0);
     if(!param)continue;
     const witnesses=new Set<string>();
-    for(const stmt of f.body.statements.slice(0,8)){
+    for(const [atStatement,stmt] of f.body.statements.slice(0,8).entries()){
       const call=stmt.kind==="expression-stmt"?bare(stmt.expression):undefined;
       if(call?.kind!=="call"||call.open||call.args.length!==2||call.callee.kind!=="identifier"||
         call.callee.name!=="assert"||owners.has(call.callee)||call.evaluation?.ownerProtoId!==p.id)continue;
@@ -59,7 +59,14 @@ export function recoverDocumentedClosureOwnership(ast:Chunk,normal:BytecodeModul
       if(msg.kind!=="literal"||typeof msg.value!=="string")continue;
       const label=publicLabel.exec(msg.value)?.[1];
       if(!label||!isValidIdentifier(label)||baseline.globals.has(label))continue;
-      const guard=bare(call.args[0]!);
+      let guard=bare(call.args[0]!);
+      const prior=f.body.statements[atStatement-1];
+      if(guard.kind==="identifier"&&prior?.kind==="local"&&prior.preserveEvaluationOrder&&
+        prior.names.length===1&&prior.values.length===1&&prior.definition?.prototypeId===p.id){
+        const origin=owners.get(guard);
+        if(origin?.declaration===prior&&!origin.writes.length&&origin.reads.length===1&&!origin.captured)
+          guard=bare(prior.values[0]!);
+      }
       if(guard.kind!=="binary"||![">",">=","<","<=","==","~="].includes(guard.op))continue;
       const pair=[bare(guard.left),bare(guard.right)],constant=pair.find(x=>x.kind==="literal");
       let value=pair.find(x=>x!==constant);

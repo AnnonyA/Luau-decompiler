@@ -1,0 +1,47 @@
+import {expect,it} from 'vitest';
+import {normalizeControlFlow, threadFirstNumericComparison} from '../src/decode/NormalizeControlFlow.ts';
+import {abc,ad,decode,Opcode,proto} from './helpers.ts';
+
+it.each(['identical','different callee','different result count'] as const)(
+  'keeps the exact fixed call on each loop test (%s)', variant=>{
+    const n=Opcode;
+    const {module}=decode(proto({numParams:5,maxStackSize:8,constants:[{kind:'number',value:1}],instructions:[
+      ad(n.JUMPIFNOT,0,6),        // 0 -> canonical 7
+      abc(n.MOVE,5,1,0),          // copied call begins
+      abc(n.CALL,5,1,2),
+      ad(n.JUMPIFNOT,5,8),        // 3 -> 12
+      ad(n.JUMP,0,5),             // 4 -> 10
+      abc(n.NOP,0,0,0),abc(n.NOP,0,0,0),
+      abc(n.MOVE,5,variant==='different callee'?3:1,0), // 7
+      abc(n.CALL,5,1,variant==='different result count'?3:2),
+      ad(n.JUMPIFNOT,5,2),        // 9 -> 12
+      abc(n.ADDK,4,4,0),
+      ad(n.JUMPBACK,0,-5),        // 11 -> 7
+      abc(n.RETURN,4,2,0),
+    ]}));
+    const p=normalizeControlFlow(module).prototypes[module.mainProtoId]!;
+    expect(p.instructions.filter(i=>i.opcode===n.CALL)).toHaveLength(variant==='identical'?1:2);
+    expect(p.instructions.some(i=>i.opcode===n.JUMPBACK)).toBe(true);
+  }
+);
+
+it.each(['known continue','known exit','unknown'] as const)(
+  'threads a known first numeric edge without touching the polling test (%s)', variant=>{
+    const n=Opcode;
+    const {module}=decode(proto({numParams:2,maxStackSize:7,constants:[{kind:'number',value:1}],instructions:[
+      variant==='unknown'?abc(n.MOVE,2,1,0):ad(n.LOADN,2,variant==='known exit'?4:0),
+      ad(n.LOADN,3,3),
+      ad(n.JUMPIFNOT,0,4),        // 2 -> 7; external source
+      ad(n.JUMP,0,0),             // 3 -> body at 4
+      abc(n.ADDK,2,2,0),
+      ad(n.JUMPBACK,0,1),         // 5 -> 7; interrupt stays
+      abc(n.NOP,0,0,0),
+      ad(n.JUMPIFNOTLT,2,2),3,    // 7 -> exit 10, otherwise body
+      ad(n.JUMP,0,-6),            // 9 -> 4
+      abc(n.RETURN,2,2,0),
+    ]}));
+    const p=threadFirstNumericComparison(module.prototypes[module.mainProtoId]!);
+    expect(p.instructions.find(i=>i.pc===2)?.jumpTarget).toBe(variant==='known continue'?4:7);
+    expect(p.instructions.find(i=>i.pc===5)?.jumpTarget).toBe(7);
+  }
+);

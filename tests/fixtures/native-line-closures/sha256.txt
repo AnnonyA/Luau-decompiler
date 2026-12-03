@@ -1,0 +1,2 @@
+3d36cf49239aacb8c0db7ab463c08f6c4008d69eeabb836c2a754645725b9971  native-line-closures.luauc
+d40d132588e09f6aab1e8d5536bb0334e09ba0f9923ed900578965fad03c1795  native-line-multiline.luauc

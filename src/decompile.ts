@@ -1,3 +1,4 @@
+import {reuseFreshClosureFactories} from "./reconstruct/NativeFreshClosureFactories.js";
 import { recoverDeclaredContractFormalNames } from "./reconstruct/DeclaredContractFormalNames.js";
 import { recoverMetamethodRoleNames } from "./reconstruct/MetamethodRoleNames.js";
 import { recoverNativeMetamethodKeyNames } from "./reconstruct/NativeMetamethodKeyNames.js";
@@ -74,7 +75,7 @@ import {recoverNativeRecordCallPrefix} from "./reconstruct/NativeRecordCallPrefi
 import {recoverNamedScalarExport} from "./reconstruct/NamedScalarExport.js";
 import {recoverCallArgumentScratch} from "./reconstruct/CallArgumentScratch.js";
 import {removeImpossibleLoopGuards} from "./reconstruct/ImpossibleLoopGuards.js";
-import { annotateNativeFormals } from "./reconstruct/NativeFormalTypes.js";
+import { annotateNativeFormals, preserveNativeCapturedLocals } from "./reconstruct/NativeFormalTypes.js";
 import { restoreDebugShadowNames } from "./reconstruct/DebugShadowNames.js";
 import { recoverEqualitySearchContracts } from "./reconstruct/EqualitySearchContracts.js";
 import { recoverNativeFinalResultJoins } from "./reconstruct/NativeFinalResultJoins.js";
@@ -271,7 +272,6 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     const presented = options.foldSingleUseTemps === false ? rewritten : presentNamedTableClosures(rewritten);
     const contextual = options.runtimeContext === false ? presented : applyRuntimeContext(presented, options.runtimeContext);
     const scoped = boundLocalLifetimes(releaseWeakResultScopes(styleLocalNames(recoverFunctionEvidence(contextual, {...options,nativeLocalNames:debugNames}), options), reconstructionModule), options);
-    if (options.typeAnnotations !== "off") annotateNativeFormals(scoped, reconstructionModule);
     if (!options.nameCasing || options.nameCasing === "preserve") restoreDebugShadowNames(scoped, reconstructionModule, decoded.module);
     const scratch = options.foldSingleUseTemps === false ? scoped : recoverComparisonScratch(scoped, reconstructionModule);
     // Late role proofs do not override an explicit identifier style.
@@ -304,6 +304,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverGenericArrayContracts(ast, debugNames, preserveCasing);
       ast = recoverCollectionPredicateContracts(ast, debugNames, preserveCasing);
       ast = recoverEqualitySearchContracts(ast, debugNames, preserveCasing);
+      annotateNativeFormals(ast, reconstructionModule, decoded.module);
     }
     if (options.foldSingleUseTemps !== false) {
       ast = recoverPrivateTemplateTails(ast, decoded.module);
@@ -390,6 +391,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (preserveCasing) ast = recoverArrayConsumerNames(ast, debugNames);
     if (!options.typeAnnotations || options.typeAnnotations === "useful") ast = reconcileWrittenLocalTypes(ast);
     if (options.ifExpressions !== false) ast = recoverTerminalFallbackLadders(ast);
+    if (options.recoverInlinedFunctions !== false) reuseFreshClosureFactories(ast,reconstructionModule);
     const validation = validateAst(ast);
     for (const failure of validation) {
       diagnostics.error(failure.code, failure.message);
@@ -398,6 +400,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     const printOptions: PrintOptions = {indent: options.indent ?? 4, unicodeStrings: options.unicodeStrings,
       upvalueComments: options.upvalueComments, functionLineComments: options.functionLineComments, preferConst: options.preferConst,
       interpolatedStrings: options.interpolatedStrings};
+    if (options.typeAnnotations !== "off") preserveNativeCapturedLocals(ast, decoded.module);
     const printedSource = printLuau(ast, printOptions);
     const source = factories.requiresOptimization2 ? `--!optimize 2\n${printedSource}` : printedSource;
     // Opt-in metadata comments are deliberate. Still verify the same AST with
