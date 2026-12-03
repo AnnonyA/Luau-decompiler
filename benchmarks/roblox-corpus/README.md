@@ -188,3 +188,24 @@ subset. The renderer, SingleEventManager, and default Instance property
 suites need Studio behaviors this host does not implement. This is not a
 claim about the full Roact suite or Roblox Studio behavior,
 and does not affect frozen scoring.
+
+### Optional selected upstream Fusion specs
+
+Replay 11 pinned Fusion spec modules (287 cases per profile) with Fusion's
+own TestEZ and test scheduler. Coverage includes graph invalidation and
+observers, scopes, values, contextual state, the spring coefficient solver,
+and dynamic graph regressions. Each profile runs four combinations: original
+and rebuilt production bytecode crossed with original and rebuilt spec
+bytecode. All four must emit identical case and module-coverage traces, with
+zero failures or skips. TestEZ and the scheduler stay original in every lane.
+
+```sh
+python3 benchmarks/roblox-corpus/validate_fusion_specs.py \
+  --results RESULTS.json --upstream PINNED_FUSION_CHECKOUT \
+  --compiler LUAU_COMPILE --host CORPUS_HOST --engine BUILT_LUVEX
+```
+
+Add `--save-traces DIRECTORY` to retain raw stdout and stderr. Only the locked
+headless subset is covered; Instance-dependent specs and upstream cases that
+don't pass in the pinned CLI environment are not included. This doesn't
+change the frozen profile inventory, the 66 scored scenarios, or similarity.
