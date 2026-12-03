@@ -13,7 +13,7 @@ it("pins the exact table allocation and native iterator packets", () => {
     expect(createHash("sha256").update(read(file!)).digest("hex")).toBe(sha);
   }
 });
-it.each(["O1g2","O2g2"])("only inlines the private vararg iterator packet in %s", profile => {
+it.each(["O0g2","O1g2","O2g2"])("only inlines the private vararg iterator packet in %s", profile => {
   for (const kind of ["direct","named"]) {
     const out = decompile(read(`${kind}-${profile}.luauc`),{opcodeEncoding:"official"});
     if (!out.ok) throw Error("decompilation failed");

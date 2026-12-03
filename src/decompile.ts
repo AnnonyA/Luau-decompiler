@@ -1,3 +1,4 @@
+import { recoverNativeForTailGuards } from "./reconstruct/NativeForTailGuards.js";
 import { recoverNativeKeyedClosureInitializer, recoverNativeKeyedMetatableCallback } from "./reconstruct/NativeKeyedClosureInitializer.js";
 import { recoverNativeModuleSchedule } from "./reconstruct/NativeModuleSchedule.js";
 import { recoverNativeExportFieldDeclaration } from "./reconstruct/NativeExportFieldDeclaration.js";
@@ -322,6 +323,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     ast = recoverNativeStableGuardLadders(ast, reconstructionModule, decoded.module);
     if (!options.nameCasing || options.nameCasing === "preserve") ast = recoverNativeScopedFlagNames(ast, reconstructionModule, decoded.module);
     if (options.earlyReturn !== false) ast = recoverNativeTerminalGuards(ast, reconstructionModule, decoded.module);
+    if (options.earlyContinue !== false) ast = recoverNativeForTailGuards(ast, reconstructionModule, decoded.module);
     if (options.ifExpressions !== false) {
       ast = recoverNativeBranchReturnSelect(ast, reconstructionModule, decoded.module);
       ast = recoverPrivateBooleanSelections(ast);

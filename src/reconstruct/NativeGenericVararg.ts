@@ -9,7 +9,7 @@ type Table = Extract<Expression,{kind:"table"}>;
  * allocations: a pending constructor must not drift past the callee lookup. */
 export function recoverNativeGenericVararg(ast: Chunk, normalized: BytecodeModule, raw: BytecodeModule): Chunk {
   const active = new Set(raw.prototypes.filter(p=>p.isVararg && p.instructions.some(i=>
-    i.opcode===Opcode.FORGPREP_INEXT)).map(p=>p.id));
+    i.opcode===Opcode.FORGPREP_INEXT||i.opcode===Opcode.FORGPREP)).map(p=>p.id));
   if (!active.size) return ast;
   const {bindings,globalWrites}=analyzeBindings(ast.body);
   if (globalWrites.has("ipairs")) return ast;
@@ -48,14 +48,18 @@ export function recoverNativeGenericVararg(ast: Chunk, normalized: BytecodeModul
     const start=p.instructions.findIndex(i=>i.pc===lookup);
     if (start<0) continue;
     const [load,make,vararg,fill,invoke,prep]=p.instructions.slice(start,start+6);
-    const name=load && p.constants[load.d];
-    if (load?.opcode!==Opcode.GETIMPORT || name?.kind!=="import" || name.path.length!==1 || name.path[0]!=="ipairs" ||
+    const name=load&&p.constants[load.constantIndex??-1];
+    const specialized=load?.opcode===Opcode.GETIMPORT&&name?.kind==="import"&&
+      name.path.length===1&&name.path[0]==="ipairs"&&prep?.opcode===Opcode.FORGPREP_INEXT;
+    const ordinary=load?.opcode===Opcode.GETGLOBAL&&name?.kind==="string"&&
+      name.value==="ipairs"&&prep?.opcode===Opcode.FORGPREP;
+    if (!load||(!specialized&&!ordinary)||
         make?.opcode!==Opcode.NEWTABLE || make.pc!==birth || make.a!==load.a+1 || make.a!==table.nativeTableSite.register ||
         vararg?.opcode!==Opcode.GETVARARGS || vararg.b!==0 ||
         fill?.opcode!==Opcode.SETLIST || fill.a!==make.a || fill.b!==vararg.a || fill.c!==0 || fill.aux!==1 ||
         (invoke?.opcode!==Opcode.CALL && invoke?.opcode!==Opcode.CALLFB) ||
         invoke.pc!==target || invoke.a!==load.a || invoke.b!==2 || invoke.c!==4 ||
-        prep?.opcode!==Opcode.FORGPREP_INEXT || prep.a!==invoke.a ||
+        !prep || prep.a!==invoke.a ||
         p.locals.some(l=>(l.register===load.a||l.register===make.a)&&l.startPc<=invoke.pc&&l.endPc>load.pc)) continue;
     const allocations=body.slice(at+2,join).map(s=>{
       const t=tableDecl(s);
