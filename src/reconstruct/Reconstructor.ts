@@ -1955,6 +1955,8 @@ class SourceBuilder {
       }
     }
 
+    const gate = this.tryProjectedGuard(basic, stop, visited);
+    if(gate) return gate;
     const candidateJoin = this.joinOf(basic) ?? this.returningBranchJoin(basic, stop);
     // An inner conditional can post-dominate beyond the enclosing arm's
     // boundary (for example one arm continues and another reaches a shared
@@ -2101,6 +2103,110 @@ class SourceBuilder {
     return { statements: [...statements, fused], follow: join, followIsJoin: true };
   }
 
+  /** A chain of three comparisons enters one work lane. Its remaining
+   * edge tests a genuine early RETURN before reaching the continuation.
+   * The effectful lane is not assumed to terminate, even if its callee is
+   * named error. Keep the early return and rejoin only native edges. */
+  private tryProjectedGuard(basic:BasicBlock,stop:number|undefined,visited:Set<number>):
+    {statements:Statement[];follow:number;followIsJoin:true}|undefined {
+    if(this.currentLoop()||this.innermostLoopContaining(basic.id)||basic.successors.length!==2||
+       this.openPacks.size||this.pendingStack.some(p=>!p.flushed))return undefined;
+    const first=basic.instructions.at(-1);
+    if(first?.opcode!==Opcode.JUMPIFEQ&&first?.opcode!==Opcode.JUMPIFNOTEQ)return undefined;
+    const cfg=this.ir.cfg;
+    const unique=(b:BasicBlock,parents:number[])=>b.predecessors.filter(i=>!cfg.blocks[i]?.unreachable).length===parents.length&&
+      parents.every(i=>b.predecessors.includes(i));
+    const other=(b:BasicBlock,current:number)=>b.successors.length===2&&b.successors.includes(current)
+      ?b.successors.find(x=>x!==current):undefined;
+    const compare=(x:DecodedInstruction|undefined)=>x?.opcode===Opcode.JUMPIFEQ||x?.opcode===Opcode.JUMPIFNOTEQ;
+    const setup=new Set([Opcode.NOP,Opcode.MOVE,Opcode.LOADK,Opcode.GETUPVAL,Opcode.GETIMPORT,Opcode.GETGLOBAL,Opcode.GETTABLEKS]);
+    for(const hit of basic.successors){
+      const second=cfg.blocks[other(basic,hit)??-1], effect=cfg.blocks[hit];
+      const third=second&&cfg.blocks[other(second,hit)??-1];
+      const exitGuard=third&&cfg.blocks[other(third,hit)??-1];
+      if(!second||!third||!exitGuard||!effect||effect.successors.length!==1)continue;
+      const join=effect.successors[0]!, exit=cfg.blocks[other(exitGuard,join)??-1];
+      if(!exit||exit.successors.length||exit.instructions.length!==1||exit.instructions[0]?.opcode!==Opcode.RETURN||
+         exit.instructions[0].b!==1||this.emitted.has(join)||this.loopsByHeader.has(join)||
+         (this.ir.ssa.phis.get(join)?.length??0)!==0)continue;
+      const parts=[second,third,exitGuard,effect,exit];
+      if(new Set([basic.id,join,...parts.map(b=>b.id)]).size!==7||
+        !unique(second,[basic.id])||!unique(third,[second.id])||!unique(exitGuard,[third.id])||
+        !unique(effect,[basic.id,second.id,third.id])||!unique(exit,[exitGuard.id])||
+        !unique(cfg.blocks[join]!,[exitGuard.id,effect.id])||
+        parts.some(b=>b.unreachable||b.id===stop||this.emitted.has(b.id)||visited.has(b.id)||
+          !this.ir.dominators.dominates(basic.id,b.id)||(this.ir.ssa.phis.get(b.id)?.length??0)!==0))continue;
+      const guards=[second,third,exitGuard];
+      if(guards.some(b=>b.instructions.length>8||!compare(b.instructions.at(-1))||
+          b.instructions.slice(0,-1).some(i=>!setup.has(i.opcode))))continue;
+      const calls=effect.instructions.filter(i=>i.call);
+      if(!calls.length||effect.instructions.length>40||
+        effect.instructions.some(i=>[Opcode.CAPTURE,Opcode.CLOSEUPVALS,Opcode.NEWCLOSURE,Opcode.DUPCLOSURE,
+          Opcode.SETUPVAL,Opcode.GETVARARGS].includes(i.opcode)))continue;
+      // O0/O1 can keep the scalar-looking format argument as a native open
+      // pack. Admit it only when a neighboring NAMECALL consumes that pack
+      // in the same basic block without overwriting any of its registers.
+      if(effect.instructions.some((i,k)=>{
+        if(!i.call||i.b!==0&&i.c!==0)return false;
+        if(i.c===0){
+          const method=effect.instructions[k+1],consumer=effect.instructions[k+2];
+          return i.b===0||method?.opcode!==Opcode.NAMECALL||!consumer?.call||consumer.b!==0||consumer.c===0||
+            method.a+2!==i.a||consumer.a!==method.a;
+        }
+        const method=effect.instructions[k-1],producer=effect.instructions[k-2];
+        return method?.opcode!==Opcode.NAMECALL||!producer?.call||producer.b===0||producer.c!==0||
+          method.a+2!==producer.a||i.a!==method.a;
+      }))continue;
+      this.liveness??=computeLiveness(cfg);
+      if([...guards,effect].some(b=>b.instructions.some(i=>this.consumed.has(i.pc)||i.defs.some(r=>
+        this.liveness!.liveOut[b.id]?.has(r)||this.env.get(r)?.forwardRef))))continue;
+      const restorePoint=()=>{
+        const savedEnv=new Map(this.env),savedOpen=new Set(this.openPacks),savedConsumed=new Set(this.consumed);
+        const savedEmitted=new Set(this.emitted),savedPending=[...this.pendingStack],savedPendingState=this.snapshotPendings();
+        const savedNames={allocator:this.allocator.snapshot(),functionCount:this.reconstructionNames.functions.length};
+        const savedScopes=this.scopeStack.map(x=>new Set(x)),savedPhis=new Map(this.phiNames),savedDeclared=new Set(this.declaredPhis);
+        return ()=>{
+          this.restoreValueIf(savedEnv,savedOpen,savedConsumed,savedPending,savedPendingState,savedNames,savedScopes,savedPhis,savedDeclared);
+          this.emitted.clear(); for(const id of savedEmitted)this.emitted.add(id);
+        };
+      };
+      const undo=restorePoint();
+      this.consumed.add(first.pc);
+      const statements=this.emitStraight(basic);
+      const one=this.conditionFrom(first,basic.fallthrough===hit);
+      const tests:[Expression,...Expression[]]=[one];
+      for(const [i,guard] of guards.entries()){
+        const rollback=restorePoint(),last=guard.instructions.at(-1)!;
+        const previous=this.emitStraight(guard);
+        const value=previous.length===0?this.conditionFrom(last,guard.fallthrough===(i===2?exit.id:hit)):undefined;
+        rollback();
+        if(!value)break;
+        tests.push(value);
+      }
+      if(tests.length!==4){undo();continue;}
+      const savedEnv=new Map(this.env),savedOpen=new Set(this.openPacks);
+      const savedPending=[...this.pendingStack],savedPendingState=this.snapshotPendings();
+      const savedPhis=new Map(this.phiNames),savedDeclared=new Set(this.declaredPhis);
+      this.pushScope();
+      const consequent=block(this.emitRange(effect.id,join,new Set(visited)));
+      this.popScope();
+      this.env.clear(); for(const [r,v] of savedEnv)this.env.set(r,v);
+      this.openPacks.clear(); for(const r of savedOpen)this.openPacks.add(r);
+      this.restorePendings(savedPendingState);
+      this.pendingStack.splice(0,this.pendingStack.length,...savedPending);
+      this.phiNames.clear(); for(const [k,v] of savedPhis)this.phiNames.set(k,v);
+      this.declaredPhis.clear(); for(const k of savedDeclared)this.declaredPhis.add(k);
+      for(const part of [...guards,exit]){
+        this.emitted.add(part.id);
+        for(const i of part.instructions)this.consumed.add(i.pc);
+      }
+      const disjoin=(left:Expression,right:Expression):Expression=>({kind:"binary",op:"or",left,right});
+      statements.push({kind:"if",test:disjoin(disjoin(one,tests[1]!),tests[2]!),consequent,
+        branches:[{test:tests[3]!,body:block([{kind:"return",values:[]}])}]});
+      return {statements,follow:join,followIsJoin:true};
+    }
+  }
+
   private trySharedGuard(basic: BasicBlock, follow: number): {test: Expression; body: number} | undefined {
     this.liveness ??= computeLiveness(this.ir.cfg);
     const shape = sharedGuardShape(this.ir, basic, follow, this.liveness);
@@ -2212,14 +2318,22 @@ class SourceBuilder {
     if (!thenNodes) return undefined;
     const elseNodes = before(basic.branch);
     if (!elseNodes || [...thenNodes].some(id => elseNodes.has(id))) return undefined;
-    // New incoming values may use the existing phi assignment machinery only
-    // when every predecessor belongs to these arms and defines every merged
-    // register there. A path retaining an older value needs a stronger proof.
+    // An untouched incoming phi operand can use the declared cell's
+    // initial nil, but only if SSA links it back to this split's LOADNIL.
+    // A predecessor retaining any older runtime value still requires a
+    // separate dataflow/lifetime proof.
+    const phis=this.ir.ssa.phis.get(join)??[];
     for (const predecessor of this.ir.cfg.blocks[join]!.predecessors) {
       const block = this.ir.cfg.blocks[predecessor]!;
-      if (block.unreachable) continue;
-      if (merged.size > 0 && (!thenNodes.has(predecessor) && !elseNodes.has(predecessor) ||
-          [...merged].some(register => !block.instructions.some(insn => insn.defs.includes(register))))) return undefined;
+      if (block.unreachable||!phis.length) continue;
+      if(!thenNodes.has(predecessor)&&!elseNodes.has(predecessor))return undefined;
+      for(const phi of phis){
+        if(block.instructions.some(insn=>insn.defs.includes(phi.register)))continue;
+        const incoming=phi.operands.find(x=>x.pred===predecessor);
+        const value=incoming&&this.ir.ssa.values[incoming.value];
+        if(value?.block!==basic.id||value.register!==phi.register||value.instruction?.opcode!==Opcode.LOADNIL||
+           this.env.get(phi.register)?.forwardRef)return undefined;
+      }
     }
     return join;
   }
