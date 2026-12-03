@@ -35,6 +35,7 @@ import { recoverForwardConstructors } from "./reconstruct/ForwardConstructors.js
 import { recoverPrivateTemplateTails } from "./reconstruct/PrivateTemplateTails.js";
 import { recoverPrivateBooleanSelections, recoverSharedScalarFallbacks } from "./ast/StructureRefinement.js";
 import { recoverInlineNativeCallees } from "./reconstruct/InlineNativeCallees.js";
+import { recoverNativeLeadingCallFold } from "./reconstruct/NativeLeadingCallFold.js";
 import { recoverPrivateParallelSwaps } from "./reconstruct/PrivateParallelSwaps.js";
 import {reconcileWrittenLocalTypes} from "./reconstruct/InferredLocalTypes.js";
 import {recoverNativeTailCompound} from "./reconstruct/NativeTailCompound.js";
@@ -280,6 +281,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverPrototypeStores(ast, reconstructionModule, decoded.module);
       ast = recoverNativeDelayedKeyedStores(ast, reconstructionModule, decoded.module);
       ast = recoverNativeCallScopes(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeLeadingCallFold(ast, reconstructionModule, decoded.module);
       ast = recoverNativeAssertArguments(ast, reconstructionModule, decoded.module);
       ast = recoverNativeMetatableArguments(ast, reconstructionModule, decoded.module);
       ast = recoverNativeMetatableFields(ast, reconstructionModule, decoded.module);
