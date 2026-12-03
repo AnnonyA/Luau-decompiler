@@ -40,20 +40,59 @@ export function recoverNativeConditionalLabels(ast:Chunk,normal:BytecodeModule,r
       !d.definition||d.definition.debugName||b.writes.length||!b.reads.length||
       b.reads.some(r=>r.declarationRoot||refs.get(r.node)!==b))continue;
     const ex=d.values[0]!;
-    if(ex.kind!=="if-expr"||ex.branches.length)continue;
+    if(ex.kind!=="if-expr"&&!(ex.kind==="binary"&&(ex.op==="or"||ex.op==="and"))||
+      ex.kind==="if-expr"&&ex.branches.length)continue;
     const owner=d.definition.prototypeId,reg=d.definition.register,p=raw.prototypes[owner],n=normal.prototypes[owner];
     if(!p?.lineInfo||!n)continue;
     const ni=n.instructions.find(i=>i.pc===d.definition!.pc);
-    const at=p.instructions.findIndex(i=>i.pc===(ni?.originalPc??ni?.pc));
-    const [check,yes,skip,no,join]=at<0?[]:p.instructions.slice(at,at+5);
-    if(!check||!yes||!skip||!no||!join||!branches.has(check.opcode)||
-      check.jumpTarget!==no.pc||skip.opcode!==Opcode.JUMP||skip.jumpTarget!==join.pc||
-      [yes,no].some(i=>!values.has(i.opcode)||i.jumpTarget!==undefined||i.defs.length!==1||i.defs[0]!==reg||
-        i.uses.includes(reg))||check.uses.includes(reg)||
-      p.instructions.some(i=>i!==check&&i!==skip&&i.jumpTarget!==undefined&&i.jumpTarget>check.pc&&i.jumpTarget<=join.pc))continue;
-    const line=lineAt(p,check.pc);
-    if(line===undefined||line<=0||[yes,skip,no].some(i=>lineAt(p,i.pc)!==line)||
-      (lineAt(p,join.pc)??line)<=line)continue;
+    const code=p.instructions,at=code.findIndex(i=>i.pc===(ni?.originalPc??ni?.pc));
+    const check=code[at];
+    if(!check)continue;
+    let join;
+    if(ex.kind==="if-expr"){
+      const [,yes,skip,no,end]=code.slice(at,at+5);
+      if(!yes||!skip||!no||!end||!branches.has(check.opcode)||
+        check.jumpTarget!==no.pc||skip.opcode!==Opcode.JUMP||skip.jumpTarget!==end.pc||
+        [yes,no].some(i=>!values.has(i.opcode)||i.jumpTarget!==undefined||i.defs.length!==1||i.defs[0]!==reg||
+          i.uses.includes(reg))||check.uses.includes(reg)||
+        code.some(i=>i!==check&&i!==skip&&i.jumpTarget!==undefined&&i.jumpTarget>check.pc&&i.jumpTarget<=end.pc))continue;
+      const line=lineAt(p,check.pc);
+      if(line===undefined||line<=0||[yes,skip,no].some(i=>lineAt(p,i.pc)!==line)||(lineAt(p,end.pc)??line)<=line)continue;
+      join=end;
+    }else{
+      // A copied formal branches over a single eager fallback call into
+      // the exact same register. Resolve the other argument from its
+      // active native lexical lane, not a pooled name at a later site.
+      if(ex.left.kind!=="identifier"||ex.right.kind!=="call"||ex.right.open||
+        ex.right.callee.kind!=="identifier"||ex.right.args.length!==1||
+        ex.right.args[0]?.kind!=="identifier"||refs.has(ex.right.callee)||
+        ex.right.evaluation?.ownerProtoId!==p.id)continue;
+      const target=code.findIndex(i=>i.pc===check.jumpTarget);
+      const end=code[target],copy=code[at-1],call=code[target-1];
+      if(!end||target<=at+2||target-at>6||copy?.opcode!==Opcode.MOVE||copy.a!==reg||copy.b===reg||
+        check.opcode!==(ex.op==="or"?Opcode.JUMPIF:Opcode.JUMPIFNOT)||check.a!==reg||
+        !call||(call.opcode!==Opcode.CALL&&call.opcode!==Opcode.CALLFB)||call.a!==reg||call.b!==2||call.c!==2)continue;
+      const fallbackPc=ex.right.evaluation.pc;
+      const callNormal=n.instructions.find(i=>i.pc===fallbackPc);
+      if(!callNormal||(callNormal.originalPc??callNormal.pc)!==call.pc)continue;
+      const lane=code.slice(at+1,target-1);
+      const loads=lane.filter(i=>i.a===reg&&(i.opcode===Opcode.GETGLOBAL||i.opcode===Opcode.GETIMPORT));
+      const moves=lane.filter(i=>i.opcode===Opcode.MOVE&&i.a===reg+1);
+      const sym=loads[0]&&p.constants[loads[0].constantIndex??-1];
+      const builtin=lane.filter(i=>i.opcode===Opcode.FASTCALL1);
+      const exactName=(r:number,pc:number,name:string)=>{
+        const rows=p.locals.filter(l=>l.register===r&&l.startPc<=pc&&l.endPc>pc);
+        return rows.length===1&&rows[0]!.name===name;
+      };
+      if(loads.length!==1||moves.length!==1||builtin.length>1||lane.length!==2+builtin.length||
+        (sym?.kind==="string"?sym.value:sym?.kind==="import"&&sym.path.length===1?sym.path[0]:undefined)!==ex.right.callee.name||
+        !exactName(copy.b,copy.pc,ex.left.name)||!exactName(moves[0]!.b,moves[0]!.pc,ex.right.args[0].name)||
+        builtin.some(i=>i.b!==moves[0]!.b||i.jumpTarget!==end.pc)||
+        code.some(i=>i!==check&&!builtin.includes(i)&&i.jumpTarget!==undefined&&i.jumpTarget>copy.pc&&i.jumpTarget<=end.pc))continue;
+      const line=lineAt(p,check.pc);
+      if(!line||[copy,...lane,call].some(i=>lineAt(p,i.pc)!==line)||(lineAt(p,end.pc)??line)<=line)continue;
+      join=end;
+    }
     const entries=p.locals.filter(l=>l.register===reg&&l.startPc<=join.pc&&l.endPc>check.pc);
     const local=entries.length===1?entries[0]:undefined;
     if(!local||local.startPc!==join.pc||!isValidIdentifier(local.name)||names.has(local.name)||

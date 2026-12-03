@@ -3,6 +3,8 @@ import {analyzeBindings,replaceReferences,type LexicalBinding} from '../analysis
 import {numericStateBindings} from './NumericState.js';
 import {isValidIdentifier} from './Naming.js';
 import {rewriteRegisterCount} from './RegisterBudget.js';
+import {Opcode} from '../decode/Opcode.js';
+import type {BytecodeModule} from '../decode/Prototype.js';
 
 export interface OptionalRewriteOptions {
   mathConstants?: boolean;
@@ -39,7 +41,7 @@ function allocator(bindings: readonly LexicalBinding[], globals: ReadonlySet<str
  * checks follow the invariant discussed in Tovek 77edf387 deinline_safety.rs;
  * integer unit strides mirror the exact bounded subset of official Luau
  * 9d7748a4 compileUnrolledFor. No external implementation code is copied. */
-export function applyOptionalRewrites(ast: Chunk, options: OptionalRewriteOptions = {}): Chunk {
+export function applyOptionalRewrites(ast: Chunk, options: OptionalRewriteOptions = {}, raw?:BytecodeModule): Chunk {
   let result=cloneAst(ast);
   if(!options.mathConstants && !options.rerollUnrolledLoops && options.keepDeadFunctions!==false && !options.unfoldModuleTables)return result;
   const nodes=objects(result);
@@ -53,7 +55,7 @@ export function applyOptionalRewrites(ast: Chunk, options: OptionalRewriteOption
   const canAddLocals=rewriteRegisterCount(bindings, result.body)<180;
   if(options.rerollUnrolledLoops && canAddLocals)reroll(blocks,bindings,fresh);
   if(options.keepDeadFunctions===false)removeDeadFunctions(blocks,bindings);
-  if(options.unfoldModuleTables===true)unfoldTables(blocks,result.body);
+  if(options.unfoldModuleTables===true)unfoldTables(blocks,result.body,raw);
   if(options.mathConstants && canAddLocals) {
     // Re-enumerate after structural changes: do not count removed literals or
     // introduce a constant declaration based on a dead helper's body.
@@ -93,7 +95,7 @@ const metatableEntries=new Set([
   '__add','__sub','__mul','__div','__idiv','__mod','__pow','__unm','__concat','__metatable','__mode',
 ]);
 
-function unfoldTables(blocks: readonly Block[], root: Block): void {
+function unfoldTables(blocks: readonly Block[], root: Block,raw?:BytecodeModule): void {
   let nativeBindings: ReturnType<typeof analyzeBindings>|undefined;
   function constructorArgument(decl: Statement):boolean {
     nativeBindings ??= analyzeBindings(root);
@@ -108,6 +110,48 @@ function unfoldTables(blocks: readonly Block[], root: Block): void {
       !nativeBindings.bindings.some(b=>b.reads.some(r=>r.node===expr.callee))&&
       expr.args.length===2&&expr.args[1]===read.node;
   }
+  function linkedMetatable(decl:Statement,table:Extract<Expression,{kind:'table'}>):boolean {
+    const site=table.nativeTableSite;
+    const owner=site&&raw?.prototypes[site.ownerProtoId];
+    const alloc=owner?.instructions.find(i=>i.pc===site!.pc);
+    const template=alloc?.opcode===Opcode.DUPTABLE&&alloc.a===site?.register?owner?.constants[alloc.d]:undefined;
+    // A real constructor reserves all these fields as a native key template.
+    // An empty table followed by later method stores does not.
+    if(template?.kind!=='table'||template.keys.length!==table.fields.length||
+      template.keys.some((key,i)=>{
+        const label=owner?.constants[key];
+        return label?.kind!=='string'||label.value!==table.fields[i]?.name;
+      }))return false;
+    // Captured metamethods have additional cache and lifetime presentation
+    // constraints. They stay with the existing native call-packet proof.
+    if(!owner||table.fields.some(field=>{
+      const value=field.value;
+      if(value.kind!=='function-expr')return false;
+      const hint=value.creationSite;
+      if(!hint||hint.ownerProtoId!==owner.id)return true;
+      const first=owner.instructions.find(i=>i.pc===hint.pc);
+      const stored=first?.opcode===Opcode.DUPCLOSURE?owner.constants[first.d]:undefined;
+      const child=first?.opcode===Opcode.NEWCLOSURE?owner.childProtoIds[first.d]:
+        stored?.kind==='closure'?stored.protoId:undefined;
+      return child===undefined||raw?.prototypes[child]?.numUpvalues!==0;
+    }))return false;
+    nativeBindings ??= analyzeBindings(root);
+    const binding=nativeBindings.bindings.find(b=>b.declaration===decl&&b.declarationIndex===0);
+    if(!binding||binding.writes.length||!binding.reads.length||nativeBindings.globalWrites.has('setmetatable'))return false;
+    return binding.reads.every(read=>{
+      let expr:Expression|undefined;
+      switch(read.statement.kind){
+        case 'expression-stmt':expr=read.statement.expression;break;
+        case 'local':case 'return':case 'assign':
+          if(read.statement.values.length===1)expr=read.statement.values[0];break;
+      }
+      while(expr?.kind==='paren')expr=expr.expression;
+      if(expr?.kind!=='call'||expr.open||expr.callee.kind!=='identifier'||expr.callee.name!=='setmetatable')return false;
+      const callee=expr.callee;
+      return !nativeBindings!.bindings.some(b=>b.reads.some(r=>r.node===callee))&&
+        expr.args.length===2&&expr.args[1]===read.node;
+    });
+  }
   for(const body of blocks)body.statements=body.statements.flatMap((statement):Statement[]=>{
     if(statement.kind!=='local' || statement.names.length!==1 || statement.values.length!==1)return [statement];
     const table=statement.values[0],name=statement.names[0]!;
@@ -115,7 +159,7 @@ function unfoldTables(blocks: readonly Block[], root: Block): void {
     // A linked metamethod record is data for a metatable, not a public
     // module API. Keep the literal and its authentic closure debug names.
     if(table.fields.every(field=>field.name!==undefined && metatableEntries.has(field.name) &&
-      (field.value.kind==='literal' || field.value.kind==='function-expr' && field.value.debugName===field.name)) && constructorArgument(statement))return [statement];
+      (field.value.kind==='literal' || field.value.kind==='function-expr' && field.value.debugName===field.name)) && (constructorArgument(statement)||linkedMetatable(statement,table)))return [statement];
     const names=new Set<string>();
     for(const field of table.fields) {
       if(field.list || field.key || !field.name || !isValidIdentifier(field.name) || names.has(field.name) ||

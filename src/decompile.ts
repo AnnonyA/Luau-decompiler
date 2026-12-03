@@ -1,3 +1,4 @@
+import { recoverNativeKeyedClosureInitializer, recoverNativeKeyedMetatableCallback } from "./reconstruct/NativeKeyedClosureInitializer.js";
 import { recoverNativeModuleSchedule } from "./reconstruct/NativeModuleSchedule.js";
 import { recoverNativeExportFieldDeclaration } from "./reconstruct/NativeExportFieldDeclaration.js";
 import { recoverNativeClosureCallRecords } from "./reconstruct/NativeClosureCallRecords.js";
@@ -249,7 +250,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       rerollUnrolledLoops: options.rerollUnrolledLoops ?? false,
       keepDeadFunctions: options.keepDeadFunctions ?? true,
       unfoldModuleTables: options.unfoldModuleTables ?? true,
-    }) : recovered;
+    }, decoded.module) : recovered;
     const presented = options.foldSingleUseTemps === false ? rewritten : presentNamedTableClosures(rewritten);
     const contextual = options.runtimeContext === false ? presented : applyRuntimeContext(presented, options.runtimeContext);
     const scoped = boundLocalLifetimes(releaseWeakResultScopes(styleLocalNames(recoverFunctionEvidence(contextual, {...options,nativeLocalNames:debugNames}), options), reconstructionModule), options);
@@ -342,6 +343,8 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if(options.foldSingleUseTemps !== false) {
       ast = recoverNativeRecordClosureTransfer(ast, reconstructionModule, decoded.module);
       ast = recoverNativeClosureCallRecords(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeKeyedClosureInitializer(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeKeyedMetatableCallback(ast, reconstructionModule, decoded.module);
       ast = recoverNativeExportFieldDeclaration(ast, reconstructionModule, decoded.module);
       ast = recoverNativeModuleSchedule(ast, reconstructionModule, decoded.module);
       ast = recoverNativeMethodClosureArgument(ast, reconstructionModule, decoded.module);

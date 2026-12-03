@@ -30,9 +30,13 @@ export function recoverNativeMetatableFields(ast: Chunk, normalized: BytecodeMod
     const desired=keys.keys.map(i=>p.constants[i]);
     if(desired.length!==table.reads.length-1||!desired.every(c=>c?.kind==="string"&&/^__[A-Za-z]+$/.test(c.value)))continue;
     const some=table.reads.at(-1)!, callStmt=some.statement;
-    if(some.scope!==table.scope||callStmt.kind!=="expression-stmt")continue;
-    const call=callStmt.expression;
-    if(call.kind!=="call"||call.open||call.preserveBoundary||call.evaluation?.ownerProtoId!==p.id||
+    if(some.scope!==table.scope)continue;
+    let result:Expression|undefined;
+    if(callStmt.kind==="expression-stmt")result=callStmt.expression;
+    else if(callStmt.kind==="return"&&callStmt.values.length===1)result=callStmt.values[0];
+    const scalar=result?.kind==="paren";
+    const call=result?.kind==="paren"?result.expression:result;
+    if(call?.kind!=="call"||call.open||call.preserveBoundary||call.evaluation?.ownerProtoId!==p.id||
       call.args.length!==2||call.args[1]!==some.node||call.callee.kind!=="identifier")continue;
     const foundCallee=owner.get(call.callee), seed=foundCallee?.declaration;
     if(!foundCallee||foundCallee.scope!==table.scope||foundCallee.captured||foundCallee.writes.length||
@@ -46,7 +50,10 @@ export function recoverNativeMetatableFields(ast: Chunk, normalized: BytecodeMod
     const loadIndex=lookup(seed.definition.pc);
     const load=p.instructions[loadIndex], object=p.instructions[loadIndex+1];
     const name=load&&p.constants[load.constantIndex??load.aux??-1];
-    if((nativeCall?.opcode!==Opcode.CALL&&nativeCall?.opcode!==Opcode.CALLFB)||nativeCall.b!==3||nativeCall.c!==1||
+    const resultCount=callStmt.kind==="expression-stmt"?1:scalar?2:0;
+    const tail=p.instructions[end+1];
+    if((nativeCall?.opcode!==Opcode.CALL&&nativeCall?.opcode!==Opcode.CALLFB)||nativeCall.b!==3||nativeCall.c!==resultCount||
+      callStmt.kind==="return"&&(tail?.opcode!==Opcode.RETURN||tail.a!==nativeCall.a||tail.b!==(scalar?2:0))||
       nativeCall.a+2!==tableOp.a||load?.opcode!==Opcode.GETGLOBAL||load.a!==nativeCall.a||
       name?.kind!=="string"||name.value!=="setmetatable"||loadIndex+2!==start||
       object?.opcode!==Opcode.MOVE||object.a!==nativeCall.a+1||
@@ -62,19 +69,22 @@ export function recoverNativeMetatableFields(ast: Chunk, normalized: BytecodeMod
       const fnBinding=owner.get(value), fn=fnBinding?.declaration;
       if(!fnBinding||fnBinding.scope!==table.scope||fnBinding.captured||fnBinding.writes.length||fnBinding.reads.length!==1||
         fn?.kind!=="function-decl"||!fn.local||fn.creationSite?.ownerProtoId!==p.id||fn.closureIdentity)break;
-      const [keyOp,closure,write]=p.instructions.slice(cursor,cursor+3);
-      const label=keyOp&&p.constants[keyOp.d];
+      const [keyOp,closure]=p.instructions.slice(cursor,cursor+2);
+      const label=keyOp&&p.constants[keyOp.constantIndex??keyOp.d];
       const child=closure?.opcode===Opcode.NEWCLOSURE?raw.prototypes[p.childProtoIds[closure.d]??-1]:undefined;
-      if(!closure||keyOp?.opcode!==Opcode.LOADK||label?.kind!=="string"||label.value!==field.key.value||
-        closure?.pc!==toRaw(fn.creationSite.pc)||child?.numUpvalues!==0||child.debugName!==label.value||
-        write?.opcode!==Opcode.SETTABLE||write.a!==closure.a||write.b!==tableOp.a||write.c!==keyOp.a||
+      if(!closure||!child||child.numUpvalues>32||!keyOp||
+        (keyOp.opcode!==Opcode.LOADK&&keyOp.opcode!==Opcode.LOADKX)||label?.kind!=="string"||label.value!==field.key.value||
+        closure.pc!==toRaw(fn.creationSite.pc)||child.debugName!==label.value)break;
+      const stop=cursor+2+child.numUpvalues,write=p.instructions[stop];
+      if(write?.opcode!==Opcode.SETTABLE||write.a!==closure.a||write.b!==tableOp.a||write.c!==keyOp.a||
+        p.instructions.slice(cursor+2,stop).some(i=>i.opcode!==Opcode.CAPTURE||i.a>2||i.a!==2&&i.b>=nativeCall.a)||
         p.locals.some(l=>l.register===closure.a&&l.startPc<write.pc+write.width&&l.endPc>closure.pc))break;
       if(fields.some(f=>f.name===label.value))break;
       const {kind:_,local:__,name:___,...detail}=fn as FunctionDeclaration;
       fields.push({name:label.value,value:{...detail,kind:"function-expr",debugName:label.value}});
       statements.add(fn);
       statements.add(assign);
-      cursor+=3;
+      cursor=stop+1;
     }
     if(fields.length!==desired.length||cursor!==end||
       !desired.every((key,j)=>key?.kind==="string"&&fields[j]?.name===key.value)||
@@ -82,7 +92,10 @@ export function recoverNativeMetatableFields(ast: Chunk, normalized: BytecodeMod
         i.jumpTarget!==undefined&&i.jumpTarget>tableOp.pc&&i.jumpTarget<=nativeCall.pc))continue;
     const at=body.indexOf(callStmt), first=at-statements.size;
     if(first<1||body[first-1]!==seed||!body.slice(first,at).every(s=>statements.has(s)))continue;
-    body.splice(first,statements.size+1,{...callStmt,expression:{...call,args:[call.args[0]!,{...initial,fields}]}});
+    const joined:Expression={...call,args:[call.args[0]!,{...initial,fields}]};
+    if(callStmt.kind==="expression-stmt")body.splice(first,statements.size+1,{...callStmt,expression:joined});
+    else if(callStmt.kind==="return")body.splice(first,statements.size+1,{...callStmt,
+      values:[scalar?{kind:"paren",expression:joined}:joined]});
   }
   return ast;
 }
