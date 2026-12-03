@@ -15,7 +15,10 @@ export function recoverNativeNilDeclarations(ast:Chunk,raw:BytecodeModule):Chunk
   const {bindings,globals}=analyzeBindings(ast.body);
   if(bindings.filter(b=>b.depth===0).length>128||p.maxStackSize>120||
     ["getfenv","setfenv","_G"].some(n=>globals.has(n)))return ast;
-  const occupied=new Set([...globals,...bindings.map(b=>b.name)]);
+  // A nested binding still shadows this dead module-level cell. Only an
+  // existing declaration in the same block or a free read/write could
+  // resolve differently when the module opening is restored.
+  const occupied=new Set([...globals,...bindings.filter(b=>b.scope===ast.body).map(b=>b.name)]);
   const stack:unknown[]=[ast.body];
   let fuel=100_000;
   while(stack.length){

@@ -45,3 +45,43 @@ print(a.n)
   }finally{rmSync(dir,{recursive:true,force:true});}
  }
 });
+
+it("keeps a dead module local distinct from nested same-spelled parameters and captures",()=>{
+ const result=decompile(read("shadowed-O0g2.luauc"),{opcodeEncoding:"official"});
+ if(!result.ok)throw Error(result.error);
+ expect(result.validation).toEqual([]);
+ expect(result.source).toMatch(/^local provider = nil\b/m);
+ const vm=process.env.LUVEX_NATIVE_LUAU;
+ if(!vm)return;
+ const dir=mkdtempSync(join(tmpdir(),"luvex-native-nil-shadow-"));
+ try{
+  for(const [index,source] of [read("shadowed.luau").toString(),result.source].entries()){
+   const script=join(dir,`shadow-${index}.luau`);
+   writeFileSync(script,`
+local token = {}
+local call = assert(loadstring(${JSON.stringify(source)}))()
+local packed = table.pack(call(token, nil, 4, nil))
+assert(packed.n == 5 and packed[1] == token and packed[2] == "inner" and
+  packed[3] == nil and packed[4] == 4 and packed[5] == nil)
+`);
+   expect(execFileSync(vm,["-O0",script],{encoding:"utf8",timeout:5000})).toBe("");
+  }
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+it("rejects a same-spelled bytecode hint if restoring it would shadow a global",async()=>{
+ const {decodeOnly}=await import("../src/decompile.js");
+ const {block,chunk,ident}=await import("../src/ast/Ast.js");
+ const {recoverNativeNilDeclarations}=await import("../src/reconstruct/NativeNilDeclarations.js");
+ const decoded=decodeOnly(read("free-global-O0g2.luauc"),{opcodeEncoding:"official"});
+ const raw=decoded.module;
+ if(!raw)throw Error("decode failed");
+ const p=raw.prototypes[raw.mainProtoId]!;
+ const original=p.locals.find(l=>l.name==="placeholder");
+ expect(original).toBeDefined();
+ const modified={...raw,prototypes:raw.prototypes.map(q=>q===p?{
+   ...q,locals:q.locals.map(l=>l===original?{...l,name:"provider"}:l),
+ }:q)};
+ const ast=chunk([{kind:"return",values:[{kind:"function-expr",params:[],isVararg:false,
+  body:block([{kind:"return",values:[ident("provider")]}])}]}]);
+ expect(recoverNativeNilDeclarations(ast,modified)).toBe(ast);
+});
