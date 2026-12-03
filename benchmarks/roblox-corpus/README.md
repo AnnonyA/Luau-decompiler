@@ -126,3 +126,21 @@ test or a change to the frozen 66 scenarios.
 ```sh
 python3 benchmarks/roblox-corpus/validate_comm_middleware.py --results RESULTS.json --compiler LUAU_COMPILE --host CORPUS_HOST
 ```
+
+### Optional compiler-semantics replays
+
+Six additional checks replay the original and rebuilt artifacts directly in
+the pinned Luau VM. They cover Rodux assertion lookup order and constructor
+capture/return arity, Fusion scalar choices and equality metamethods, RbxUtil
+Option identity, and Sift relative indexes and vararg-list iteration. These
+are separate from the 66 frozen benchmark scenarios.
+
+```sh
+python3 benchmarks/roblox-corpus/validate_compiler_semantics.py \
+  --results RESULTS.json --compiler LUAU_COMPILE --host CORPUS_HOST
+```
+
+The validator checks the original and rebuilt bytecode digests, requires every
+pinned profile, and compares both stdout and stderr. Use `--case` to select
+one or more checks. Results describe the observed paths only and do not
+change the source-similarity score.
