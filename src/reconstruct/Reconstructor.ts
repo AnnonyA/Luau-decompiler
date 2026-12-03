@@ -1,3 +1,4 @@
+import { normalizationSource } from "../decode/NormalizeControlFlow.js";
 import { findCyclicBlocks } from "../cfg/Cycles.js";
 import type {
   BinaryOperator,
@@ -1680,9 +1681,10 @@ class SourceBuilder {
     const names: string[] = [];
     const usedRegisters = this.registersReadInLoopRegion(loop);
     const labels = nativeGenericIterationNames(this.proto,prep,loopInsn);
+    const namesWholeTuple = labels?.size === count && new Set(labels.values()).size === count;
     for (let i = 0; i < count; i++) {
       const register = base + 3 + i;
-      if (!usedRegisters.has(register)) {
+      if (!usedRegisters.has(register) && !namesWholeTuple) {
         // An unused iterator result may be printed as `_`, but `_` is
         // still a Luau binding. Do not capture an existing local, global,
         // or upvalue with that spelling inside the loop body.
@@ -4832,7 +4834,7 @@ class SourceBuilder {
     const definition = {prototypeId: this.proto.id, pc: insn.originalPc ?? insn.pc, register, debugName: debug};
     const uses = this.useCount(register, insn.pc);
     const liveAcrossBlocks = this.usedOutsideBlock(register, insn);
-    const phi = mergedName ?? this.phiBinding(register, insn);
+    const phi = mergedName ?? this.phiBinding(register, insn, sourceLocal?.startPc);
     const envBind = this.env.get(register);
     if (envBind?.forwardRef && envBind.name) {
       const nilLiteral = isNilLiteral(expression);
@@ -5124,7 +5126,7 @@ class SourceBuilder {
     return result;
   }
 
-  private phiBinding(register: number, insn: DecodedInstruction): string | undefined {
+  private phiBinding(register: number, insn: DecodedInstruction, declarationPc?: number): string | undefined {
     const home = this.ir.cfg.blockOfPc.get(insn.pc);
 
     if (home === undefined) {
@@ -5157,7 +5159,24 @@ class SourceBuilder {
     // A fresh definition feeding an as-yet unbound phi need not belong to
     // the old local in the same physical slot (e.g. a nested table followed
     // by a loop counter). Established phi families still keep their owner.
-    if (key) return this.phiNameFor(key, register, insn.pc, insn.uses.includes(register));
+    if (key) {
+      // A parallel local's initial write can precede its debug lifetime.
+      // Only prefer that later source name when the fresh phi is inside the
+      // same unique live interval; an inner write must not name an outer join.
+      const phiBlock = /^phi:(\d+):/.exec(key);
+      const joinPc = phiBlock ? this.ir.cfg.blocks[Number(phiBlock[1])]?.startPc : undefined;
+      const opening = declarationPc ?? insn.pc + insn.width;
+      const ranges = this.proto.locals.filter(l => l.register === register && l.startPc <= opening && l.endPc > opening);
+      const label = ranges.length === 1 ? ranges[0] : undefined;
+      const owned = normalizationSource(this.proto) === this.proto && joinPc !== undefined && label &&
+        isValidIdentifier(label.name) && label.startPc === opening && joinPc >= opening && joinPc < label.endPc &&
+        debugNameAt(this.proto, register, joinPc) === label.name &&
+        // A competing register with exactly this name and window makes the
+        // metadata unable to establish either lexical owner.
+        !this.proto.locals.some(other => other.name === label.name && other.register !== register &&
+          other.startPc === label.startPc && other.endPc === label.endPc);
+      return this.phiNameFor(key, register, owned ? opening : insn.pc, insn.uses.includes(register));
+    }
     return undefined;
   }
 
