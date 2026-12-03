@@ -1,6 +1,6 @@
 import { analyzeBindings } from "../analysis/Bindings.js";
 import type { Block, Chunk, Expression, Statement } from "./Ast.js";
-import { countIdentifier, endsInExit, mapChildExpressions, mapStatementExpressions, rewriteBlocks } from "./AstWalk.js";
+import { countIdentifier, endsInExit, mapChildExpressions, mapStatementExpressions, rewriteBlocks, rewriteExpression } from "./AstWalk.js";
 
 export interface StructureOptions {
   ifExpressions: boolean;
@@ -591,6 +591,45 @@ function isPack(expression: Expression): boolean {
 
 /** Negate a test. Only truthiness is observed, so `not not x` is `x` and
  * De Morgan applies; ordering comparisons keep an explicit `not` (NaN). */
+/** A scalar fallback can be reached from both the outer false edge
+ * and a false/nil first choice. Keep the one native call at that shared
+ * destination after both short-circuit decisions. */
+export function recoverSharedScalarFallbacks(ast:Chunk):Chunk {
+  const rewrite=(value:Expression):Expression=>{
+    if(value.kind!=="if-expr"||value.branches.length||
+      value.consequent.kind!=="binary"||value.consequent.op!=="or"||
+      !matchesCommonScalarFallback(value.consequent.right,value.alternate))return value;
+    return disjunction(conjunction(value.test,value.consequent.left),value.alternate);
+  };
+  const body=rewriteBlocks(ast.body,b=>{
+    const statements=b.statements.map(s=>mapStatementExpressions(s,e=>rewriteExpression(e,rewrite)));
+    return statements.every((s,i)=>s===b.statements[i])?b:{...b,statements};
+  });
+  return body===ast.body?ast:{...ast,body};
+}
+
+/** Exact same native call site and presentation on both reconstructed
+ * edges. Do not merge two source calls with different boundaries merely
+ * because their names, arguments, or running effects happen to match. */
+function matchesCommonScalarFallback(a:Expression,b:Expression):boolean {
+  if ((a.kind!=="call"&&a.kind!=="method-call")||a.kind!==b.kind||
+      (b.kind!=="call"&&b.kind!=="method-call")||!a.evaluation||!b.evaluation||
+      a.evaluation.ownerProtoId!==b.evaluation.ownerProtoId||a.evaluation.pc!==b.evaluation.pc||
+      containsFunction(a)||containsFunction(b)) return false;
+  const pairs:Array<[unknown,unknown]>=[[a,b]];
+  let budget=512;
+  while(pairs.length&&budget-->0){
+    const [x,y]=pairs.pop()!;
+    if(Object.is(x,y))continue;
+    if(!x||!y||typeof x!=="object"||typeof y!=="object"||Array.isArray(x)!==Array.isArray(y))return false;
+    const a=x as Record<string,unknown>,b=y as Record<string,unknown>;
+    const keys=Object.keys(a);
+    if(keys.length!==Object.keys(b).length||keys.some(key=>!Object.hasOwn(b,key)))return false;
+    for(const key of keys)pairs.push([a[key],b[key]]);
+  }
+  return pairs.length===0;
+}
+
 export function negateTest(expression: Expression): Expression {
   if (expression.kind === "unary" && expression.op === "not") return expression.argument;
   if (expression.kind === "paren") return negateTest(expression.expression);

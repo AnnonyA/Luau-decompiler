@@ -1,3 +1,4 @@
+import { recoverSharedScalarFallbacks } from "./ast/StructureRefinement.js";
 import { recoverInlineNativeCallees } from "./reconstruct/InlineNativeCallees.js";
 import { recoverPrivateParallelSwaps } from "./reconstruct/PrivateParallelSwaps.js";
 import {reconcileWrittenLocalTypes} from "./reconstruct/InferredLocalTypes.js";
@@ -233,6 +234,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (options.foldSingleUseTemps !== false) ast = recoverDirectModuleReturn(ast, reconstructionModule, decoded.module);
     if (!options.nameCasing || options.nameCasing === "preserve") ast = restoreReturnedNativeRecordName(ast, reconstructionModule, decoded.module);
     ast = recoverNativeTailCompound(ast, reconstructionModule, decoded.module);
+    if (options.ifExpressions !== false) ast = recoverSharedScalarFallbacks(ast);
     if (!options.typeAnnotations || options.typeAnnotations === "useful") ast = reconcileWrittenLocalTypes(ast);
     const validation = validateAst(ast);
     for (const failure of validation) {
