@@ -1,6 +1,6 @@
 import {analyzeBindings,replaceReferences,type LexicalBinding} from "../analysis/Bindings.js";
 import type {Chunk,Expression} from "../ast/Ast.js";
-import {Opcode} from "../decode/Opcode.js";
+import {CaptureType,Opcode} from "../decode/Opcode.js";
 import {lineAt,type BytecodeModule} from "../decode/Prototype.js";
 import {isValidIdentifier} from "./Naming.js";
 
@@ -37,7 +37,7 @@ export function recoverNativeConditionalLabels(ast:Chunk,normal:BytecodeModule,r
   for(const b of bindings){
     const d=b.declaration;
     if(d.kind!=="local"||d.names.length!==1||d.values.length!==1||d.debugDeclaration||d.slotDefinitions||
-      !d.definition||d.definition.debugName||b.captured||b.writes.length||!b.reads.length||
+      !d.definition||d.definition.debugName||b.writes.length||!b.reads.length||
       b.reads.some(r=>r.declarationRoot||refs.get(r.node)!==b))continue;
     const ex=d.values[0]!;
     if(ex.kind!=="if-expr"||ex.branches.length)continue;
@@ -59,6 +59,11 @@ export function recoverNativeConditionalLabels(ast:Chunk,normal:BytecodeModule,r
     if(!local||local.startPc!==join.pc||!isValidIdentifier(local.name)||names.has(local.name)||
       !p.instructions.some(i=>i.pc>=join.pc&&i.pc<local.endPc&&i.uses.includes(reg))||
       p.instructions.some(i=>i.pc>=join.pc&&i.pc<local.endPc&&i.defs.includes(reg)))continue;
+    if(b.captured) {
+      const captures=p.instructions.filter(i=>i.pc>=join.pc&&i.pc<local.endPc&&
+        i.opcode===Opcode.CAPTURE&&i.a!==CaptureType.UPVAL&&i.b===reg);
+      if(!captures.length||captures.some(i=>i.a!==CaptureType.VAL))continue;
+    }
     names.add(local.name);
     edits.set(d.names,[local.name]);
     for(const r of b.reads)edits.set(r.node,{...r.node,name:local.name});

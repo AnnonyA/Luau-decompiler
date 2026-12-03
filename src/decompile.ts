@@ -47,6 +47,7 @@ import {recoverNativeTailCompound} from "./reconstruct/NativeTailCompound.js";
 import {restoreReturnedNativeRecordName} from "./reconstruct/ReturnedNativeRecordName.js";
 import {recoverDirectModuleReturn} from "./reconstruct/DirectModuleReturn.js";
 import {recoverNativeMethodClosureArgument} from "./reconstruct/NativeMethodClosureArgument.js";
+import {recoverNativeLexicalWrites} from "./reconstruct/NativeLexicalWrites.js";
 import {recoverNativeConditionalLabels} from "./reconstruct/NativeConditionalLabels.js";
 import {recoverNativeRecordClosureTransfer} from "./reconstruct/NativeRecordClosureTransfer.js";
 import {recoverNativeRecordCallPrefix} from "./reconstruct/NativeRecordCallPrefix.js";
@@ -339,6 +340,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverNativeRecordClosureTransfer(ast, reconstructionModule, decoded.module);
       ast = recoverNativeMethodClosureArgument(ast, reconstructionModule, decoded.module);
     }
+    if (preserveCasing) ast = recoverNativeLexicalWrites(ast, reconstructionModule, decoded.module);
     if (!options.typeAnnotations || options.typeAnnotations === "useful") ast = reconcileWrittenLocalTypes(ast);
     const validation = validateAst(ast);
     for (const failure of validation) {
