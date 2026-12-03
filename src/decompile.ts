@@ -1,3 +1,7 @@
+import { recoverDocumentedClosureOwnership } from "./reconstruct/DocumentedClosureOwnership.js";
+import { restoreLinkedClosureNames } from "./reconstruct/LinkedClosureNames.js";
+import { recoverAssertedParameterLabels } from "./reconstruct/AssertedParameterLabels.js";
+import { recoverMetamethodRoleNames } from "./reconstruct/MetamethodRoleNames.js";
 import { normalizeControlFlow } from "./decode/NormalizeControlFlow.js";
 import { applyOptionalRewrites } from "./reconstruct/OptionalRewrites.js";
 import { boundLocalLifetimes } from "./reconstruct/LocalLifetimes.js";
@@ -175,7 +179,21 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     }) : recovered;
     const presented = options.foldSingleUseTemps === false ? rewritten : presentNamedTableClosures(rewritten);
     const contextual = options.runtimeContext === false ? presented : applyRuntimeContext(presented, options.runtimeContext);
-    const ast = boundLocalLifetimes(styleLocalNames(recoverFunctionEvidence(contextual, options), options), options);
+    const evidenced=recoverFunctionEvidence(contextual,options);
+    const ast = boundLocalLifetimes(styleLocalNames(evidenced, options), options);
+    // Stripped local ranges can still leave named prototypes, but when the
+    // raw module carries conflicting/fabricated ranges, abstain rather than
+    // treating normalized labels as confirmed names after discarded ranges.
+    if ((!options.nameCasing || options.nameCasing === "preserve") &&
+        decoded.module.prototypes.every(p => p.locals.length === 0 && p.upvalueNames.length === 0)) {
+      restoreLinkedClosureNames(ast, reconstructionModule);
+    }
+    if (!options.nameCasing || options.nameCasing === "preserve") {
+      const names = new Set(decoded.module.prototypes.flatMap(p => p.locals.map(l => l.name)));
+      recoverAssertedParameterLabels(ast, names, reconstructionModule, decoded.module);
+      recoverMetamethodRoleNames(ast, names, reconstructionModule, decoded.module);
+      recoverDocumentedClosureOwnership(ast, reconstructionModule, decoded.module);
+    }
     const validation = validateAst(ast);
     for (const failure of validation) {
       diagnostics.error(failure.code, failure.message);

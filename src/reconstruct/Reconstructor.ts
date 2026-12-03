@@ -1,3 +1,4 @@
+import { normalizationSource } from "../decode/NormalizeControlFlow.js";
 import { findCyclicBlocks } from "../cfg/Cycles.js";
 import type {
   BinaryOperator,
@@ -1676,8 +1677,28 @@ class SourceBuilder {
     const count = loopInsn?.aux !== undefined ? loopInsn.aux & 0xff : 2;
     const names: string[] = [];
     const usedRegisters = this.registersReadInLoopRegion(loop);
+    // Native generic-for declarations start at the actual body destination,
+    // and expire before the iterator call in the latch. A latch-PC lookup
+    // misses that half-open range, while a body-only lookup can borrow an
+    // unrelated inner shadow in the same physical slot.
+    const bodyPc = loopInsn?.opcode === Opcode.FORGLOOP ? loopInsn.jumpTarget : undefined;
+    const nativeNames = bodyPc !== undefined && loopInsn && bodyPc < loopInsn.pc
+      ? Array.from({length: count}, (_, offset) => {
+        const ranges = this.proto.locals.filter(local => local.register === base + 3 + offset &&
+          local.startPc === bodyPc && local.endPc === loopInsn.pc && isValidIdentifier(local.name));
+        return ranges.length === 1 ? ranges[0]!.name : undefined;
+      }) : [];
+    const completeNativeTuple = nativeNames.length === count &&
+      nativeNames.every(name => name !== undefined) && new Set(nativeNames).size === count;
     for (let i = 0; i < count; i++) {
       const register = base + 3 + i;
+      if (completeNativeTuple) {
+        const name = this.allocator.take(nativeNames[i]!);
+        this.declareInScope(name);
+        this.env.set(register, {name, expression: ident(name), pinned: true});
+        names.push(name);
+        continue;
+      }
       if (!usedRegisters.has(register)) {
         // An unused iterator result may be printed as `_`, but `_` is
         // still a Luau binding. Do not capture an existing local, global,
@@ -3052,7 +3073,10 @@ class SourceBuilder {
     // must assign the join binding, rather than disappear in a branch local.
     const definition = this.proto.instructions.find(insn => insn.pc === pending.startPc);
     const phi = definition ? this.phiBinding(pending.register, definition) : undefined;
-    const name = pending.name ?? phi ?? this.bindLocal(pending.register, pending.startPc, pending.role);
+    const sourceList = !pending.name && !phi && fields.length > 0 && fields.every(field => field.list)
+      ? this.finishedNativeListName(pending) : undefined;
+    const name = pending.name ?? phi ?? (sourceList ? this.allocator.take(sourceList)
+      : this.bindLocal(pending.register, pending.startPc, pending.role));
     const assignment = phi === name && this.isDeclaredInScope(name);
     const aliases = assignment ? this.snapshotRegisterAliases(pending.register, name) : [];
     this.declareInScope(name);
@@ -3092,6 +3116,44 @@ class SourceBuilder {
     statements.push(...liftedStatements);
     this.pendingStack = this.pendingStack.filter((p) => p !== pending);
     return statements;
+  }
+
+  /** Native list locals open only after the final SETLIST. Do not
+   * lend that later spelling to a differently allocated or exposed table. */
+  private finishedNativeListName(pending: PendingTable): string | undefined {
+    const source = normalizationSource(this.proto);
+    if (source !== this.proto || source.locals.length === 0 ||
+      debugNameAt(source, pending.register, pending.startPc)) return undefined;
+    const block = this.ir.cfg.blockOfPc.get(pending.startPc);
+    if (block === undefined) return undefined;
+    const instructions = this.ir.cfg.blocks[block]!.instructions;
+    for (let i = firstInstructionAtOrAfter(instructions, pending.startPc + 1); i < instructions.length; i++) {
+      const instruction = instructions[i]!;
+      if (instruction.opcode === Opcode.SETLIST && instruction.a === pending.register &&
+        instruction.b > pending.register && instruction.c > 1) {
+        const opens = instruction.pc + instruction.width;
+        const records = source.locals.filter(l => l.register === pending.register &&
+          l.startPc === opens && l.endPc > opens && isValidIdentifier(l.name));
+        if (records.length === 1 && debugNameAt(source, pending.register, opens) === records[0]!.name) {
+          // An inlined formal may also begin here for an anonymous list
+          // argument. Keep the old reconstruction unless the initialized
+          // slot itself drives multiple direct table observations.
+          const lifetime = records[0]!;
+          let reads = 0;
+          for (let n = firstInstructionAtOrAfter(source.instructions, opens); n < source.instructions.length; n++) {
+            const read = source.instructions[n]!;
+            if (read.pc >= lifetime.endPc || read.defs.includes(pending.register)) break;
+            if (read.b === pending.register && (read.opcode === Opcode.LENGTH || read.opcode === Opcode.GETTABLE ||
+              read.opcode === Opcode.GETTABLEN || read.opcode === Opcode.GETTABLEKS) && ++reads === 2)
+              return lifetime.name;
+          }
+        }
+        continue;
+      }
+      if (instruction.uses.includes(pending.register) || instruction.defs.includes(pending.register) ||
+        instruction.jumpTarget !== undefined) break;
+    }
+    return undefined;
   }
 
   private nestedLiteral(pending: PendingTable, prefix: Statement[]): Expression {
@@ -4770,7 +4832,7 @@ class SourceBuilder {
     const definition = {prototypeId: this.proto.id, pc: insn.originalPc ?? insn.pc, register, debugName: debug};
     const uses = this.useCount(register, insn.pc);
     const liveAcrossBlocks = this.usedOutsideBlock(register, insn);
-    const phi = mergedName ?? this.phiBinding(register, insn);
+    const phi = mergedName ?? this.phiBinding(register, insn, sourceLocal?.startPc);
     const envBind = this.env.get(register);
     if (envBind?.forwardRef && envBind.name) {
       const nilLiteral = isNilLiteral(expression);
@@ -5062,7 +5124,7 @@ class SourceBuilder {
     return result;
   }
 
-  private phiBinding(register: number, insn: DecodedInstruction): string | undefined {
+  private phiBinding(register: number, insn: DecodedInstruction, declarationPc?: number): string | undefined {
     const home = this.ir.cfg.blockOfPc.get(insn.pc);
 
     if (home === undefined) {
@@ -5095,7 +5157,24 @@ class SourceBuilder {
     // A fresh definition feeding an as-yet unbound phi need not belong to
     // the old local in the same physical slot (e.g. a nested table followed
     // by a loop counter). Established phi families still keep their owner.
-    if (key) return this.phiNameFor(key, register, insn.pc, insn.uses.includes(register));
+    if (key) {
+      // A parallel local's initial write can precede its debug lifetime.
+      // Only prefer that later source name when the fresh phi is inside the
+      // same unique live interval; an inner write must not name an outer join.
+      const phiBlock = /^phi:(\d+):/.exec(key);
+      const joinPc = phiBlock ? this.ir.cfg.blocks[Number(phiBlock[1])]?.startPc : undefined;
+      const opening = declarationPc ?? insn.pc + insn.width;
+      const ranges = this.proto.locals.filter(l => l.register === register && l.startPc <= opening && l.endPc > opening);
+      const label = ranges.length === 1 ? ranges[0] : undefined;
+      const owned = normalizationSource(this.proto) === this.proto && joinPc !== undefined && label &&
+        isValidIdentifier(label.name) && label.startPc === opening && joinPc >= opening && joinPc < label.endPc &&
+        debugNameAt(this.proto, register, joinPc) === label.name &&
+        // A competing register with exactly this name and window makes the
+        // metadata unable to establish either lexical owner.
+        !this.proto.locals.some(other => other.name === label.name && other.register !== register &&
+          other.startPc === label.startPc && other.endPc === label.endPc);
+      return this.phiNameFor(key, register, owned ? opening : insn.pc, insn.uses.includes(register));
+    }
     return undefined;
   }
 
