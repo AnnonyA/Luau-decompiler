@@ -313,3 +313,17 @@ checks that an empty input and a zero requested count call the same
 resolver site, resolve separate empty tables, and leave a nonempty
 resolution unchanged. This supplements the seven upstream constructor
 specs without changing the frozen corpus.
+
+### Optional Comm BuildObject replay
+
+Use `--build-object-sites` to run the real `ClientComm:BuildObject` over
+mock reliable and unreliable events and an unrelated child. The replay
+checks that both events use one original `GetSignal` call site, the
+receivers and middleware arguments retain identity, and the order of the
+type checks and name reads is preserved. It is independent of the scored
+corpus and does not simulate a live Roblox connection.
+
+```sh
+python3 benchmarks/roblox-corpus/validate_comm_middleware.py --build-object-sites \
+  --results RESULTS.json --compiler LUAU_COMPILE --host CORPUS_HOST
+```
