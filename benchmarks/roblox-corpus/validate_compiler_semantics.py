@@ -33,6 +33,8 @@ CASES = {
     "native-generic-vararg": Case(("sift/src/Array/removeIndices.lua",), b"ipairs\t", b"lookup\t", 12),
     "native-metatable-fields": Case(("goodsignal/src/init.lua",), b"names\t", b"instances\t", 4),
     "native-field-functions": Case(("roact/src/Logging.lua",), b"name\t", b"warn\t", 3),
+    "native-keyed-order": Case(("roact/src/invalidSetStateMessages.lua",),
+                               b"lookup-and-order\t", b"error-object\t", 4),
 }
 
 
