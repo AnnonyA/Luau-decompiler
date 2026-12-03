@@ -6,6 +6,9 @@ import {isValidIdentifier} from "./Naming.js";
 
 type Fn=FunctionDeclaration|FunctionExpression;
 const ordinal=/^(?:Bad )?(?:Argument|Parameter) #([1-9][0-9]?) \(([A-Za-z_][A-Za-z0-9_]{0,47})\)(?=\s)/i;
+// Accept an exact, redundantly annotated signature, not a prose substring.
+const usage=/^Usage: [A-Za-z_][A-Za-z_0-9]*:([A-Za-z_][A-Za-z_0-9]*)\(([A-Za-z_][A-Za-z_0-9]*(?:, [A-Za-z_][A-Za-z_0-9]*)*)\): '([A-Za-z_][A-Za-z_0-9]*)' - (number|string|boolean|function|table|thread|buffer|userdata) expected got '%s'\.$/;
+const groupedUsage=/^Usage: [A-Za-z_][A-Za-z_0-9]*:([A-Za-z_][A-Za-z_0-9]*)\(([A-Za-z_][A-Za-z_0-9]*(?:, [A-Za-z_][A-Za-z_0-9]*)+)\): All arguments must be (number|string|boolean|function|table|thread|buffer|userdata)\.$/;
 function bare(x:Expression):Expression {
   while(x.kind==="paren")x=x.expression;
   return x;
@@ -17,13 +20,20 @@ function bare(x:Expression):Expression {
 export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet<string>,
   module:BytecodeModule,raw:BytecodeModule):Chunk {
   const functions=new Set<Fn>(), types=new Set<string>(), walk:unknown[]=[ast.body];
+  const globalTable=new Set<object>(), allowedGlobalReads=new Map<object,Expression>(), targets=new Set<object>();
   let fuel=95_000,any=false;
   while(walk.length){
     if(fuel--===0)return ast;
     const n=walk.pop();if(!n||typeof n!=="object")continue;
     const e=n as Expression|Fn;
-    if((e.kind==="function-decl"&&!e.name.includes(":")||e.kind==="function-expr")&&e.params.length)functions.add(e);
-    if(e.kind==="literal"&&typeof e.value==="string"&&ordinal.test(e.value))any=true;
+    if(e.kind==="identifier"&&e.name==="_G")globalTable.add(e);
+    if(e.kind==="property"&&e.object.kind==="identifier"&&e.object.name==="_G"&&
+      !["assert","type","typeof","error","_G"].includes(e.name))allowedGlobalReads.set(e.object,e);
+    const q=n as {kind?:string,targets?:object[],target?:object};
+    if(q.kind==="assign")for(const t of q.targets??[])targets.add(t);
+    if(q.kind==="compound-assign"&&q.target)targets.add(q.target);
+    if((e.kind==="function-decl"||e.kind==="function-expr")&&e.params.length)functions.add(e);
+    if(e.kind==="literal"&&typeof e.value==="string"&&(ordinal.test(e.value)||usage.test(e.value)||groupedUsage.test(e.value)))any=true;
     for(const [k,x] of Object.entries(n)){
       if(["types","paramTypes","returnType","varargType","genericParams"].includes(k)){
         for(const t of Array.isArray(x)?x:[x])if(typeof t==="string")
@@ -34,7 +44,7 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
   if(!any)return ast;
   const baseline=analyzeBindings(ast.body),owners=new Map<object,LexicalBinding|null>();
   if(["assert","type","typeof"].some(s=>baseline.globalWrites.has(s))||
-    ["getfenv","setfenv","_G"].some(s=>baseline.globals.has(s)))return ast;
+    ["getfenv","setfenv"].some(s=>baseline.globals.has(s)))return ast;
   for(const b of baseline.bindings)for(const {node} of [...b.reads,...b.writes]){
     const before=owners.get(node);owners.set(node,before===undefined||before===b?b:null);
   }
@@ -47,11 +57,12 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
     const c=at?.opcode===Opcode.DUPCLOSURE?source?.constants[at.d]:undefined;
     const id=c?.kind==="closure"?c.protoId:at?.opcode===Opcode.NEWCLOSURE?source?.childProtoIds[at.d]:undefined;
     const child=id===undefined?undefined:raw.prototypes[id];
-    const checked=child?.numParams===f.params.length&&child.isVararg===f.isVararg?child:undefined;
+    const checked=child?.numParams===f.params.length+Number(f.kind==="function-decl"&&f.name.includes(":"))&&child.isVararg===f.isVararg?child:undefined;
     prototypes.set(f,checked);return checked;
   };
   const keep=new Map<LexicalBinding,{label:string,fn:Fn}|null>();
   for(const fn of functions)for(let i=0;i<fn.body.statements.length;i++){
+    if(baseline.globals.has("_G")||fn.kind==="function-decl"&&fn.name.includes(":"))continue;
     const st=fn.body.statements[i]!;
     if(st.kind!=="expression-stmt")continue;
     const call=bare(st.expression);
@@ -105,6 +116,104 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
     }else if(nativeNames.has(param.name)||nativeNames.has(label))continue;
     const old=keep.get(param);
     keep.set(param,old===undefined||old?.label===label?{label,fn}:null);
+  }
+  const builtin=(e:Expression,name:string):boolean=>{
+    if(e.kind!=="identifier")return false;
+    const b=owners.get(e);
+    if(b===undefined)return e.name===name;
+    const d=b?.declaration;
+    if(!b||b.writes.length||d?.kind!=="local"||d.names.length!==1||d.values.length!==1)return false;
+    const root=d.values[0]!;
+    return root.kind==="identifier"&&root.name===name&&!owners.has(root);
+  };
+  const untrustedUsageEnvironment=baseline.globalWrites.has("error")||baseline.globalWrites.has("_G")||
+    [...globalTable].some(n=>!allowedGlobalReads.has(n)||targets.has(allowedGlobalReads.get(n)!));
+  for(const fn of functions){
+    if(untrustedUsageEnvironment||fn.kind!=="function-decl")continue;
+    const owner=fn.name.match(/^[A-Za-z_][A-Za-z_0-9]*([.:])([A-Za-z_][A-Za-z_0-9]*)$/);
+    const proto=nativeChild(fn);
+    if(!owner||!proto||fn.isVararg)continue;
+    const implicit=owner[1]===":";
+    const nominate=(param:LexicalBinding,labels:readonly string[],label:string)=>{
+      if(param.declaration!==fn||param.scope!==fn.body||param.declarationIndex===undefined||param.writes.length)return;
+      const slot=param.declarationIndex+Number(implicit);
+      if(labels.length+1!==proto.numParams||new Set(labels).size!==labels.length||slot===0||
+        labels[slot-1]!==label||!isValidIdentifier(label)||label===param.name||types.has(label)||
+        types.has(param.name)||baseline.globals.has(label)||baseline.globals.has(param.name)||
+        proto.locals.some(l=>l.register===slot&&l.startPc===0&&l.endPc>0&&l.name!==label)||
+        param.reads.some(r=>r.declarationRoot||owners.get(r.node)!==param))return;
+      const old=keep.get(param);
+      keep.set(param,old===undefined||old?.label===label?{label,fn}:null);
+    };
+    const typedFormal=(e:Expression,operation:"=="|"~=",tag:string):LexicalBinding|undefined=>{
+      const g=bare(e);
+      if(g.kind!=="binary"||g.op!==operation)return;
+      const pair=[bare(g.left),bare(g.right)],test=pair.find(x=>x.kind==="call"),constant=pair.find(x=>x.kind==="literal");
+      if(!test||test.open||test.args.length!==1||test.evaluation?.ownerProtoId!==proto.id||
+        !builtin(test.callee,"type")||constant?.value!==tag)return;
+      const p=owners.get(bare(test.args[0]!));
+      return p?.declaration===fn&&p.scope===fn.body&&p.declarationIndex!==undefined&&!p.writes.length?p:undefined;
+    };
+    const throwLiteral=(st:typeof fn.body.statements[number]|undefined)=>{
+      const e=st?.kind==="expression-stmt"?bare(st.expression):undefined;
+      if(e?.kind!=="call"||e.open||e.args.length!==2||!builtin(e.callee,"error")||e.evaluation?.ownerProtoId!==proto.id)return;
+      const [msg,lev]=e.args.map(bare);
+      if(lev?.kind==="literal"&&lev.value===2&&msg?.kind==="literal"&&typeof msg.value==="string")return msg.value;
+    };
+    // A single multi-argument usage literal is not enough. Match the complete
+    // ordered formal type-check tree and its identical error at both exits.
+    const first=fn.body.statements[0];
+    if(first?.kind==="if"&&!first.branches.length&&first.alternate?.statements.length===1&&first.consequent.statements.length===1){
+      const tail=first.consequent.statements[0],message=throwLiteral(first.alternate.statements[0]);
+      const match=message===undefined?null:groupedUsage.exec(message);
+      if(match&&match[1]===owner[2]&&tail?.kind==="if"&&!tail.branches.length&&!tail.alternate&&
+        tail.consequent.statements.length===1&&throwLiteral(tail.consequent.statements[0])===message){
+        const labels=match[2]!.split(", "),guards:Expression[]=[],pending=[first.test];
+        let budget=16;
+        while(pending.length&&budget-->0){
+          const e=bare(pending.pop()!);
+          if(e.kind==="binary"&&e.op==="and")pending.push(e.right,e.left);
+          else guards.push(e);
+        }
+        if(!pending.length&&labels.length===guards.length+1&&labels.length<=8){
+          const ps=[...guards.map(e=>typedFormal(e,"==",match[3]!)),typedFormal(tail.test,"~=",match[3]!)];
+          if(ps.every((p,i)=>p&&p.declarationIndex!+Number(implicit)===i+1))
+            for(let i=0;i<labels.length;i++)nominate(ps[i]!,labels,labels[i]!);
+        }
+      }
+    }
+    for(const st of fn.body.statements.slice(0,16)){
+      if(st.kind!=="if"||st.branches.length||st.alternate)continue;
+      const g=bare(st.test),body=st.consequent.statements;
+      if(g.kind!=="binary"||g.op!=="~="||body.length>5)continue;
+      const pair=[bare(g.left),bare(g.right)],test=pair.find(e=>e.kind==="call"),tag=pair.find(e=>e.kind==="literal");
+      if(!test||test.open||test.args.length!==1||!test.evaluation||
+        test.evaluation.ownerProtoId!==proto.id||!builtin(test.callee,"type")||typeof tag?.value!=="string")continue;
+      const last=body.at(-1);
+      const thrown=last?.kind==="expression-stmt"?bare(last.expression):undefined;
+      if(thrown?.kind!=="call"||thrown.open||thrown.args.length!==2||!builtin(thrown.callee,"error")||
+        thrown.evaluation?.ownerProtoId!==proto.id||thrown.evaluation.pc<=test.evaluation.pc)continue;
+      const errorLevel=bare(thrown.args[1]!);
+      if(errorLevel.kind!=="literal"||errorLevel.value!==2)continue;
+      let formatted=bare(thrown.args[0]!);
+      if(formatted.kind==="identifier"){
+        const b=owners.get(formatted),decl=b?.declaration;
+        if(!b||b.scope!==st.consequent||b.captured||b.writes.length||b.reads.length!==1||
+          decl?.kind!=="local"||body[0]!==decl||decl.names.length!==1||decl.values.length!==1)continue;
+        formatted=bare(decl.values[0]!);
+      }
+      if(formatted.kind!=="method-call"||formatted.name!=="format"||formatted.args.length!==1||
+        formatted.evaluation?.ownerProtoId!==proto.id||formatted.evaluation.pc<=test.evaluation.pc||
+        formatted.evaluation.pc>=thrown.evaluation.pc)continue;
+      const pattern=bare(formatted.object),arg=bare(formatted.args[0]!);
+      if(pattern.kind!=="literal"||typeof pattern.value!=="string"||arg.kind!=="call"||arg.open||
+        arg.args.length!==1||!builtin(arg.callee,"type")||arg.evaluation?.ownerProtoId!==proto.id||
+        arg.evaluation.pc<=test.evaluation.pc||arg.evaluation.pc>=formatted.evaluation.pc)continue;
+      const match=usage.exec(pattern.value),param=owners.get(bare(test.args[0]!));
+      if(!match||match[1]!==owner[2]||match[4]!==tag.value||!param||
+        owners.get(bare(arg.args[0]!))!==param)continue;
+      nominate(param,match[2]!.split(", "),match[3]!);
+    }
   }
   const key=(r:Reference)=>r.declarationRoot?r.statement:r.node;
   const same=()=>{
