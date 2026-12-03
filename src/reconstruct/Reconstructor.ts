@@ -3148,7 +3148,7 @@ class SourceBuilder {
       ? this.proto.constants[template.keys[0]!] : undefined;
     const literal: Expression = { kind: "table", fields: normalizeArrayFields(
       restoreTemplateFieldOrder(literalFields, template, this.proto.constants)),
-      ...(definition && (template?.kind === "tableWithConstants" || definition.opcode === Opcode.NEWTABLE) ? {nativeTableSite:{
+      ...(definition && (template?.kind === "tableWithConstants" || template?.kind === "table" || definition.opcode === Opcode.NEWTABLE) ? {nativeTableSite:{
         ownerProtoId:this.proto.id,pc:definition.originalPc??definition.pc,register:definition.a}} : {}),
       ...(templateKey?.kind === "string" ? {templateKeys: [templateKey.value] as const} : {}) };
     const statements: Statement[] = [...prefix, ...aliases, assignment

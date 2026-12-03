@@ -1,5 +1,6 @@
 import { recoverPromiseRoleNames } from "./reconstruct/PromiseRoleNames.js";
 import { recoverPrivateArraySuffixes } from "./reconstruct/PrivateArraySuffixes.js";
+import { recoverO0PrivateRecords } from "./reconstruct/O0PrivateRecords.js";
 import { recoverNativeParameterDefaults } from "./reconstruct/NativeParameterDefaults.js";
 import { recoverForwardConstructors } from "./reconstruct/ForwardConstructors.js";
 import { recoverPrivateTemplateTails } from "./reconstruct/PrivateTemplateTails.js";
@@ -240,6 +241,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (options.foldSingleUseTemps !== false) {
       ast = recoverPrivateTemplateTails(ast, decoded.module);
       ast = recoverPrivateArraySuffixes(ast, decoded.module);
+      ast = recoverO0PrivateRecords(ast, decoded.module);
       ast = recoverForwardConstructors(ast, decoded.module);
       ast = recoverNativeParameterDefaults(ast, decoded.module);
       ast = recoverDirectModuleReturn(ast, reconstructionModule, decoded.module);
