@@ -4871,6 +4871,27 @@ class SourceBuilder {
 
   // ------------------------------------------------------------ definitions
 
+  /** The compiler can record a dead local at the boundary after an effectful
+   * single-result initializer without giving it a live range. This is a name
+   * for the declaration, not for another definition of the reused register. */
+  private immediateDeadLocal(register: number, insn: DecodedInstruction): string | undefined {
+    if (this.inDryRun || !this.proto.lineInfo || !this.proto.locals.length ||
+        (insn.opcode !== Opcode.GETIMPORT &&
+          (!(insn.opcode === Opcode.CALL || insn.opcode === Opcode.CALLFB) || insn.call?.resultCount !== 1))) return;
+    const raw = normalizationSource(this.proto);
+    const pc = insn.originalPc ?? insn.pc;
+    const index = firstInstructionAtOrAfter(raw.instructions, pc);
+    const init = raw.instructions[index];
+    if (!init || init.pc !== pc || init.opcode !== insn.opcode ||
+        init.defs.length !== 1 || init.defs[0] !== register) return;
+    const boundary = init.pc + init.width;
+    const labels = raw.locals.filter(l => l.register === register && l.startPc <= boundary && l.endPc >= boundary);
+    const label = labels[0];
+    if (!label || labels.length !== 1 || label.startPc !== boundary || label.endPc !== boundary ||
+        label.name === "_" || !isValidIdentifier(label.name)) return;
+    return label.name;
+  }
+
   private define(register: number, expression: Expression, insn: DecodedInstruction, forceLocal = false, mergedName?: string): Statement[] {
     // A forwarded open pack cannot be materialized in a single local: doing
     // so silently truncates it. Its consumer supplies the list context.
@@ -4880,12 +4901,13 @@ class SourceBuilder {
       return [];
     }
     const sourceLocal = this.parallelLocals.get(`${insn.pc}:${register}`);
-    const debug = sourceLocal?.name ?? debugNameAt(this.proto, register, insn.pc + insn.width);
+    const uses = this.useCount(register, insn.pc);
+    const liveAcrossBlocks = this.usedOutsideBlock(register, insn);
+    const debug = sourceLocal?.name ?? debugNameAt(this.proto, register, insn.pc + insn.width) ??
+      (uses === 0 && !liveAcrossBlocks ? this.immediateDeadLocal(register, insn) : undefined);
     const debugDeclaration = sourceLocal && {prototypeId: this.proto.id, startPc: sourceLocal.startPc,
       endPc: sourceLocal.endPc, register: sourceLocal.register};
     const definition = {prototypeId: this.proto.id, pc: insn.originalPc ?? insn.pc, register, debugName: debug};
-    const uses = this.useCount(register, insn.pc);
-    const liveAcrossBlocks = this.usedOutsideBlock(register, insn);
     const phi = mergedName ?? this.phiBinding(register, insn, sourceLocal?.startPc);
     const envBind = this.env.get(register);
     if (envBind?.forwardRef && envBind.name) {
