@@ -1,3 +1,4 @@
+import { recoverPromiseRoleNames } from "./reconstruct/PromiseRoleNames.js";
 import { recoverPrivateArraySuffixes } from "./reconstruct/PrivateArraySuffixes.js";
 import { recoverNativeParameterDefaults } from "./reconstruct/NativeParameterDefaults.js";
 import { recoverForwardConstructors } from "./reconstruct/ForwardConstructors.js";
@@ -222,6 +223,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       roles = recoverTestContextNames(roles, debugNames);
       roles = recoverInterpolationParameterNames(roles, debugNames);
       roles = recoverQualifiedModuleNames(roles, debugNames);
+      roles = recoverPromiseRoleNames(roles, debugNames);
     }
     const callees = options.foldSingleUseTemps === false ? roles
       : recoverInlineNativeCallees(roles, reconstructionModule, decoded.module);
