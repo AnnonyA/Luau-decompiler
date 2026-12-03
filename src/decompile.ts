@@ -13,6 +13,7 @@ import { recoverNativeExportFieldDeclaration } from "./reconstruct/NativeExportF
 import { recoverNativeClosureCallRecords } from "./reconstruct/NativeClosureCallRecords.js";
 import { recoverNativeScopedFlagNames } from "./reconstruct/NativeScopedFlagNames.js";
 import { recoverNativeStableGuardLadders } from "./reconstruct/NativeStableGuardLadders.js";
+import {recoverTerminalFallbackLadders} from "./reconstruct/TerminalFallbackLadders.js";
 import { recoverNativeSharedCallTails } from "./reconstruct/NativeSharedCallTails.js";
 import { recoverNativePrivateTemplateRecords } from "./reconstruct/NativePrivateTemplateRecords.js";
 import { recoverNativeTerminalGuards } from "./reconstruct/NativeTerminalGuards.js";
@@ -62,8 +63,9 @@ import {recoverDirectModuleReturn} from "./reconstruct/DirectModuleReturn.js";
 import {recoverNativeMethodClosureArgument} from "./reconstruct/NativeMethodClosureArgument.js";
 import {recoverNativeLexicalWrites} from "./reconstruct/NativeLexicalWrites.js";
 import { restoreNativeInitializedArrayNames } from "./reconstruct/NativeInitializedArrayNames.js";
+import {restoreNativeProxyContractName} from "./reconstruct/NativeProxyContractNames.js";
 import {recoverNativeConditionalLabels} from "./reconstruct/NativeConditionalLabels.js";
-import {recoverNativeRecordClosureTransfer} from "./reconstruct/NativeRecordClosureTransfer.js";
+import {recoverNativeRecordClosureTransfer,recoverNativeO0RecordClosureTransfer} from "./reconstruct/NativeRecordClosureTransfer.js";
 import {recoverNativeRecordCallPrefix} from "./reconstruct/NativeRecordCallPrefix.js";
 import {recoverNamedScalarExport} from "./reconstruct/NamedScalarExport.js";
 import {recoverCallArgumentScratch} from "./reconstruct/CallArgumentScratch.js";
@@ -354,6 +356,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     // turning those declarations back into constructor/argument expressions.
     if(options.foldSingleUseTemps !== false) {
       ast = recoverNativeRecordClosureTransfer(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeO0RecordClosureTransfer(ast, reconstructionModule, decoded.module);
       ast = recoverNativeClosureCallRecords(ast, reconstructionModule, decoded.module);
       ast = recoverNativeKeyedClosureInitializer(ast, reconstructionModule, decoded.module);
       ast = recoverNativeKeyedMetatableCallback(ast, reconstructionModule, decoded.module);
@@ -366,12 +369,14 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverNativeClosureLocalBindings(ast, reconstructionModule, decoded.module);
       ast = recoverNativeMethodClosureArgument(ast, reconstructionModule, decoded.module);
     }
+    if (preserveCasing) ast = restoreNativeProxyContractName(ast);
     if (preserveCasing) ast = restoreNativeInitializedArrayNames(ast, reconstructionModule, decoded.module);
     if (preserveCasing) ast = recoverNativeLexicalWrites(ast, reconstructionModule, decoded.module);
     if (preserveCasing) ast = recoverMetamethodRoleNames(ast, debugNames);
     if (preserveCasing) ast = recoverDeclaredContractFormalNames(ast, reconstructionModule, decoded.module, debugNames);
     if (preserveCasing) ast = recoverArrayConsumerNames(ast, debugNames);
     if (!options.typeAnnotations || options.typeAnnotations === "useful") ast = reconcileWrittenLocalTypes(ast);
+    if (options.ifExpressions !== false) ast = recoverTerminalFallbackLadders(ast);
     const validation = validateAst(ast);
     for (const failure of validation) {
       diagnostics.error(failure.code, failure.message);
