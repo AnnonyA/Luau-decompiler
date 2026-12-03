@@ -1,3 +1,4 @@
+import { recoverPrivateParallelSwaps } from "./reconstruct/PrivateParallelSwaps.js";
 import {reconcileWrittenLocalTypes} from "./reconstruct/InferredLocalTypes.js";
 import {recoverNativeTailCompound} from "./reconstruct/NativeTailCompound.js";
 import {restoreReturnedNativeRecordName} from "./reconstruct/ReturnedNativeRecordName.js";
@@ -216,7 +217,8 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       roles = recoverInterpolationParameterNames(roles, debugNames);
       roles = recoverQualifiedModuleNames(roles, debugNames);
     }
-    const defaults = options.ifExpressions === false ? roles : recoverScalarDefaultValues(roles);
+    const swaps = options.foldSingleUseTemps === false ? roles : recoverPrivateParallelSwaps(roles);
+    const defaults = options.ifExpressions === false ? swaps : recoverScalarDefaultValues(swaps);
     const guarded = options.earlyContinue === false ? defaults : removeImpossibleLoopGuards(defaults);
     const structured = recoverCommonTerminalTails(guarded);
     let ast = recoverNativeFinalResultJoins(structured, reconstructionModule);

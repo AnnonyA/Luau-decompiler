@@ -42,6 +42,8 @@ export interface LocalDeclaration {
   types?: Array<string | undefined>;
   /** Exact debug scope of a source parallel declaration, before name styling. */
   debugDeclaration?: { prototypeId: number; startPc: number; endPc: number; register: number };
+  /** A decompiler-generated snapshot of an overwritten register alias. */
+  syntheticValueSnapshot?: true;
   /** Private control flag inserted for a loop's distinct normal-exit tail. */
   syntheticLoopTail?: true;
   /** Producer ownership used to resolve debug names in their actual function. */

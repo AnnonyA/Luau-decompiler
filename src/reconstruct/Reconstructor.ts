@@ -4711,7 +4711,7 @@ class SourceBuilder {
       this.env.set(slot, {...binding, expression,
         ...(expression.kind === "identifier" ? {name: snapshot, pinned: true, alias: true} : {})});
     }
-    return [{kind: "local", names: [snapshot], values: [ident(name)]}];
+    return [{kind: "local", names: [snapshot], values: [ident(name)], syntheticValueSnapshot: true}];
   }
 
   private tableRole(insn: DecodedInstruction): string {
