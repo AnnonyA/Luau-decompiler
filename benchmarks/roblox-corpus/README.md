@@ -362,3 +362,28 @@ The diagnostic is intercepted only inside the sealed headless replay.
 python3 benchmarks/roblox-corpus/validate_roact_events.py --suite renderer \
   --check-setstate-joins --results RESULTS.json --compiler LUAU_COMPILE --host CORPUS_HOST
 ```
+
+### Optional upstream Promise 4.0.0 spec replay
+
+Run the complete pinned upstream Promise spec registration against the same
+sealed compiled assets as the corpus report, without changing source scoring:
+
+```sh
+python3 benchmarks/roblox-corpus/validate_promise_specs.py \
+  --results path/to/results.json --compiler path/to/luau-compile \
+  --host path/to/corpus-host
+```
+
+The runner checks the original and rebuilt production and spec modules
+independently in all four combinations for each of the six compiler profiles.
+The deterministic headless adapter exercises native Luau coroutines,
+BindableEvent waits and TestEZ assertions; it is not Roblox Studio.
+**104 upstream specs and 387 assertions pass per profile** in all four
+combinations. One upstream skip is respected. Four specs fail even with the
+original bytecode on this host: the resolve-chain stack trace, cancellation
+that resumes a dead coroutine, and the non-array inputs to `all` and `race`.
+These four are reported as baseline failures, never counted as passes.
+Only their filename/line prefix and the number of assertions reached before
+failure may differ; a changed reason, an additional failure, or changed
+passing observations fails the replay. Use `--save-traces new-dir` to retain
+the raw and unnormalized output of all 24 runs.
