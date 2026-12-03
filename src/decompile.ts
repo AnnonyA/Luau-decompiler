@@ -1,3 +1,4 @@
+import { recoverNativeTerminalGuards } from "./reconstruct/NativeTerminalGuards.js";
 import { recoverNativeRepeatedCallSites } from "./reconstruct/NativeRepeatedCallSites.js";
 import { recoverNativeBranchStoreReturns } from "./reconstruct/NativeBranchStoreReturns.js";
 import { recoverIndexedStoreRoles } from "./reconstruct/IndexedStoreRoles.js";
@@ -285,6 +286,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     ast = recoverNativeTailCompound(ast, reconstructionModule, decoded.module);
     ast = recoverNativeBranchStoreReturns(ast, reconstructionModule, decoded.module);
     ast = recoverNativeRepeatedCallSites(ast, reconstructionModule, decoded.module);
+    if (options.earlyReturn !== false) ast = recoverNativeTerminalGuards(ast, reconstructionModule, decoded.module);
     if (options.ifExpressions !== false) {
       ast = recoverNativeBranchReturnSelect(ast, reconstructionModule, decoded.module);
       ast = recoverSharedScalarFallbacks(ast);
