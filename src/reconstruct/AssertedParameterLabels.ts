@@ -183,17 +183,39 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
     [...globalTable].some(n=>!allowedGlobalReads.has(n)||targets.has(allowedGlobalReads.get(n)!));
   for(const fn of functions){
     if(untrustedUsageEnvironment||fn.kind!=="function-decl")continue;
-    const owner=fn.name.match(/^[A-Za-z_][A-Za-z_0-9]*([.:])([A-Za-z_][A-Za-z_0-9]*)$/);
+    let method=fn.name.match(/^[A-Za-z_][A-Za-z_0-9]*[.:]([A-Za-z_][A-Za-z_0-9]*)$/)?.[1];
     const proto=nativeChild(fn);
-    if(!owner||!proto||fn.isVararg)continue;
-    const implicit=owner[1]===":";
+    if(!proto||fn.isVararg)continue;
+    const implicit=fn.name.includes(":");
+    let publishedAlias=false;
+    if(!method&&fn.local&&fn.creationSite){
+      const binding=baseline.bindings.find(b=>b.declaration===fn&&b.declarationIndex===undefined);
+      if(!binding||binding.writes.length||binding.reads.length!==1)continue;
+      const use=binding.reads[0]!,stmt=use.statement;
+      if(use.scope!==binding.scope||stmt.kind!=="assign"||stmt.targets.length!==1||stmt.values.length!==1||bare(stmt.values[0]!)!==use.node)continue;
+      const dest=stmt.targets[0]!;
+      const field=dest.kind==="property"?dest.name:dest.kind==="index"&&dest.key.kind==="literal"?dest.key.value:undefined;
+      const receiver=dest.kind==="property"?dest.object:dest.kind==="index"?dest.table:undefined;
+      if(typeof field!=="string"||!isValidIdentifier(field)||!receiver||!owners.get(receiver))continue;
+      const site=fn.creationSite,p=module.prototypes[site.ownerProtoId];
+      if(!p)continue;
+      const i=p.instructions.findIndex(x=>x.pc===site.pc),c=p.instructions[i];
+      const writes=p.instructions.slice(i+1+proto.numUpvalues,i+8+proto.numUpvalues);
+      const n=writes.findIndex(x=>x.opcode===Opcode.SETTABLEKS&&x.a===c?.a);
+      const put=writes[n],key=put&&p.constants[put.constantIndex??-1];
+      if(!c||(c.opcode!==Opcode.NEWCLOSURE&&c.opcode!==Opcode.DUPCLOSURE)||n<0||
+        key?.kind!=="string"||key.value!==field||writes.slice(0,n).some(x=>x.defs.includes(c.a)||x.jumpTarget!==undefined))continue;
+      method=field;publishedAlias=true;
+    }
+    if(!method)continue;
     const nominate=(param:LexicalBinding,labels:readonly string[],label:string)=>{
       if(param.declaration!==fn||param.scope!==fn.body||param.declarationIndex===undefined||param.writes.length)return;
       const slot=param.declarationIndex+Number(implicit);
       if(labels.length+1!==proto.numParams||new Set(labels).size!==labels.length||slot===0||
         labels[slot-1]!==label||!isValidIdentifier(label)||label===param.name||types.has(label)||
         types.has(param.name)||baseline.globals.has(label)||baseline.globals.has(param.name)||
-        proto.locals.some(l=>l.register===slot&&l.startPc===0&&l.endPc>0&&l.name!==label)||
+        proto.locals.some(l=>l.register===slot&&l.startPc===0&&l.endPc>0&&l.name!==label&&
+          (!publishedAlias||isValidIdentifier(l.name)))||
         param.reads.some(r=>r.declarationRoot||owners.get(r.node)!==param))return;
       const old=keep.get(param);
       keep.set(param,old===undefined||old?.label===label?{label,fn}:null);
@@ -219,7 +241,7 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
     if(first?.kind==="if"&&!first.branches.length&&first.alternate?.statements.length===1&&first.consequent.statements.length===1){
       const tail=first.consequent.statements[0],message=throwLiteral(first.alternate.statements[0]);
       const match=message===undefined?null:groupedUsage.exec(message);
-      if(match&&match[1]===owner[2]&&tail?.kind==="if"&&!tail.branches.length&&!tail.alternate&&
+      if(match&&match[1]===method&&tail?.kind==="if"&&!tail.branches.length&&!tail.alternate&&
         tail.consequent.statements.length===1&&throwLiteral(tail.consequent.statements[0])===message){
         const labels=match[2]!.split(", "),guards:Expression[]=[],pending=[first.test];
         let budget=16;
@@ -255,15 +277,37 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
           decl?.kind!=="local"||body[0]!==decl||decl.names.length!==1||decl.values.length!==1)continue;
         formatted=bare(decl.values[0]!);
       }
-      if(formatted.kind!=="method-call"||formatted.name!=="format"||formatted.args.length!==1||
-        formatted.evaluation?.ownerProtoId!==proto.id||formatted.evaluation.pc<=test.evaluation.pc||
+      let template:Expression,argument:Expression;
+      if(formatted.kind==="method-call"&&formatted.name==="format"&&formatted.args.length===1){
+        template=bare(formatted.object);argument=bare(formatted.args[0]!);
+      }else if(publishedAlias&&formatted.kind==="call"&&formatted.args.length===2){
+        const format=bare(formatted.callee),receiver=bare(formatted.args[0]!);
+        if(format.kind!=="property"||format.name!=="format")continue;
+        const object=bare(format.object);
+        if(receiver.kind==="literal"&&typeof receiver.value==="string"&&object.kind==="literal"&&object.value===receiver.value){
+          template=receiver;
+        }else{
+          const id=owners.get(receiver),d=id?.declaration;
+          if(!id||owners.get(object)!==id||id.scope!==st.consequent||id.writes.length||id.reads.length!==2||
+            d?.kind!=="local"||d.names.length!==1||d.values.length!==1||!body.includes(d))continue;
+          template=bare(d.values[0]!);
+        }
+        argument=bare(formatted.args[1]!);
+        if(argument.kind==="identifier"){
+          const b=owners.get(argument),d=b?.declaration;
+          if(!b||b.scope!==st.consequent||b.writes.length||b.reads.length!==1||d?.kind!=="local"||
+            d.names.length!==1||d.values.length!==1||!body.includes(d))continue;
+          argument=bare(d.values[0]!);
+        }
+      }else continue;
+      if(formatted.evaluation?.ownerProtoId!==proto.id||formatted.evaluation.pc<=test.evaluation.pc||
         formatted.evaluation.pc>=thrown.evaluation.pc)continue;
-      const pattern=bare(formatted.object),arg=bare(formatted.args[0]!);
+      const pattern=template,arg=argument;
       if(pattern.kind!=="literal"||typeof pattern.value!=="string"||arg.kind!=="call"||arg.open||
         arg.args.length!==1||!builtin(arg.callee,"type")||arg.evaluation?.ownerProtoId!==proto.id||
         arg.evaluation.pc<=test.evaluation.pc||arg.evaluation.pc>=formatted.evaluation.pc)continue;
       const match=usage.exec(pattern.value),param=owners.get(bare(test.args[0]!));
-      if(!match||match[1]!==owner[2]||match[4]!==tag.value||!param||
+      if(!match||match[1]!==method||match[4]!==tag.value||!param||
         owners.get(bare(arg.args[0]!))!==param)continue;
       nominate(param,match[2]!.split(", "),match[3]!);
     }
