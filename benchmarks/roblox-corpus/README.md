@@ -335,3 +335,16 @@ numeric failure routes of the real Spring evaluator. The replay injects
 numeric boundary states in a deterministic, headless clock. It compares
 the warning call site, snapped final value, zeroed velocity, and cleanup,
 and does not change the scored corpus.
+
+### Optional Roact state and props update replay
+
+Add `--check-update-site` to the renderer replay to exercise
+`Component:__update` with an idle state change and then a props change.
+Both updates must use the same original derivation site and keep their
+render sequence, state and props values, and unmount cleanup. This is an
+independent headless witness and does not change the scored corpus.
+
+```sh
+python3 benchmarks/roblox-corpus/validate_roact_events.py --suite renderer \
+  --check-update-site --results RESULTS.json --compiler LUAU_COMPILE --host CORPUS_HOST
+```
