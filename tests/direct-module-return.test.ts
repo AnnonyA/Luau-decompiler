@@ -141,3 +141,52 @@ print(first ~= second, first.selected == answer, next(second) == nil, ok, err ==
       expect(run(r.source)).toBe(original);
     }finally{rmSync(dir,{recursive:true,force:true});}
   });
+
+it.each(['late-writes-O0g2','late-writes-O2g2','late-writes-exposed-O0g2','late-writes-exposed-O2g2'])(
+  'retains initial export allocation and observable publication for %s',stem=>{
+    const exposed=stem.includes('-exposed-');
+    const r=decompile(read(stem+'.luauc'),{opcodeEncoding:'official'});
+    if(!r.ok)throw Error(r.error);
+    expect(r.validation).toEqual([]);
+    if(!exposed)expect(r.source).toMatch(/^local Package = \{\}/);
+    else expect(r.source).toMatch(/\("before", Package\)/);
+    const publication=['Package.copy = copy','Package.snapshot = snapshot','Package.replace = replace'];
+    expect(publication.every((assignment,i)=>i===0?r.source.includes(assignment):
+      r.source.indexOf(assignment)>r.source.indexOf(publication[i-1]!))).toBe(true);
+    const vm=process.env.LUVEX_NATIVE_LUAU;if(!vm)return;
+    const dir=mkdtempSync(join(tmpdir(),'luvex-late-export-'));
+    try{
+      const run=(body:string)=>{
+        const path=join(dir,'witness.luau');
+        writeFileSync(path,`local function load(...)
+${body}
+end
+local seen, sentinel = {}, {}
+local prior
+local function probe(event, record)
+  seen[#seen+1] = event
+  if record then
+    assert(record.copy == nil)
+    record.extra = sentinel
+    prior = record
+  end
+end
+local value, updated = {}, {}
+local a = load(probe, value)
+local b = load(function() end, value)
+local result = table.pack(a.replace(updated))
+local packed = table.pack(a.copy("v", nil, 8, nil))
+print(a == prior, a.extra == sentinel, a ~= b, a.snapshot() == updated, b.snapshot() == value,
+      result[1] == value, result[3] == updated, result.n, result[2], result[4])
+print(packed.n, packed[1], packed[2], packed[3], packed[4], table.concat(seen, ","))
+`);
+        return execFileSync(vm,['-O2',path],{encoding:'utf8',timeout:5000});
+      };
+      const original=run(read(exposed?'late-writes-exposed.luau':'late-writes.luau').toString());
+      expect(original.trim().split('\n')).toEqual([
+        [exposed,exposed,true,true,true,true,true,4,'nil','nil'].join('\t'),
+        '4\tv\tnil\t8\tnil\tbefore,snapshot',
+      ]);
+      expect(run(r.source)).toBe(original);
+    }finally{rmSync(dir,{recursive:true,force:true});}
+  });
