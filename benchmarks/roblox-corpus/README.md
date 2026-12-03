@@ -79,3 +79,21 @@ The comparator refuses different source or input-bytecode hashes, missing
 profiles, different harnesses, or different original traces. It reports
 behavior regressions separately from similarity changes and can also require
 `--no-loss` on every file/profile.
+
+### Extra upstream Promise constructor validation
+
+After a frozen corpus run, replay seven unchanged upstream Promise spec
+callbacks (constructor, resolve, reject, callback argument and error boundary
+cases) from the original and rebuilt bytecode:
+
+```sh
+python3 benchmarks/roblox-corpus/validate_promise_constructor.py \
+  --results /path/to/corpus-run/results.json \
+  --compiler /path/to/the/same/luau-compile \
+  --host /path/to/corpus-host
+```
+
+The runner checks both module bytecode hashes and the compiler digest against
+the report, then compares the exact observations for both versions. It does
+not change the frozen profiles, source score, or main scenario count. This
+only covers the selected spec callbacks in the headless Roblox environment.
