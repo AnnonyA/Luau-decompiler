@@ -184,3 +184,17 @@ it('does not capture a new binding when recovering an argument from an earlier i
   const last=recoverInlineCalls(input,new Set([1])).body.statements.at(-1)!;
   expect(last.kind==='local' && last.values[1]).toEqual({kind:'call',callee:ident('weighted'),args:[ident('offset')],open:false});
 });
+
+
+it('admits an immutable numeric conditional result without reevaluating the guard',()=>{
+  const effect:Expression={kind:'call',callee:ident('choose'),args:[],open:false};
+  const conditional=(alternate:Expression):Statement=>({kind:'local',names:['chosen'],values:[{
+    kind:'if-expr',test:effect,consequent:lit(1),branches:[],alternate,
+  }]});
+  expect(recovered([helper(),conditional(lit(2)),site(ident('chosen'))])).toEqual([
+    {kind:'call',callee:ident('weighted'),args:[ident('chosen')],open:false},
+  ]);
+  expect(recovered([helper(),conditional(lit('unknown')),site(ident('chosen'))])).toHaveLength(0);
+  const changed:Statement={kind:'assign',targets:[ident('chosen')],values:[ident('unknown')]};
+  expect(recovered([helper(),conditional(lit(2)),changed,site(ident('chosen'))])).toHaveLength(0);
+});

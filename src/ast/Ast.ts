@@ -42,10 +42,14 @@ export interface LocalDeclaration {
   types?: Array<string | undefined>;
   /** Exact debug scope of a source parallel declaration, before name styling. */
   debugDeclaration?: { prototypeId: number; startPc: number; endPc: number; register: number };
+  /** A decompiler-generated snapshot of an overwritten register alias. */
+  syntheticValueSnapshot?: true;
   /** Private control flag inserted for a loop's distinct normal-exit tail. */
   syntheticLoopTail?: true;
   /** Producer ownership used to resolve debug names in their actual function. */
   definition?: { prototypeId: number; pc: number; register: number; debugName?: string };
+  /** Original writers of each adjacent, fixed scalar RHS of a debug group. */
+  slotDefinitions?: Array<LocalDeclaration['definition']>;
 }
 
 export interface Assignment {
@@ -66,9 +70,13 @@ export interface FunctionDeclaration {
   local: boolean;
   name: string;
   params: string[];
+  /** Original slot-zero formal name at prototype entry, before uniquing. */
+  firstParameterDebugName?: string;
+  genericParams?: string[];
   paramTypes?: Array<string | undefined>;
   returnType?: string;
   isVararg: boolean;
+  varargType?: string;
   body: Block;
   /** Source line from the prototype's `lineDefined`, when present. */
   line?: number;
@@ -112,6 +120,7 @@ export interface RepeatStatement {
 export interface NumericForStatement {
   kind: "numeric-for";
   name: string;
+  nativeIteratorName?: string;
   start: Expression;
   stop: Expression;
   step?: Expression;
@@ -121,6 +130,7 @@ export interface NumericForStatement {
 export interface GenericForStatement {
   kind: "generic-for";
   names: string[];
+  nativeIteratorNames?: Array<string | undefined>;
   iterators: Expression[];
   body: Block;
 }
@@ -128,6 +138,7 @@ export interface GenericForStatement {
 export interface ReturnStatement {
   kind: "return";
   values: Expression[];
+  nativeReturn?: { prototypeId: number; pc: number; register?: number };
 }
 
 export interface BreakStatement {
@@ -189,6 +200,8 @@ export interface BinaryExpression {
   op: BinaryOperator;
   left: Expression;
   right: Expression;
+  /** Native boolean materialization at a shared register comparison. */
+  comparisonSite?: { ownerProtoId:number; pc:number };
 }
 
 export interface CallExpression {
@@ -239,6 +252,8 @@ export interface TableField {
 export interface TableExpression {
   kind: "table";
   fields: TableField[];
+  /** Native allocation provenance. The PC is in the original, not normalized, bytecode. */
+  nativeTableSite?: {ownerProtoId:number; pc:number; register:number};
   /** Exact one-key DUPTABLE reservation; unrelated later stores stay explicit. */
   templateKeys?: readonly [string];
 }
@@ -248,9 +263,13 @@ export interface FunctionExpression {
   /** Actual prototype debug name, never an inferred binding name. */
   debugName?: string;
   params: string[];
+  /** Original slot-zero formal name at prototype entry, before uniquing. */
+  firstParameterDebugName?: string;
+  genericParams?: string[];
   paramTypes?: Array<string | undefined>;
   returnType?: string;
   isVararg: boolean;
+  varargType?: string;
   body: Block;
   /** Source line from the prototype's `lineDefined`, when present. */
   line?: number;
@@ -265,6 +284,8 @@ export interface IfExpressionBranch {
 
 export interface IfExpression {
   kind: "if-expr";
+  /** Literal branch copy and jump recovered from original bytecode. */
+  nativeExplicitChoice?: true;
   test: Expression;
   consequent: Expression;
   branches: IfExpressionBranch[];

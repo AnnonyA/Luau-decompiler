@@ -193,8 +193,20 @@ class Printer {
   }
 
   private expressionList(values: readonly Expression[], scalarTail = false): string {
-    return values.map((value, index) => scalarTail || index + 1 < values.length
-      ? this.scalarExpression(value) : this.expr(value)).join(", ");
+    return values.map((value, index) => {
+      if (scalarTail || index + 1 < values.length) return this.scalarExpression(value);
+      // A native fixed-result format call was grouped to close its arity.
+      // A backtick expression is itself one value, even in tail position.
+      // Keep arbitrary call groups and groups acting as a callee/receiver.
+      if (value.kind === "paren" && this.options.interpolatedStrings !== false) {
+        let inner = value.expression;
+        while (inner.kind === "paren") inner = inner.expression;
+        const interp = inner.kind === "interp" ? inner :
+          scalarFormatInterpolation(inner, this.bindings.isRuntimeFormatArgument);
+        if (interp) return this.expr(interp);
+      }
+      return this.expr(value);
+    }).join(", ");
   }
 
   private expr(expression: Expression, parent = 0, right = false): string {
@@ -260,7 +272,7 @@ class Printer {
       case "table":
         return this.table(expression.fields);
       case "function-expr": {
-        const text = `function(${formatParams(expression.params, expression.isVararg, expression.paramTypes)})${
+        const text = `function${formatGenerics(expression.genericParams)}(${formatParams(expression.params, expression.isVararg, expression.paramTypes, expression.varargType)})${
           expression.returnType ? `: ${expression.returnType}` : ""
         }\n${this.nested(expression)}end`;
         return parent > 0 ? `(${text})` : text;
@@ -362,7 +374,7 @@ class Printer {
   }
 
   private namedFunction(fn: PrintedFunction, name: string, local: boolean): void {
-    this.write(`${local ? "local function " : "function "}${name}(${formatParams(fn.params, fn.isVararg, fn.paramTypes)})${
+    this.write(`${local ? "local function " : "function "}${name}${formatGenerics(fn.genericParams)}(${formatParams(fn.params, fn.isVararg, fn.paramTypes, fn.varargType)})${
       fn.returnType ? `: ${fn.returnType}` : ""}`);
     this.indentLevel += 1;
     this.functionComments(fn);
@@ -385,10 +397,14 @@ class Printer {
 
   private nested(fn: PrintedFunction): string {
     const nested = new Printer(this.options, this.bindings, this.callBoundaries);
-    nested.indentLevel = this.indentLevel + 1;
+    // Function fields begin at their record's field depth, not at the
+    // surrounding statement. Keep both body and end aligned to that field.
+    const expressionLevel = this.indentLevel + this.exprDepth;
+    nested.indentLevel = expressionLevel + 1;
     nested.functionComments(fn);
     nested.printBlock(fn.body, false);
-    return nested.lines.length === 0 ? "" : `${nested.lines.join("\n")}\n${this.unit.repeat(this.indentLevel)}`;
+    const body = nested.lines.length === 0 ? "" : nested.lines.join("\n") + "\n";
+    return body + this.unit.repeat(expressionLevel);
   }
 }
 
@@ -419,13 +435,17 @@ function formatTypedNames(names: string[], types?: Array<string | undefined>): s
     .join(", ");
 }
 
-function formatParams(params: string[], isVararg: boolean, types?: Array<string | undefined>): string {
+function formatGenerics(names: readonly string[] | undefined): string {
+  return names?.length ? `<${names.join(", ")}>` : "";
+}
+
+function formatParams(params: string[], isVararg: boolean, types?: Array<string | undefined>, varargType?: string): string {
   const list = params.map((name, index) => {
     const type = types?.[index];
     return type ? `${name}: ${type}` : name;
   });
   if (isVararg) {
-    list.push("...");
+    list.push(varargType ? `...: ${varargType}` : "...");
   }
   return list.join(", ");
 }

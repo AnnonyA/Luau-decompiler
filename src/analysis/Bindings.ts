@@ -107,6 +107,18 @@ export function analyzeBindings(root: Block, captures?: Map<Block, Set<string>>)
   return {bindings, globals, globalWrites};
 }
 
+/** Colon syntax introduces an implicit binding named `self`. Merely renaming
+ * the first parameter's references is not hygienic if that spelling already
+ * resolves to another parameter, local or outer binding. Prefer a dot form in
+ * that case, rather than changing which object the references address. */
+export function canIntroduceImplicitSelf(fn: {params: readonly string[]; body: Block}): boolean {
+  const [first, ...rest] = fn.params;
+  if (!first || rest.includes("self")) return false;
+  if (first === "self") return true;
+  const {bindings, globals} = analyzeBindings(fn.body);
+  return !globals.has("self") && !bindings.some(binding => binding.name === "self");
+}
+
 /** Substitution uses resolved node identity; it cannot capture a same-named
  * parameter or miss a newly added statement/expression container. */
 export function replaceReferences<T>(tree: T, replacements: ReadonlyMap<object, object>): T {

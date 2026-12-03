@@ -1,3 +1,4 @@
+import {Opcode} from "../decode/Opcode.js";
 import type { BytecodeModule, Prototype } from "../decode/Prototype.js";
 import type { LuauConstant } from "../decode/Constant.js";
 
@@ -171,6 +172,22 @@ export function debugNameAt(prototype: Prototype, register: number, pc: number):
   return matches.at(-1)?.name;
 }
 
+/** The native compiler emits PREPVARARGS before opening the lexical
+ * ranges of its fixed arguments. The operand counts those exact slots. A
+ * later reused register or an ambiguous lifetime cannot name a formal. */
+export function variadicEntryLabel(prototype:Prototype, register:number):string|undefined {
+  const first=prototype.instructions[0];
+  if(!prototype.isVararg||!prototype.lineInfo||first?.pc!==0||
+    first.opcode!==Opcode.PREPVARARGS||first.a!==prototype.numParams||
+    register>=first.a)return;
+  const opened=first.pc+first.width;
+  const labels=prototype.locals.filter(l=>l.register===register&&l.startPc<=opened&&l.endPc>opened);
+  if(labels.length!==1)return;
+  const label=labels[0]!;
+  if(label.startPc===opened&&label.endPc===prototype.code.length&&isValidIdentifier(label.name))
+    return label.name;
+}
+
 /** Allocate parameter names from locals alive at function entry.
  * A register may later be reused by an unrelated local, whose debug name
  * must not be assigned to the original parameter.
@@ -183,7 +200,7 @@ export function parameterNames(
 ): string[] {
   const names: string[] = [];
   for (let i = 0; i < prototype.numParams; i++) {
-    const debug = debugNameAt(prototype, i, 0);
+    const debug = debugNameAt(prototype, i, 0) ?? variadicEntryLabel(prototype, i);
     names.push(debug ? allocator.take(debug) : allocator.reserve(fallback(i, prototype.numParams)));
   }
   return names;

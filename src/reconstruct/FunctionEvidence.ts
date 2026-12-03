@@ -6,6 +6,8 @@ import {
   lookupRobloxMethodResult, lookupRobloxProperty, lookupRobloxService, lookupRobloxStaticProperty, lookupRobloxStaticResult,
 } from './roblox-api-facts.js';
 
+type FunctionDeclarationLike = {body:Block};
+type FunctionExpressionLike = Extract<Expression,{kind:'function-expr'}>;
 type FunctionNode = Extract<Expression | Statement, {kind:'function-expr' | 'function-decl'}>;
 type Call = Extract<Expression, {kind:'call'}>;
 type MethodCall = Extract<Expression, {kind:'method-call'}>;
@@ -34,7 +36,7 @@ function union(types: Array<string | undefined>): string | undefined {
 /** Evidence from lexical identities and complete direct-call sets. This pass
  * changes names/types only: it never moves effects or substitutes expressions.
  * Escaped/reassigned functions, mutable parameters and unknown packs stay broad. */
-export function recoverFunctionEvidence(ast: Chunk, options: {typeAnnotations?: 'off'|'functions'|'useful'} = {}): Chunk {
+export function recoverFunctionEvidence(ast: Chunk, options: {typeAnnotations?: 'off'|'functions'|'useful'; nativeLocalNames?: ReadonlySet<string>} = {}): Chunk {
   const result = replaceReferences(ast, new Map());
   const {bindings, globals} = analyzeBindings(result.body);
   const owners = new Map<object, LexicalBinding>();
@@ -248,6 +250,112 @@ export function recoverFunctionEvidence(ast: Chunk, options: {typeAnnotations?: 
     return tail?.kind === 'return' || (tail?.kind === 'do' && terminal(tail.body)) ||
       (tail?.kind === 'if' && !!tail.alternate && terminal(tail.consequent) && tail.branches.every(b=>terminal(b.body)) && terminal(tail.alternate));
   }
+  // Additional signature inference is scoped to a directly exported callable.
+  // It neither flows through local calls nor re-labels every private helper.
+  const exported = result.body.statements.at(-1);
+  const exportedName = exported?.kind === 'return' && exported.values.length === 1 ? exported.values[0] : undefined;
+  const exportedBinding = exportedName?.kind === 'identifier' ? owners.get(exportedName) : undefined;
+  const publicCallable = exportedBinding && localFunctions.get(exportedBinding)?.node;
+  // A module's own field can carry a qualified runtime name, e.g.
+  // Lifecycle.Status declared under a field actually named Status. Only
+  // recover a neutral exported table name, not a named local or a public
+  // API property; require that the table also owns method definitions.
+  if (exportedBinding && exportedBinding.scope === result.body &&
+      exportedBinding.declaration.kind === 'local' && exportedBinding.declaration.names.length === 1 &&
+      !exportedBinding.declaration.definition?.debugName && !exportedBinding.writes.length &&
+      !options.nativeLocalNames?.has(exportedBinding.name) &&
+      /^(?:module|tbl|data|object)\d*$/.test(exportedBinding.name) &&
+      exportedBinding.reads.some(r => r.declarationRoot && r.statement.kind === 'function-decl')) {
+    const literal = exportedBinding.declaration.values[0];
+    const prefixes = new Set<string>();
+    if (literal?.kind === 'table') for (const field of literal.fields) {
+      const fieldName = field.name ?? (field.key?.kind === 'literal' && typeof field.key.value === 'string' ? field.key.value : undefined);
+      if (!fieldName) continue;
+      const init = source(field.value);
+      if (init?.kind !== 'call' || !fixedArguments(init) || init.args.length !== 2) continue;
+      const first = init?.kind === 'call' ? init.args[0] : undefined;
+      const second = init?.kind === 'call' ? init.args[1] : undefined;
+      // A named enumeration/category with literal members is specific enough
+      // to distinguish a namespace prefix from an arbitrary message string.
+      if (first?.kind !== 'literal' || typeof first.value !== 'string' || second?.kind !== 'table' ||
+          !second.fields.length || second.fields.some(item => item.value.kind !== 'literal' || typeof item.value.value !== 'string')) continue;
+      const parts = /^([A-Z][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)$/.exec(first.value);
+      if (parts?.[2] === fieldName && parts[1]) prefixes.add(parts[1]);
+    }
+    // A direct __tostring method is a second source of a class label,
+    // but it must put the same exact, punctuation-delimited prefix on
+    // every successful exit. Raw user-visible messages are not labels.
+    function displayPrefix(expr: Expression, depth = 0):string|undefined {
+      if (depth > 20) return undefined;
+      if (expr.kind === 'paren') return displayPrefix(expr.expression,depth+1);
+      if (expr.kind === 'binary' && expr.op === '..') return displayPrefix(expr.left,depth+1);
+      if (expr.kind === 'if-expr') {
+        const options = [expr.consequent,expr.alternate,...expr.branches.map(b=>b.value)];
+        const first = displayPrefix(options[0]!,depth+1);
+        return first && options.every(value=>displayPrefix(value,depth+1)===first) ? first : undefined;
+      }
+      return expr.kind === 'literal' && typeof expr.value === 'string'
+        ? /^([A-Z][A-Za-z0-9_]*)[<({]/.exec(expr.value)?.[1] : undefined;
+    }
+    const takeDisplay = (fn:FunctionDeclarationLike): void => {
+      if (!terminal(fn.body)) return;
+      const leaves=returnStatements(fn.body);
+      const tag=leaves[0]?.values.length===1 ? displayPrefix(leaves[0].values[0]!) : undefined;
+      if (tag && leaves.every(ret=>ret.values.length===1 && displayPrefix(ret.values[0]!)===tag)) prefixes.add(tag);
+    };
+    const ownerMethods = exportedBinding.reads.flatMap(r=>r.declarationRoot && r.statement.kind==='function-decl'
+      ? [r.statement] : []);
+    const displayMethods = ownerMethods.filter(s=>s.name.endsWith(':__tostring') && s.params.length===0 && !s.isVararg);
+    if (displayMethods.length===1) takeDisplay(displayMethods[0]!);
+    // A factory may attach its label to the exact returned table rather
+    // than to the namespace itself. Establish the construction/receiver
+    // relationship through an unshadowed setmetatable call on both bindings.
+    const factories = ownerMethods.filter(s=>/[.:]new$/.test(s.name));
+    if (factories.length===1) {
+      const body=factories[0]!.body;
+      const tail=body.statements.at(-1);
+      const object=tail?.kind==='return' && tail.values.length===1 ? owners.get(tail.values[0]!) : undefined;
+      if (object?.scope===body && !object.writes.length && object.declaration.kind==='local' &&
+          object.declaration.values[object.declarationIndex!]?.kind==='table') {
+        let metaInstalled=false;
+        const labels:FunctionExpressionLike[]=[];
+        for(const s of body.statements) {
+          const call=s.kind==='expression-stmt' ? s.expression : undefined;
+          if (call?.kind==='call' && builtin(call.callee)==='setmetatable' && !call.open &&
+              call.args.length===2 && owners.get(call.args[0]!)===object && owners.get(call.args[1]!)===exportedBinding)
+            metaInstalled=true;
+          if (s.kind==='assign' && s.targets.length===1 && s.values.length===1) {
+            const field=memberOf(s.targets[0]);
+            const fn=s.values[0];
+            if (field?.member==='__tostring' && owners.get(field.receiver)===object && fn?.kind==='function-expr')
+              labels.push(fn);
+          }
+        }
+        if (metaInstalled && labels.length===1) takeDisplay(labels[0]!);
+      }
+    }
+    const [chosen] = prefixes;
+    if (prefixes.size === 1 && chosen && !globals.has(chosen) && !typeNames.has(chosen) &&
+        !bindings.some(binding => binding.name === chosen)) {
+      exportedBinding.declaration.names[0] = chosen;
+      for (const read of exportedBinding.reads) {
+        if (read.declarationRoot && read.statement.kind === 'function-decl')
+          read.statement.name = chosen + read.statement.name.slice(exportedBinding.name.length);
+        else read.node.name = chosen;
+      }
+      exportedBinding.name = chosen;
+    }
+  }
+  function returnsBoolean(e: Expression, depth = 0): boolean {
+    if (depth > 32) return false;
+    if (e.kind === 'literal') return typeof e.value === 'boolean';
+    if (e.kind === 'paren') return returnsBoolean(e.expression,depth+1);
+    if (e.kind === 'unary') return e.op === 'not';
+    if (e.kind === 'if-expr') return [e.consequent,e.alternate,...e.branches.map(b=>b.value)]
+      .every(value => returnsBoolean(value,depth+1));
+    return e.kind === 'binary' && (['==','~=','<','<=','>','>='].includes(e.op) ||
+      ((e.op === 'and' || e.op === 'or') && returnsBoolean(e.left,depth+1) && returnsBoolean(e.right,depth+1)));
+  }
   // A bounded fixed point propagates facts through direct local call chains.
   // Unknown cycles stay unknown rather than borrowing an arbitrary first input.
   for (let round=0; round<Math.min(functions.length+1,16); round++) {
@@ -326,6 +434,11 @@ export function recoverFunctionEvidence(ast: Chunk, options: {typeAnnotations?: 
     }
     if (options.typeAnnotations !== 'off' && fn.returns && !fn.node.returnType)
       fn.node.returnType=fn.returns.length===1 ? fn.returns[0] : `(${fn.returns.join(', ')})`;
+    if (options.typeAnnotations !== 'off' && fn.node === publicCallable && !fn.node.returnType && terminal(fn.node.body)) {
+      const leaves = returnStatements(fn.node.body);
+      if (leaves.length && leaves.every(ret=>ret.values.length===1 && returnsBoolean(ret.values[0]!)))
+        fn.node.returnType = 'boolean';
+    }
   }
   return result;
 }

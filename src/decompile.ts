@@ -1,5 +1,95 @@
+import { recoverDeclaredContractFormalNames } from "./reconstruct/DeclaredContractFormalNames.js";
+import { recoverMetamethodRoleNames } from "./reconstruct/MetamethodRoleNames.js";
+import type { Statement } from "./ast/Ast.js";
+import { nativeSeparateReturnSlots } from "./reconstruct/NativeSeparateReturnSlots.js";
+import { recoverNativeEmptyTableInitializers } from "./reconstruct/NativeEmptyTableInitializers.js";
+import { recoverNativeClosureLocalBindings } from "./reconstruct/NativeClosureLocalBindings.js";
+import { recoverArrayConsumerNames } from "./reconstruct/ArrayConsumerNames.js";
+import { recoverNativeNestedConstructorSchedule } from "./reconstruct/NativeNestedConstructorSchedule.js";
+import { recoverNativeForTailGuards } from "./reconstruct/NativeForTailGuards.js";
+import { recoverNativeKeyedClosureInitializer, recoverNativeKeyedMetatableCallback, recoverNativeReturnedMetatableClosure } from "./reconstruct/NativeKeyedClosureInitializer.js";
+import { recoverNativeModuleSchedule } from "./reconstruct/NativeModuleSchedule.js";
+import { recoverNativeExportFieldDeclaration } from "./reconstruct/NativeExportFieldDeclaration.js";
+import { recoverNativeClosureCallRecords } from "./reconstruct/NativeClosureCallRecords.js";
+import { recoverNativeScopedFlagNames } from "./reconstruct/NativeScopedFlagNames.js";
+import { recoverNativeStableGuardLadders } from "./reconstruct/NativeStableGuardLadders.js";
+import {recoverTerminalFallbackLadders} from "./reconstruct/TerminalFallbackLadders.js";
+import { recoverNativeSharedCallTails } from "./reconstruct/NativeSharedCallTails.js";
+import { recoverNativePrivateTemplateRecords } from "./reconstruct/NativePrivateTemplateRecords.js";
+import { recoverNativeTerminalGuards } from "./reconstruct/NativeTerminalGuards.js";
+import { recoverNativeRepeatedCallSites } from "./reconstruct/NativeRepeatedCallSites.js";
+import { recoverNativeBranchStoreReturns } from "./reconstruct/NativeBranchStoreReturns.js";
+import { recoverIndexedStoreRoles } from "./reconstruct/IndexedStoreRoles.js";
+import { recoverNativeDelayedKeyedStores } from "./reconstruct/NativeDelayedKeyedStores.js";
+import { recoverNativeFieldFunctions } from "./reconstruct/NativeFieldFunctions.js";
+import { recoverNativeMetatableFields } from "./reconstruct/NativeMetatableFields.js";
+import { recoverNativeIndexRecordFold } from "./reconstruct/NativeIndexRecordFold.js";
+import { recoverNativeIndexRecordO0Fold } from "./reconstruct/NativeIndexRecordO0Fold.js";
+import { recoverNativeGenericVararg } from "./reconstruct/NativeGenericVararg.js";
+import { recoverRelativeIndexRoles } from "./reconstruct/RelativeIndexRoles.js";
+import { recoverNativeMetatableArguments } from "./reconstruct/NativeMetatableArguments.js";
+import { recoverNativeAssertArguments } from "./reconstruct/NativeAssertArguments.js";
+import { recoverNativeBranchReturnSelect } from "./reconstruct/NativeBranchReturnSelect.js";
+import { recoverPromiseRoleNames } from "./reconstruct/PromiseRoleNames.js";
+import { recoverLifecycleScopeNames } from "./reconstruct/LifecycleScopeNames.js";
+import { recoverObserverScopeNames } from "./reconstruct/ObserverScopeNames.js";
+import { recoverProtectedPackNames } from "./reconstruct/ProtectedPackNames.js";
+import { recoverPrototypeReceiverNames } from "./reconstruct/PrototypeReceiverNames.js";
+import { recoverReconcilerNodeNames } from "./reconstruct/ReconcilerNodeNames.js";
+import { recoverComponentLiteralNames } from "./reconstruct/ComponentLiteralNames.js";
+import { recoverAssertedParameterLabels } from "./reconstruct/AssertedParameterLabels.js";
+import { recoverSpecialKeyCacheNames } from "./reconstruct/SpecialKeyCacheNames.js";
+import { recoverLifecycleDestructorNames } from "./reconstruct/LifecycleDestructorNames.js";
+import { recoverPrototypeClassNames } from "./reconstruct/PrototypeClassNames.js";
+import { recoverPrototypeStores } from "./reconstruct/PrototypeStores.js";
+import { recoverNativeCallScopes } from "./reconstruct/NativeCallScope.js";
+import { recoverGuardedDebugAliases } from "./reconstruct/GuardedDebugAliases.js";
+import { recoverNativeNilDeclarations } from "./reconstruct/NativeNilDeclarations.js";
+import { recoverNativeBranchLocalJoin } from "./reconstruct/NativeBranchLocalJoin.js";
+import { recoverPrivateArraySuffixes } from "./reconstruct/PrivateArraySuffixes.js";
+import { recoverO0PrivateRecords } from "./reconstruct/O0PrivateRecords.js";
+import { recoverNativeParameterDefaults } from "./reconstruct/NativeParameterDefaults.js";
+import { recoverForwardConstructors } from "./reconstruct/ForwardConstructors.js";
+import { recoverPrivateTemplateTails } from "./reconstruct/PrivateTemplateTails.js";
+import { recoverPrivateBooleanSelections, recoverSharedScalarFallbacks } from "./ast/StructureRefinement.js";
+import { recoverInlineNativeCallees } from "./reconstruct/InlineNativeCallees.js";
+import { recoverNativeLeadingCallFold } from "./reconstruct/NativeLeadingCallFold.js";
+import { recoverPreallocatedCallArguments } from "./reconstruct/PreallocatedCallArguments.js";
+import { recoverPrivateParallelSwaps } from "./reconstruct/PrivateParallelSwaps.js";
+import {reconcileWrittenLocalTypes} from "./reconstruct/InferredLocalTypes.js";
+import {recoverNativeTailCompound} from "./reconstruct/NativeTailCompound.js";
+import {restoreReturnedNativeRecordName} from "./reconstruct/ReturnedNativeRecordName.js";
+import {recoverDirectModuleReturn} from "./reconstruct/DirectModuleReturn.js";
+import {recoverNativeMethodClosureArgument,recoverNativeInsertClosureArgument} from "./reconstruct/NativeMethodClosureArgument.js";
+import {recoverNativeLexicalWrites} from "./reconstruct/NativeLexicalWrites.js";
+import { restoreNativeInitializedArrayNames } from "./reconstruct/NativeInitializedArrayNames.js";
+import {restoreNativeProxyContractName} from "./reconstruct/NativeProxyContractNames.js";
+import {recoverNativeConditionalLabels} from "./reconstruct/NativeConditionalLabels.js";
+import {recoverNativeRecordClosureTransfer,recoverNativeO0RecordClosureTransfer} from "./reconstruct/NativeRecordClosureTransfer.js";
+import {recoverNativeRecordCallPrefix} from "./reconstruct/NativeRecordCallPrefix.js";
+import {recoverNamedScalarExport} from "./reconstruct/NamedScalarExport.js";
+import {recoverCallArgumentScratch} from "./reconstruct/CallArgumentScratch.js";
+import {removeImpossibleLoopGuards} from "./reconstruct/ImpossibleLoopGuards.js";
+import { annotateNativeFormals } from "./reconstruct/NativeFormalTypes.js";
+import { restoreDebugShadowNames } from "./reconstruct/DebugShadowNames.js";
+import { recoverEqualitySearchContracts } from "./reconstruct/EqualitySearchContracts.js";
+import { recoverNativeFinalResultJoins } from "./reconstruct/NativeFinalResultJoins.js";
+import { recoverCollectionPredicateContracts } from "./reconstruct/CollectionPredicateContracts.js";
+import { recoverGenericArrayContracts } from "./reconstruct/GenericArrayContracts.js";
+import { recoverQualifiedModuleNames } from "./reconstruct/QualifiedModuleNames.js";
+import { recoverInterpolationParameterNames } from "./reconstruct/InterpolationParameterNames.js";
+import { recoverTestContextNames } from "./reconstruct/TestContextNames.js";
+import { recoverConstructorReceiverNames } from "./reconstruct/ConstructorReceiverNames.js";
+import { recoverFactoryVariantNames } from "./reconstruct/FactoryVariantNames.js";
+import { recoverPackageRootNames } from "./reconstruct/PackageRootNames.js";
+import { recoverNumericArrayRoles } from "./reconstruct/NumericArrayRoles.js";
+import { recoverCollectionCallbackNames } from "./reconstruct/CollectionCallbackNames.js";
+import { recoverScalarDefaultValues } from "./reconstruct/ScalarDefaultValues.js";
+import { recoverComparisonScratch } from "./reconstruct/ComparisonScratch.js";
+import { recoverCommonTerminalTails } from "./reconstruct/CommonTerminalTails.js";
 import { normalizeControlFlow } from "./decode/NormalizeControlFlow.js";
 import { applyOptionalRewrites } from "./reconstruct/OptionalRewrites.js";
+import { releaseWeakResultScopes } from "./reconstruct/WeakResultLifetimes.js";
 import { boundLocalLifetimes } from "./reconstruct/LocalLifetimes.js";
 import { validateAst, type ValidationFailure } from "./ast/AstValidator.js";
 import type { Chunk } from "./ast/Ast.js";
@@ -159,6 +249,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       [prototype.id, new Set([...prototype.locals.map(local => local.name),
         ...(reconstructed.declaredLocalsByPrototype.get(prototype.id) ?? [])])]));
     const cleaned = cleanupAst(raw, { ...defaultCleanupOptions(options), debugNames,
+      nativeSeparateReturnSlots: nativeSeparateReturnSlots(decoded.module, reconstructionModule),
       inferredSourceNames: reconstructed.declaredLocals, declarationNamesByPrototype,
       nameStems: reconstructed.nameStems, workingNames: reconstructed.workingNames });
     const helpers = new Set<string>();
@@ -172,10 +263,121 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       rerollUnrolledLoops: options.rerollUnrolledLoops ?? false,
       keepDeadFunctions: options.keepDeadFunctions ?? true,
       unfoldModuleTables: options.unfoldModuleTables ?? true,
-    }) : recovered;
+    }, decoded.module) : recovered;
     const presented = options.foldSingleUseTemps === false ? rewritten : presentNamedTableClosures(rewritten);
     const contextual = options.runtimeContext === false ? presented : applyRuntimeContext(presented, options.runtimeContext);
-    const ast = boundLocalLifetimes(styleLocalNames(recoverFunctionEvidence(contextual, options), options), options);
+    const scoped = boundLocalLifetimes(releaseWeakResultScopes(styleLocalNames(recoverFunctionEvidence(contextual, {...options,nativeLocalNames:debugNames}), options), reconstructionModule), options);
+    if (options.typeAnnotations !== "off") annotateNativeFormals(scoped, reconstructionModule);
+    if (!options.nameCasing || options.nameCasing === "preserve") restoreDebugShadowNames(scoped, reconstructionModule, decoded.module);
+    const scratch = options.foldSingleUseTemps === false ? scoped : recoverComparisonScratch(scoped, reconstructionModule);
+    // Late role proofs do not override an explicit identifier style.
+    const preserveCasing = !options.nameCasing || options.nameCasing === "preserve";
+    let roles = options.foldSingleUseTemps === false ? scratch : recoverCallArgumentScratch(scratch, reconstructionModule);
+    if (preserveCasing) {
+      roles = recoverPackageRootNames(roles, debugNames);
+      roles = recoverNumericArrayRoles(roles, debugNames);
+      roles = recoverRelativeIndexRoles(roles, debugNames);
+      roles = recoverIndexedStoreRoles(roles, debugNames);
+      roles = recoverCollectionCallbackNames(roles, debugNames);
+      roles = recoverFactoryVariantNames(roles, debugNames);
+      roles = recoverConstructorReceiverNames(roles, debugNames);
+      roles = recoverTestContextNames(roles, debugNames);
+      roles = recoverInterpolationParameterNames(roles, debugNames);
+      roles = recoverQualifiedModuleNames(roles, debugNames);
+      roles = recoverPromiseRoleNames(roles, debugNames);
+      roles = recoverLifecycleScopeNames(roles, debugNames);
+      roles = recoverLifecycleDestructorNames(roles, debugNames);
+      roles = recoverPrototypeClassNames(roles, debugNames);
+    }
+    const callees = options.foldSingleUseTemps === false ? roles
+      : recoverInlineNativeCallees(roles, reconstructionModule, decoded.module);
+    const swaps = options.foldSingleUseTemps === false ? callees : recoverPrivateParallelSwaps(callees);
+    const defaults = options.ifExpressions === false ? swaps : recoverScalarDefaultValues(swaps);
+    const guarded = options.earlyContinue === false ? defaults : removeImpossibleLoopGuards(defaults);
+    const structured = recoverCommonTerminalTails(guarded);
+    let ast = recoverNativeFinalResultJoins(structured, reconstructionModule);
+    if (options.typeAnnotations !== "off") {
+      ast = recoverGenericArrayContracts(ast, debugNames, preserveCasing);
+      ast = recoverCollectionPredicateContracts(ast, debugNames, preserveCasing);
+      ast = recoverEqualitySearchContracts(ast, debugNames, preserveCasing);
+    }
+    if (options.foldSingleUseTemps !== false) {
+      ast = recoverPrivateTemplateTails(ast, decoded.module);
+      ast = recoverNativePrivateTemplateRecords(ast, reconstructionModule, decoded.module);
+      ast = recoverPrivateArraySuffixes(ast, decoded.module);
+      ast = recoverO0PrivateRecords(ast, reconstructionModule, decoded.module);
+      ast = recoverPrototypeStores(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeDelayedKeyedStores(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeCallScopes(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeLeadingCallFold(ast, reconstructionModule, decoded.module);
+      if (preserveCasing) ast = recoverPreallocatedCallArguments(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeAssertArguments(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeMetatableArguments(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeMetatableFields(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeFieldFunctions(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeIndexRecordFold(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeIndexRecordO0Fold(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeGenericVararg(ast, reconstructionModule, decoded.module);
+      ast = recoverGuardedDebugAliases(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeBranchLocalJoin(ast, reconstructionModule, decoded.module);
+      if (options.keepDeadFunctions !== false) ast = recoverNativeNilDeclarations(ast, decoded.module);
+      ast = recoverForwardConstructors(ast, decoded.module);
+      ast = recoverNativeParameterDefaults(ast, decoded.module);
+      ast = recoverDirectModuleReturn(ast, reconstructionModule, decoded.module);
+      if (preserveCasing) ast = recoverNamedScalarExport(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeRecordCallPrefix(ast, reconstructionModule, decoded.module);
+    }
+    if (!options.nameCasing || options.nameCasing === "preserve") ast = restoreReturnedNativeRecordName(ast, reconstructionModule, decoded.module);
+    ast = recoverNativeTailCompound(ast, reconstructionModule, decoded.module);
+    ast = recoverNativeBranchStoreReturns(ast, reconstructionModule, decoded.module);
+    ast = recoverNativeRepeatedCallSites(ast, reconstructionModule, decoded.module);
+    ast = recoverNativeSharedCallTails(ast, reconstructionModule, decoded.module);
+    ast = recoverNativeStableGuardLadders(ast, reconstructionModule, decoded.module);
+    if (!options.nameCasing || options.nameCasing === "preserve") ast = recoverNativeScopedFlagNames(ast, reconstructionModule, decoded.module);
+    if (options.earlyReturn !== false) ast = recoverNativeTerminalGuards(ast, reconstructionModule, decoded.module);
+    if (options.earlyContinue !== false) ast = recoverNativeForTailGuards(ast, reconstructionModule, decoded.module);
+    if (options.ifExpressions !== false) {
+      ast = recoverNativeBranchReturnSelect(ast, reconstructionModule, decoded.module);
+      ast = recoverPrivateBooleanSelections(ast);
+      ast = recoverSharedScalarFallbacks(ast);
+    }
+    if (preserveCasing) ast = recoverObserverScopeNames(ast, debugNames);
+    if (preserveCasing) ast = recoverProtectedPackNames(ast, debugNames);
+    if (preserveCasing) ast = recoverPrototypeReceiverNames(ast, debugNames);
+    if (preserveCasing) {
+      ast = recoverReconcilerNodeNames(ast, debugNames);
+      ast = recoverComponentLiteralNames(ast, debugNames);
+      ast = recoverAssertedParameterLabels(ast, debugNames, reconstructionModule, decoded.module);
+      ast = recoverSpecialKeyCacheNames(ast, debugNames);
+      ast = recoverNativeConditionalLabels(ast, reconstructionModule, decoded.module);
+      ast = recoverRelativeIndexRoles(ast, debugNames);
+    }
+    // Recover names on the proved receiver/field declarations before
+    // turning those declarations back into constructor/argument expressions.
+    if(options.foldSingleUseTemps !== false) {
+      ast = recoverNativeRecordClosureTransfer(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeO0RecordClosureTransfer(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeClosureCallRecords(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeKeyedClosureInitializer(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeKeyedMetatableCallback(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeReturnedMetatableClosure(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeExportFieldDeclaration(ast, reconstructionModule, decoded.module);
+      const protectedInitializers=new Set<Statement>();
+      ast = recoverNativeModuleSchedule(ast, reconstructionModule, decoded.module, protectedInitializers);
+      ast = recoverNativeNestedConstructorSchedule(ast, decoded.module);
+      ast = recoverNativeEmptyTableInitializers(ast, decoded.module, protectedInitializers);
+      ast = recoverNativeClosureLocalBindings(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeMethodClosureArgument(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeInsertClosureArgument(ast, reconstructionModule, decoded.module);
+    }
+    if (preserveCasing) ast = restoreNativeProxyContractName(ast);
+    if (preserveCasing) ast = restoreNativeInitializedArrayNames(ast, reconstructionModule, decoded.module);
+    if (preserveCasing) ast = recoverNativeLexicalWrites(ast, reconstructionModule, decoded.module);
+    if (preserveCasing) ast = recoverMetamethodRoleNames(ast, debugNames);
+    if (preserveCasing) ast = recoverDeclaredContractFormalNames(ast, reconstructionModule, decoded.module, debugNames);
+    if (preserveCasing) ast = recoverArrayConsumerNames(ast, debugNames);
+    if (!options.typeAnnotations || options.typeAnnotations === "useful") ast = reconcileWrittenLocalTypes(ast);
+    if (options.ifExpressions !== false) ast = recoverTerminalFallbackLadders(ast);
     const validation = validateAst(ast);
     for (const failure of validation) {
       diagnostics.error(failure.code, failure.message);

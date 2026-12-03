@@ -330,6 +330,7 @@ export interface UseSummary {
   indexedByNumber: boolean;
   measured: boolean;
   iterated: boolean;
+  associativeIteration: boolean;
   defaultsToTable: boolean;
   disconnects: boolean;
 }
@@ -337,7 +338,7 @@ export interface UseSummary {
 export function emptyUseSummary(): UseSummary {
   return {
     fields: new Set(), fieldWrites: 0, instanceMethod: false, stringMethod: false, otherMethod: false, called: false,
-    indexedByNumber: false, measured: false, iterated: false, defaultsToTable: false, disconnects: false,
+    indexedByNumber: false, measured: false, iterated: false, associativeIteration: false, defaultsToTable: false, disconnects: false,
   };
 }
 
@@ -351,6 +352,8 @@ export function nameFromUses(uses: UseSummary): string | undefined {
   const instanceFields = [...fields].filter((field) => INSTANCE_PROPERTIES.has(field)).length;
   if (fields.has("ClassName") || (fields.has("Parent") && instanceFields >= 2) ||
       (fields.has("CFrame") && (fields.has("Position") || fields.has("Size")))) return "instance";
+  if (fields.has("currentElement") &&
+      (fields.has("hostObject") || fields.has("hostParent") || fields.has("hostKey"))) return "virtualNode";
   if (uses.stringMethod) return "text";
   if (uses.defaultsToTable) return "options";
   if (uses.called && fields.size === 0 && !uses.otherMethod) return "callback";

@@ -39,3 +39,63 @@ it('off mode emits no added types and preserves free globals during renaming',()
  expect(source).toContain('transform(score3)');
  expect(source).toContain('return score3, score2');
 });
+
+it('infers an exact boolean signature on the directly exported callable, not a private helper',()=>{
+ const cmp:Expression={kind:'binary',op:'==',left:ident('arg'),right:lit(7)};
+ const form=()=>fn([{kind:'return',values:[cmp]}]);
+ const source=(tail:Expression)=>printLuau(recoverFunctionEvidence(chunk([form(),{kind:'return',values:[tail]}])));
+ expect(source(ident('transform'))).toContain('transform(arg): boolean');
+ expect(source(call('transform',lit(7)))).not.toContain('): boolean');
+ const ast=chunk([form(),{kind:'return',values:[ident('transform')]}]);
+ expect(printLuau(recoverFunctionEvidence(ast,{typeAnnotations:'off'}))).not.toContain('): boolean');
+});
+
+it('recovers a neutral module table name from its own qualified category metadata without capturing names',()=>{
+  const source=(field:string,globals=false,native=false,keyed=false)=>printLuau(recoverFunctionEvidence(chunk([
+    {kind:'local',names:['category'],values:[call('enumValues',lit('Lifecycle.Status'),
+      {kind:'table',fields:[{value:lit('Active')},{value:lit('Suspended')}]} )]},
+    {kind:'local',names:['module'],values:[{kind:'table',fields:[keyed ? {key:lit(field),value:ident('category')} : {name:field,value:ident('category')}]}]},
+    {kind:'function-decl',local:false,name:'module.status',params:[],isVararg:false,body:block([
+      {kind:'return',values:[globals?ident('Lifecycle'):{kind:'property',object:ident('module'),name:field}]},
+    ])},
+    {kind:'return',values:[ident('module')]},
+  ]),native?{nativeLocalNames:new Set(['module'])}:{}));
+  expect(source('Status')).toContain('function Lifecycle.status()');
+  expect(source('Status')).toContain('return Lifecycle.Status');
+  expect(source('Status')).toContain('return Lifecycle\n');
+  expect(source('Status',false,false,true)).toContain('function Lifecycle.status()');
+  expect(source('Other')).toContain('function module.status()');
+  expect(source('Status',true)).toContain('function module.status()');
+  expect(source('Status',false,true)).toContain('function module.status()');
+});
+
+it('uses a consistent class label from every direct tostring exit without trusting mixed labels',()=>{
+ const expr=(right:string):Expression=>({kind:'if-expr',test:ident('ready'),consequent:lit('Widget<Idle>'),
+   branches:[],alternate:{kind:'binary',op:'..',left:lit(right),right:lit('Ready>')}});
+ const render=(right:string)=>printLuau(recoverFunctionEvidence(chunk([
+   {kind:'local',names:['module'],values:[{kind:'table',fields:[]}]},
+   {kind:'function-decl',name:'module:__tostring',local:false,params:[],isVararg:false,
+     body:block([{kind:'return',values:[expr(right)]}])},
+   {kind:'return',values:[ident('module')]},
+ ])));
+ expect(render('Widget<')).toContain('function Widget:__tostring()');
+ expect(render('Other<')).toContain('function module:__tostring()');
+});
+
+it('uses a returned table label only when its factory installs the exported class as metatable',()=>{
+ const object:Expression={kind:'table',fields:[]};
+ const label:Expression={kind:'function-expr',params:[],isVararg:false,
+   body:block([{kind:'return',values:[lit('Widget<Ready>')]}])};
+ const render=(meta:string)=>printLuau(recoverFunctionEvidence(chunk([
+   {kind:'local',names:['module'],values:[object]},
+   {kind:'function-decl',name:'module.new',local:false,params:[],isVararg:false,body:block([
+     {kind:'local',names:['value'],values:[object]},
+     {kind:'assign',targets:[{kind:'index',table:ident('value'),key:lit('__tostring')}],values:[label]},
+     {kind:'expression-stmt',expression:call('setmetatable',ident('value'),ident(meta))},
+     {kind:'return',values:[ident('value')]},
+   ])},
+   {kind:'return',values:[ident('module')]},
+ ])));
+ expect(render('module')).toContain('function Widget.new()');
+ expect(render('different')).toContain('function module.new()');
+});

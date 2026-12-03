@@ -296,7 +296,7 @@ export function recoverPrimitiveRegions(ast: Chunk, evidence: ReadonlySet<number
       if (immediate && (kind === 'function-expr' || kind === 'function-decl' || kind === 'block')) continue;
       if (Array.isArray(value)) pending.push(...value);
       else for (const [key, child] of Object.entries(value))
-        if (!['definition', 'debugDeclaration', 'closureIdentity', 'creationSite', 'evaluation'].includes(key)) pending.push(child);
+        if (!['definition', 'slotDefinitions', 'debugDeclaration', 'closureIdentity', 'creationSite', 'evaluation'].includes(key)) pending.push(child);
     }
     return result;
   }

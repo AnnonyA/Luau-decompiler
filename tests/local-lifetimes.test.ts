@@ -61,3 +61,13 @@ it.each(['global','effectful-prefix','mutable-callee'])('keeps argument timing w
  const output=boundLocalLifetimes(input);
  expect(analyzeBindings(output.body).bindings.length).toBeGreaterThanOrEqual(130);
 });
+it('does not retain a terminal callee alias when compaction is mandatory',()=>{
+ const callee:Statement={kind:'local',names:['factory'],values:[ident('loadFactory')],
+  definition:{prototypeId:0,pc:0,register:0,debugName:'factory'}};
+ const tail:Statement={kind:'return',values:[{kind:'call',callee:ident('factory'),args:[],open:false}]};
+ const simple=boundLocalLifetimes(chunk([callee,tail]));
+ expect(simple.body.statements).toEqual([callee,tail]);
+ const pressure=boundLocalLifetimes(chunk([...many().body.statements,callee,tail]),{foldSingleUseTemps:false});
+ expect(analyzeBindings(pressure.body).bindings.some(binding=>binding.name==='factory')).toBe(false);
+ expect(pressure.body.statements.at(-1)).toEqual({kind:'return',values:[{kind:'call',callee:ident('loadFactory'),args:[],open:false}]});
+});

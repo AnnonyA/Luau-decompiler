@@ -147,3 +147,18 @@ it('accounts for outer arguments that remain live during a nested argument call'
   args:[...Array.from({length:126},()=>lit(Math.PI)),inner],open:false}}];
  expect(rewrite(statements,{mathConstants:true})).toEqual(chunk(statements));
 });
+
+it('keeps linked private metatable construction but unfolds shared named module APIs',()=>{
+  const linked:Expression={kind:'function-expr',debugName:'__call',params:['receiver'],isVararg:true,
+    body:block([{kind:'return',values:[{kind:'vararg'}]}])};
+  const record:Expression={kind:'table',fields:[{name:'__call',value:linked},{name:'__mode',value:lit('kv')}]};
+  const returned: Statement={kind:'return',values:[{kind:'call',callee:ident('setmetatable'),args:[ident('object'),ident('meta')],open:false}]};
+  const statements:Statement[]=[local('meta',record),returned];
+  expect(rewrite([fn('make',statements)],{unfoldModuleTables:true})).toEqual(chunk([fn('make',statements)]));
+  // A shared record, even if its keys look like a metatable, is not the
+  // function-private one-shot argument whose original layout we preserve.
+  expect(rewrite(statements,{unfoldModuleTables:true}).body.statements).toHaveLength(4);
+  const moduleRecord:Expression={kind:'table',fields:[{name:'__call',value:linked},{name:'version',value:lit(2)}]};
+  const result=rewrite([local('Export',moduleRecord)],{unfoldModuleTables:true});
+  expect(result.body.statements).toHaveLength(3);
+});

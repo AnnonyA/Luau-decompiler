@@ -83,6 +83,8 @@ export function groupDebugDeclarations(body: Block): Block {
           ...a,
           names: [...a.names, ...b.names],
           values: [...a.values, ...b.values],
+          slotDefinitions: [...(a.slotDefinitions ?? a.names.map((_,i)=>i===0 ? a.definition : undefined)),
+            ...(b.slotDefinitions ?? b.names.map((_,i)=>i===0 ? b.definition : undefined))],
           ...(a.types || b.types ? {types: [...(a.types ?? a.names.map(() => undefined)), ...(b.types ?? b.names.map(() => undefined))]} : {}),
         };
       } else statements.push(statement);

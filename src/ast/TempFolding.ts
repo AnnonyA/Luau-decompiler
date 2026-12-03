@@ -16,6 +16,8 @@ export interface TempFoldingOptions {
    * parameters of an inlined helper occupy registers like declared locals;
    * once its call is restored they are argument expressions again. */
   argumentsOf?: ReadonlySet<string>;
+  /** A late proof may limit folding to a particular native scratch use. */
+  onlyProvenScratch?: (declaration: LocalDeclaration, consumer: Statement, read: Expression) => boolean;
 }
 
 /** Members of these tables are resolved when the chunk is loaded (GETIMPORT);
@@ -83,13 +85,15 @@ export function foldTemporaries(ast: Chunk, options: TempFoldingOptions = {}): C
     return !(binding.captured && binding.writes.length > 0);
   };
 
-  const foldable = (statement: Statement): { binding: LexicalBinding; value: Expression } | undefined => {
+  const foldable = (statement: Statement, consumer: Statement): { binding: LexicalBinding; value: Expression } | undefined => {
     if (statement.kind !== "local" || statement.names.length !== 1 || statement.values.length !== 1) return undefined;
     const binding = byDeclaration.get(statement);
     const value = statement.values[0]!;
     if (!binding || binding.captured || binding.writes.length > 0 || binding.reads.length !== 1) return undefined;
     if (binding.name === "_") return undefined;
-    if (options.argumentsOf ? !helperArguments.has(binding.reads[0]!.node) : sourceDeclared(statement, binding.name)) {
+    if (options.onlyProvenScratch
+      ? !options.onlyProvenScratch(statement, consumer, binding.reads[0]!.node)
+      : options.argumentsOf ? !helperArguments.has(binding.reads[0]!.node) : sourceDeclared(statement, binding.name)) {
       return undefined;
     }
     if (value.kind === "function-expr") return undefined;
@@ -109,27 +113,27 @@ export function foldTemporaries(ast: Chunk, options: TempFoldingOptions = {}): C
     let statements = block.statements;
     for (let round = 0; round < 8; round++) {
       const folded = foldRun(statements, foldable, stableIdentifier, isGlobal);
-      const absorbed = absorbFieldStores(folded, rebind);
+      const absorbed = options.onlyProvenScratch ? folded : absorbFieldStores(folded, rebind);
       const changed = absorbed.length !== statements.length;
       statements = absorbed;
       if (!changed) break;
     }
     return statements === block.statements ? block : { ...block, statements };
   });
-  return { ...ast, body: options.argumentsOf ? body : propagateLiterals(body, sourceDeclared) };
+  return { ...ast, body: options.argumentsOf || options.onlyProvenScratch ? body : propagateLiterals(body, sourceDeclared) };
 }
 
 function foldRun(
   statements: Statement[],
-  foldable: (statement: Statement) => { binding: LexicalBinding; value: Expression } | undefined,
+  foldable: (statement: Statement, consumer: Statement) => { binding: LexicalBinding; value: Expression } | undefined,
   stableIdentifier: (node: Expression & { kind: "identifier" }) => boolean,
   isGlobal: (node: Expression) => boolean,
 ): Statement[] {
   let out = statements;
   for (let index = out.length - 1; index > 0; index--) {
-    const candidate = foldable(out[index - 1]!);
-    if (!candidate) continue;
     const consumer = out[index]!;
+    const candidate = foldable(out[index - 1]!, consumer);
+    if (!candidate) continue;
     const read = candidate.binding.reads[0]!.node;
     const site = locate(consumer, read, stableIdentifier, isGlobal);
     if (!site || !site.ordered) continue;

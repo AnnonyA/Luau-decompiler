@@ -1,6 +1,6 @@
 import { analyzeBindings } from "../analysis/Bindings.js";
 import type { Block, Chunk, Expression, Statement } from "./Ast.js";
-import { countIdentifier, endsInExit, mapChildExpressions, mapStatementExpressions, rewriteBlocks } from "./AstWalk.js";
+import { countIdentifier, endsInExit, mapChildExpressions, mapStatementExpressions, rewriteBlocks, rewriteExpression } from "./AstWalk.js";
 
 export interface StructureOptions {
   ifExpressions: boolean;
@@ -45,9 +45,70 @@ export function recoverPrivateLogicalReturns(ast: Chunk): Chunk {
   const {captured, stableInputs, privateLocals, globals} = structuralBindings(ast);
   const refiner = new Refiner({ifExpressions: true, guards: false}, captured, stableInputs, privateLocals, globals);
   return {...ast, body: rewriteBlocks(ast.body, body => {
-    const statements = refiner.recoverLogicalReturn(body.statements);
+    const statements = refiner.recoverGuardedInitializers(refiner.recoverLogicalReturn(body.statements));
     return statements === body.statements ? body : {...body, statements};
   })};
+}
+
+/** A dead private cell can represent one returned boolean decision tree.
+ * Admit only terminal reads, exact owning writes, exhaustive leaves and boolean
+ * payloads; no call-produced value, closure or early exit is moved. */
+export function recoverPrivateBooleanSelections(ast:Chunk):Chunk {
+  const owners=new Map<Statement,ReturnType<typeof analyzeBindings>["bindings"][number]>();
+  for(const slot of analyzeBindings(ast.body).bindings){
+    if(slot.declaration.kind==="local"&&!slot.captured&&slot.reads.length>0&&slot.reads.length<=9&&slot.writes.length>=2)
+      owners.set(slot.declaration,slot);
+  }
+  if(!owners.size)return ast;
+  const known=(x:Expression,depth=0):boolean=>{
+    if(depth>9)return false;
+    if(x.kind==="if-expr")return known(x.consequent,depth+1)&&known(x.alternate,depth+1)&&x.branches.every(q=>known(q.value,depth+1));
+    if(x.kind==="paren")return known(x.expression,depth+1);
+    if(x.kind==="binary"&&(x.op==="and"||x.op==="or"))return known(x.left,depth+1)&&known(x.right,depth+1);
+    return booleanResult(x);
+  };
+  const body=rewriteBlocks(ast.body,b=>{
+    const [decl,select,ret]=b.statements.slice(-3);
+    if(decl?.kind!=="local"||decl.names.length!==1||decl.values.length||decl.definition?.debugName||
+       decl.debugDeclaration||decl.types?.some(Boolean)||select?.kind!=="if"||
+       !select.alternate||select.branches.length||ret?.kind!=="return"||ret.values.length!==1)return b;
+    const binding=owners.get(decl);
+    if(!binding)return b;
+    const reads=new Set(binding.reads.map(r=>r.node));
+    if(ret.values[0]?.kind!=="identifier"||!reads.delete(ret.values[0]))return b;
+    const writes=new Set(binding.writes.map(w=>w.node));
+    let budget=28;
+    function evaluate(nodes:readonly Statement[],incoming?:Expression):Expression|undefined{
+      if(--budget<0||nodes.length>2)return undefined;
+      let value=incoming;
+      for(const s of nodes){
+        if(s.kind==="assign"&&s.targets.length===1&&s.targets[0]?.kind==="identifier"&&writes.delete(s.targets[0])&&
+           s.values.length===1&&known(s.values[0]!)&&!containsFunction(s.values[0]!)){
+          // A fallthrough may only carry a literal, not a deferred lookup
+          // or call that originally ran before the following condition.
+          if(s!==nodes.at(-1)&&s.values[0]!.kind!=="literal"&&nodes.at(-1)?.kind!=="return")return undefined;
+          value=s.values[0];
+        }else if(s.kind==="return"&&s===nodes.at(-1)&&s.values.length===1&&s.values[0]?.kind==="identifier"&&reads.delete(s.values[0])&&value){
+          return value;
+        }else if(s.kind==="if"&&!s.branches.length&&s===nodes.at(-1)&&
+                 !containsFunction(s.test)&&(value===undefined||value.kind==="literal")){
+          const yes=evaluate(s.consequent.statements,value);
+          const no=s.alternate?evaluate(s.alternate.statements,value):value;
+          if(!yes||!no)return undefined;
+          if(known(s.test)&&no.kind==="literal"&&typeof no.value==="boolean"){
+            value=no.value?disjunction(negateTest(s.test),yes):conjunction(s.test,yes);
+          }else{
+            value=simplifyExpression({kind:"if-expr",test:s.test,consequent:yes,branches:[],alternate:no});
+          }
+        }else return undefined;
+      }
+      return value;
+    }
+    const value=evaluate([select]);
+    if(!value||writes.size||reads.size)return b;
+    return {...b,statements:[...b.statements.slice(0,-3),{...ret,values:[value]}]};
+  });
+  return body===ast.body?ast:{...ast,body};
 }
 
 function structuralBindings(ast: Chunk) {
@@ -161,7 +222,7 @@ class Refiner {
     const value = simplifyExpression(mapped);
     if (value.kind !== "if-expr" || value.branches.length !== 0) return value;
 
-    return this.shortCircuitValue(value.test, value.consequent, value.alternate) ?? value;
+    return value.nativeExplicitChoice ? value : this.shortCircuitValue(value.test, value.consequent, value.alternate) ?? value;
   }
 
   private shortCircuitValue(test: Expression, yes: Expression, no: Expression): Expression | undefined {
@@ -259,6 +320,44 @@ class Refiner {
     return undefined;
   }
 
+  recoverGuardedInitializers(statements: Statement[]): Statement[] {
+    let out = statements;
+    for (let index = 0; index < statements.length;) {
+      const previous = statements[index]!, statement = statements[index + 1];
+      // A private boolean initializer can absorb the compiler's two-stage
+      // selection, but do not inline it into its downstream call: callee lookup
+      // (including a global __index hook) must still occur after both predicates.
+      if (previous.kind === "local" && previous.names.length === 1 &&
+          previous.values.length === 1 && previous.values[0]!.kind === "literal" &&
+          typeof previous.values[0]!.value === "boolean" && isGuard(statement) &&
+          statement.consequent.statements.length === 2 && this.privateLocals.has(previous)) {
+        const name = previous.names[0]!;
+        const [reset, inner] = statement.consequent.statements;
+        const resetValue = reset?.kind === "assign" ? singleStore(reset) : undefined;
+        if (resetValue?.name === name && resetValue.value.kind === "literal" && resetValue.value.value === false &&
+            isGuard(inner) && inner.consequent.statements.length === 1) {
+          const final = inner.consequent.statements[0];
+          const assigned = final?.kind === "assign" ? singleStore(final) : undefined;
+          const safe = (expr: Expression) => !containsFunction(expr) && countIdentifier(expr, name) === 0;
+          if (assigned?.name === name && booleanResult(statement.test) && booleanResult(inner.test) &&
+              safe(statement.test) && safe(inner.test) && safe(assigned.value)) {
+            const tail: Expression = isPack(assigned.value) ? {kind:"paren",expression:assigned.value} : assigned.value;
+            const innerValue = conjunction(inner.test,tail);
+            const value = previous.values[0]!.value ? disjunction(negateTest(statement.test),innerValue)
+              : conjunction(statement.test,innerValue);
+            if (out === statements) out = statements.slice(0,index);
+            out.push(withStoredValue(previous,value));
+            index += 2;
+            continue;
+          }
+        }
+      }
+      if (out !== statements) out.push(previous);
+      index++;
+    }
+    return out;
+  }
+
   /** A private result cell used only by terminal truthiness guards can be the
    * value of `and`/`or`. Each intermediate input must remain rooted by another
    * unchanged parameter, or have a proved primitive result; private alone is insufficient
@@ -326,6 +425,53 @@ class Refiner {
         }
         return undefined;
       };
+      // Independent boolean guard tests may reset a private cell to false
+      // before entering a nested test. Splice only exact false fallbacks:
+      // an arbitrary truthiness test could produce nil instead of false.
+      const isFalse = (expr: Expression): boolean => expr.kind === "literal" && expr.value === false;
+      let falseBudget = 16;
+      const falseArm = (body: readonly Statement[]): Expression | undefined => {
+        if (--falseBudget < 0 || !body.length) return undefined;
+        const first = body[0]!;
+        const assigned = first.kind === "assign" ? singleStore(first) : undefined;
+        if (assigned?.name === name && safe(assigned.value)) {
+          if (body.length === 1) return scalar(assigned.value);
+          return isFalse(assigned.value) ? falseArm(body.slice(1)) : undefined;
+        }
+        if (body.length !== 1 || !isGuard(first) || !safe(first.test) || !booleanResult(first.test)) return undefined;
+        const right = falseArm(first.consequent.statements);
+        return right && conjunction(first.test, right);
+      };
+      if (isFalse(declaration.values[0]!) && returnsCell(statements.at(-1)) &&
+          isGuard(statements[index + 1])) {
+        const value = falseArm(statements.slice(index + 1, -1));
+        if (value) return [...statements.slice(0, index), {kind: "return", values: [value]}];
+      }
+      // Some compiler layouts return a staged boolean on each independent
+      // guard, then assign the final value. The staged cell holds primitives
+      // only, and each predicate still runs once in the same short-circuit
+      // order; the tail retains assignment's single-result adjustment.
+      const start = declaration.values[0]!;
+      if (start.kind === "literal" && typeof start.value === "boolean" && returnsCell(statements.at(-1))) {
+        const guards: Array<{test: Expression; value: boolean}> = [];
+        let staged = start.value, at = index + 1;
+        for (; at + 1 < statements.length - 1 && guards.length < 8; at += 2) {
+          const guard = statements[at], next = statements[at + 1];
+          const store = next?.kind === "assign" ? singleStore(next) : undefined;
+          if (!isGuard(guard) || guard.consequent.statements.length !== 1 ||
+              !returnsCell(guard.consequent.statements[0]) || !safe(guard.test) ||
+              (staged && !booleanResult(guard.test)) || store?.name !== name || !safe(store.value)) break;
+          guards.push({test: guard.test, value: staged});
+          if (at + 1 === statements.length - 2 && guards.length >= 2) {
+            const result = guards.reduceRight((tail, guard) => guard.value
+              ? disjunction(guard.test, tail)
+              : conjunction(simplifyExpression({kind: "unary", op: "not", argument: guard.test}), tail), scalar(store.value));
+            return [...statements.slice(0, index), {kind: "return", values: [result]}];
+          }
+          if (store.value.kind !== "literal" || typeof store.value.value !== "boolean") break;
+          staged = store.value.value;
+        }
+      }
       const value = logical(statements.slice(index + 1), declaration.values[0]!);
       if (value) return [...statements.slice(0, index), {kind: "return", values: [value]}];
       // A complex remaining tail need not prevent joining a proved primitive
@@ -475,6 +621,15 @@ function booleanValue(expression: Expression, depth = 0): boolean {
  * object. Comparisons and `not` return booleans even when operands invoke a
  * metamethod. For `left and primitive`, a skipped right side returns only nil
  * or false; a selected right side has the proved primitive result. */
+function booleanResult(expr: Expression, depth = 0): boolean {
+  if (depth > 32) return false;
+  if (expr.kind === "paren") return booleanResult(expr.expression, depth + 1);
+  if (expr.kind === "literal") return typeof expr.value === "boolean";
+  if (expr.kind === "unary") return expr.op === "not";
+  return expr.kind === "binary" && (["==", "~=", "<", "<=", ">", ">="].includes(expr.op) ||
+    ((expr.op === "and" || expr.op === "or") && booleanResult(expr.left, depth + 1) && booleanResult(expr.right, depth + 1)));
+}
+
 function primitiveValue(expression: Expression, depth = 0): boolean {
   if (depth >= 32) return false;
   if (expression.kind === "literal" || booleanValue(expression, depth)) return true;
@@ -497,6 +652,57 @@ function isPack(expression: Expression): boolean {
 
 /** Negate a test. Only truthiness is observed, so `not not x` is `x` and
  * De Morgan applies; ordering comparisons keep an explicit `not` (NaN). */
+/** A scalar fallback can be reached from both the outer false edge
+ * and a false/nil first choice. Keep the one native call at that shared
+ * destination after both short-circuit decisions. */
+export function recoverSharedScalarFallbacks(ast:Chunk):Chunk {
+  const rewrite=(value:Expression):Expression=>{
+    // A comparison reached by both guards is one original evaluation. Keep
+    // the existing short-circuit order; do not merge independently authored
+    // equality operations, which can call an observable metamethod.
+
+    if(value.kind==="if-expr"&&!value.branches.length&&value.consequent.kind==="binary"&&value.consequent.op==="and"){
+      const a=value.consequent.right,b=value.alternate;
+      if(a.kind==="binary"&&b.kind==="binary"&&a.op==="=="&&b.op===a.op&&a.comparisonSite&&b.comparisonSite&&
+         a.comparisonSite.ownerProtoId===b.comparisonSite.ownerProtoId&&a.comparisonSite.pc===b.comparisonSite.pc&&
+         a.left.kind==="identifier"&&b.left.kind==="identifier"&&a.left.name===b.left.name&&
+         a.right.kind==="identifier"&&b.right.kind==="identifier"&&a.right.name===b.right.name)
+        return conjunction(disjunction(negateTest(value.test),value.consequent.left),b);
+    }
+    if(value.kind!=="if-expr"||value.branches.length||
+      value.consequent.kind!=="binary"||value.consequent.op!=="or"||
+      !matchesCommonScalarFallback(value.consequent.right,value.alternate))return value;
+    return disjunction(conjunction(value.test,value.consequent.left),value.alternate);
+  };
+  const body=rewriteBlocks(ast.body,b=>{
+    const statements=b.statements.map(s=>mapStatementExpressions(s,e=>rewriteExpression(e,rewrite)));
+    return statements.every((s,i)=>s===b.statements[i])?b:{...b,statements};
+  });
+  return body===ast.body?ast:{...ast,body};
+}
+
+/** Exact same native call site and presentation on both reconstructed
+ * edges. Do not merge two source calls with different boundaries merely
+ * because their names, arguments, or running effects happen to match. */
+function matchesCommonScalarFallback(a:Expression,b:Expression):boolean {
+  if ((a.kind!=="call"&&a.kind!=="method-call")||a.kind!==b.kind||
+      (b.kind!=="call"&&b.kind!=="method-call")||!a.evaluation||!b.evaluation||
+      a.evaluation.ownerProtoId!==b.evaluation.ownerProtoId||a.evaluation.pc!==b.evaluation.pc||
+      containsFunction(a)||containsFunction(b)) return false;
+  const pairs:Array<[unknown,unknown]>=[[a,b]];
+  let budget=512;
+  while(pairs.length&&budget-->0){
+    const [x,y]=pairs.pop()!;
+    if(Object.is(x,y))continue;
+    if(!x||!y||typeof x!=="object"||typeof y!=="object"||Array.isArray(x)!==Array.isArray(y))return false;
+    const a=x as Record<string,unknown>,b=y as Record<string,unknown>;
+    const keys=Object.keys(a);
+    if(keys.length!==Object.keys(b).length||keys.some(key=>!Object.hasOwn(b,key)))return false;
+    for(const key of keys)pairs.push([a[key],b[key]]);
+  }
+  return pairs.length===0;
+}
+
 export function negateTest(expression: Expression): Expression {
   if (expression.kind === "unary" && expression.op === "not") return expression.argument;
   if (expression.kind === "paren") return negateTest(expression.expression);

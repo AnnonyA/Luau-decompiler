@@ -138,3 +138,80 @@ for (const entry of manifest.entries) {
     expect([...analyzeBindings(result.ast.body).globals].sort()).toEqual(["debug", "print", "select", "setmetatable", "table", "tostring"]);
   });
 }
+
+it("recovers nested boolean guards with an exact false fallback and one final result", () => {
+  const asBoolean = (name: string):Expression => ({kind:"unary", op:"not", argument:ident(name)});
+  const subject = [local("result",lit(false)),guard(asBoolean("first"),[
+    assign(lit(false)), guard(asBoolean("second"),[assign(call("produce"))]),
+  ]),ret(ident("result"))];
+  const ast = recoverPrivateLogicalReturns(chunk([fn(subject)]));
+  const body = (ast.body.statements[0] as Extract<Statement,{kind:"function-decl"}>).body.statements;
+  expect(body).toHaveLength(1);
+  for (const first of [null,true]) for (const second of [null,true]) {
+    let calls = 0;
+    const result = evaluate((body[0] as Extract<Statement,{kind:"return"}>).values[0]!,
+      {first,second,produce:() => { calls++; return [null,22,44]; }});
+    expect(result).toBe(first || second ? false : null);
+    expect(calls).toBe(first || second ? 0 : 1);
+  }
+});
+
+it("does not substitute nil for false or remove a captured cell behind a boolean guard", () => {
+  const cmp: Expression = {kind:"binary",op:"==",left:ident("first"),right:lit(7)};
+  for (const prefix of [[],[{kind:"function-decl",name:"inspect",local:true,params:[],isVararg:false,
+    body:block([ret(ident("result"))])} as Statement]]) {
+    const test = prefix.length ? cmp : ident("first");
+    const subject = [local("result",lit(false)),...prefix,guard(test,[assign(call("produce"))]),ret(ident("result"))];
+    expect(printLuau(recoverPrivateLogicalReturns(chunk([fn(subject)])))).toContain("local result");
+  }
+});
+
+it("absorbs a two-stage boolean selection into its private initializer without moving consumer lookup", () => {
+  const compare = (name: string):Expression => ({kind:"binary",op:"==",left:call(name),right:lit(1)});
+  const subject = [local("result",lit(true)),guard(compare("first"),[
+    assign(lit(false)),guard(compare("second"),[assign(call("produce"))]),
+  ]),{kind:"expression-stmt",expression:{kind:"call",callee:ident("consume"),args:[ident("result")],open:false}} as Statement];
+  const result = cleanupAst(chunk([fn(subject)]),defaultCleanupOptions({}));
+  const source = printLuau(result);
+  const guarded = /local (\w+)\s*=\s*first\(\) ~= 1 or second\(\) == 1 and \(?produce\(\)\)?/.exec(source);
+  expect(guarded).not.toBeNull();
+  const use = `consume(${guarded![1]})`;
+  expect(source).toContain(use);
+  expect(source.indexOf('first()')).toBeLessThan(source.indexOf(use));
+});
+
+it("reconstructs staged boolean exits with a scalar tail without advancing its effects", () => {
+  const not = (value: Expression): Expression => ({kind:"unary",op:"not",argument:value});
+  const subject = [local("result",lit(true)),guard(not(call("firstEffect")),[ret(ident("result"))]),
+    assign(lit(false)),guard(call("secondEffect"),[ret(ident("result"))]),
+    assign(call("produce")),ret(ident("result"))];
+  const ast = recoverPrivateLogicalReturns(chunk([fn(subject)]));
+  const body = (ast.body.statements[0] as Extract<Statement,{kind:"function-decl"}>).body.statements;
+  expect(body).toHaveLength(1);
+  const expression = (body[0] as Extract<Statement,{kind:"return"}>).values[0]!;
+  for (const first of [true,false,null]) for (const second of [true,false,null]) {
+    const calls:string[]=[];
+    expect(evaluate(expression,{
+      firstEffect:() => (calls.push("first"),[first]),
+      secondEffect:() => (calls.push("second"),[second]),
+      produce:() => (calls.push("final"),[null,23,42]),
+    })).toBe(!first ? true : second ? false : null);
+    expect(calls).toEqual(!first ? ["first"] : second ? ["first","second"] : ["first","second","final"]);
+  }
+  const control = subject.slice();
+  control[1] = guard(call("firstEffect"),[ret(ident("result"))]);
+  expect(printLuau(recoverPrivateLogicalReturns(chunk([fn(control)])))).toContain("local result");
+});
+
+it("does not turn a false staged return into nil while negating a truthiness test", () => {
+  const not = (value: Expression): Expression => ({kind:"unary",op:"not",argument:value});
+  const subject = [local("result",lit(true)),guard(not(call("firstEffect")),[ret(ident("result"))]),
+    assign(lit(false)),guard(not(call("secondEffect")),[ret(ident("result"))]),
+    assign(call("produce")),ret(ident("result"))];
+  const result = recoverPrivateLogicalReturns(chunk([fn(subject)]));
+  const body = (result.body.statements[0] as Extract<Statement,{kind:"function-decl"}>).body.statements;
+  expect(body).toHaveLength(1);
+  const expr = (body[0] as Extract<Statement,{kind:"return"}>).values[0]!;
+  expect(evaluate(expr,{firstEffect:()=>[true],secondEffect:()=>[null],
+    produce:()=>{throw new Error("false guard must suppress final call");}})).toBe(false);
+});

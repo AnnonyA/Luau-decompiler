@@ -42,3 +42,25 @@ it('does not rename a function from a later fallback assignment to its binding',
   expect(source).toContain('result = record.Status or 0');
   expect(source).toContain('return result');
 });
+it('names a stripped parameter as an array only for standard sequential iteration',()=>{
+  const iterators:Expression[]=[{kind:'call',callee:ident('ipairs'),args:[ident('arg0')],open:false}];
+  const body:Statement[]=[{kind:'generic-for',names:['_','value'],iterators,body:block([])}];
+  function source(params:string[]) {
+    return printLuau(inferHumanNames(chunk([{kind:'function-decl',local:true,name:'visit',params,
+      isVararg:false,body:block(body)}])));
+  }
+  expect(source(['arg0'])).toContain('visit(array)');
+  expect(source(['arg0','ipairs'])).toContain('visit(items,');
+});
+
+it('labels standard key-and-value traversal without overwriting stronger array or native-name evidence',()=>{
+  const iterators:Expression[]=[{kind:'call',callee:ident('pairs'),args:[ident('arg0')],open:false}];
+  const make=(key:string):Statement=>({kind:'generic-for',names:[key,'value'],iterators,body:block([])});
+  const wrapper=(params:string[],body:Statement[])=>chunk([{kind:'function-decl',local:true,name:'iterate',params,
+    isVararg:false,body:block(body)}]);
+  const source=(params:string[],key:string)=>printLuau(inferHumanNames(wrapper(params,[make(key)])));
+  expect(source(['arg0'],'key')).toContain('iterate(dictionary)');
+  expect(source(['arg0','pairs'],'key')).toContain('iterate(items,');
+  expect(source(['arg0'],'_')).toContain('iterate(items)');
+  expect(printLuau(inferHumanNames(wrapper(['arg0'],[make('key')]),{debugNames:new Set(['arg0'])}))).toContain('iterate(arg0)');
+});
