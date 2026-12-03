@@ -15,7 +15,7 @@ it('pins the two profiles of the first-argument contrast',()=>{
   }
 });
 
-it.each([0,2])('does not move a predicate across a fresh global callee lookup at O%d',opt=>{
+it.each([0,2])('preserves native predicate and callee lookup order at O%d',opt=>{
   const r=decompile(read(`O${opt}g2.luauc`),{opcodeEncoding:'official'});
   if(!r.ok)throw Error(r.error);
   expect(r.validation).toEqual([]);
@@ -24,7 +24,9 @@ it.each([0,2])('does not move a predicate across a fresh global callee lookup at
     expect(r.source).toContain('(assert)(type(second) == "string", "bad second argument")');
     expect(r.source).not.toContain('local result');
   } else {
-    expect(r.source).toContain('assert(result, "bad first argument")');
+    expect(r.source).toContain('assert(type(first) == "number", "bad first argument")');
+    expect(r.source).toContain('assert(type(second) == "string", "bad second argument")');
+    expect(r.source).not.toContain('local result');
   }
 
   const vm=process.env.LUVEX_NATIVE_LUAU;
@@ -56,6 +58,7 @@ check(false, "visible second argument")`);
     };
     const expected=run(read('original.luau').toString());
     if(opt===0) expect(expected).toMatch(/^lookup\tassert\nlookup\ttype\n/);
+    else expect(expected).toMatch(/^lookup\ttype\ntype\tfalse\nlookup\tassert\n/);
     expect(expected).toContain('check\tfalse\tbad first argument');
     expect(expected).toContain('check\ttrue\tbad second argument');
     expect(run(r.source)).toBe(expected);
