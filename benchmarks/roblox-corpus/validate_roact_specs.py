@@ -10,7 +10,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 PROFILES = ("O0g1", "O0g2", "O1g1", "O1g2", "O2g1", "O2g2")
-SUMMARY = b"OBS\troact.spec.summary\t5\t31\t163\t0\t360\t6"
+SUMMARY = b"OBS\troact.spec.summary\t5\t39\t199\t0\t464\t6"
 LINE_SENSITIVE = (
     b'OBS\troact.spec.assertion\t7\t"src/createElement.spec"\t'
     b'" / should have a `source` member if elementTracing is set"\t"type"',
@@ -65,7 +65,7 @@ def replay(report, directory, compiler, host, save=None):
     if rows.keys() != {(p, f) for p in PROFILES for f in files}:
         raise ValueError("missing or unexpected profile artifacts")
     specs = [f.removesuffix(".lua") for f in locked["specs"]]
-    if len(specs) != 31 or not {"roact/" + f + ".lua" for f in specs}.issubset(files):
+    if len(specs) != 39 or not {"roact/" + f + ".lua" for f in specs}.issubset(files):
         raise ValueError("invalid locked Roact spec list")
     runtime = (HERE / "runtime.luau").read_text()
     tests = (HERE / "heldouts" / "upstream-roact-specs.luau").read_text()
@@ -101,11 +101,11 @@ def replay(report, directory, compiler, host, save=None):
             coverage = {line[8:].decode() for line in lines if line.startswith(b"COVERED\t")}
             assertions = sum(line.startswith(b"OBS\troact.spec.assertion\t") for line in lines)
             cases = sum(line.startswith(b"OBS\troact.spec.case\t") for line in lines)
-            if (lines.count(SUMMARY) != 1 or lines[-1:] != [b"DONE"] or assertions != 360 or cases != 163 or
+            if (lines.count(SUMMARY) != 1 or lines[-1:] != [b"DONE"] or assertions != 464 or cases != 199 or
                     sum(line.startswith(b"OBS\troact.spec.skipped\t") for line in lines) != 6
                     or not {"roact/" + f + ".lua" for f in specs}.issubset(coverage) or not coverage.issubset(files)):
                 raise ValueError(f"{profile}: incomplete Roact case/assertion trace or module coverage")
-            out[profile] = {"suites": 31, "cases": cases, "skipped": 6, "assertions": assertions,
+            out[profile] = {"suites": 39, "cases": cases, "skipped": 6, "assertions": assertions,
                             "loaded": len(coverage), "source_line_offsets_compared": True,
                             "original_stdout_sha256": digest(traces[0][0]),
                             "rebuilt_stdout_sha256": digest(traces[1][0]),
