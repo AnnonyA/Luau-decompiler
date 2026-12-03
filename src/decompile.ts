@@ -1,3 +1,4 @@
+import { recoverInlineNativeCallees } from "./reconstruct/InlineNativeCallees.js";
 import { recoverPrivateParallelSwaps } from "./reconstruct/PrivateParallelSwaps.js";
 import {reconcileWrittenLocalTypes} from "./reconstruct/InferredLocalTypes.js";
 import {recoverNativeTailCompound} from "./reconstruct/NativeTailCompound.js";
@@ -217,7 +218,9 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       roles = recoverInterpolationParameterNames(roles, debugNames);
       roles = recoverQualifiedModuleNames(roles, debugNames);
     }
-    const swaps = options.foldSingleUseTemps === false ? roles : recoverPrivateParallelSwaps(roles);
+    const callees = options.foldSingleUseTemps === false ? roles
+      : recoverInlineNativeCallees(roles, reconstructionModule, decoded.module);
+    const swaps = options.foldSingleUseTemps === false ? callees : recoverPrivateParallelSwaps(callees);
     const defaults = options.ifExpressions === false ? swaps : recoverScalarDefaultValues(swaps);
     const guarded = options.earlyContinue === false ? defaults : removeImpossibleLoopGuards(defaults);
     const structured = recoverCommonTerminalTails(guarded);
