@@ -266,3 +266,16 @@ Across these three replays, all 42 pinned Roact spec modules load.
 There are 249 passing cases and 627 assertions per profile, with six
 upstream skips reported separately. The original 39-module and two-module
 replays are unchanged and this optional coverage does not change scoring.
+
+### Optional server Comm middleware matrix
+
+Run the pinned server module with no middleware, inbound only, outbound
+only, and both. The independent traces verify flag and middleware order,
+raw callback identity, open argument and return packs with nil, early
+denial, and exception identity. RemoteFunction behavior is exercised in the
+headless host, not over a Roblox connection.
+
+```sh
+python3 benchmarks/roblox-corpus/validate_comm_middleware.py --server-matrix \
+  --results RESULTS.json --compiler LUAU_COMPILE --host CORPUS_HOST
+```

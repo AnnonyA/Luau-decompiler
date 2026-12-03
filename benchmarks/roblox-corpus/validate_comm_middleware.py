@@ -26,6 +26,8 @@ def main():
     parser.add_argument("--results", type=Path, required=True, help="clean, sealed corpus results.json")
     parser.add_argument("--compiler", type=Path, required=True, help="compiler recorded by the corpus result")
     parser.add_argument("--host", type=Path, required=True, help="native corpus host")
+    parser.add_argument("--server-matrix", action="store_true",
+                        help="replay all four server middleware combinations")
     args = parser.parse_args()
     results, compiler, host = (x.resolve() for x in (args.results, args.compiler, args.host))
     manifest = json.loads(results.read_text())
@@ -44,8 +46,12 @@ def main():
         parser.error("incomplete fixed profile inventory")
     files = "{" + ",".join(json.dumps(x) for x in inventory) + "}"
     aliases = "{" + ",".join("{" + ",".join(json.dumps(x) for x in alias) + "}" for alias in ALIASES) + "}"
+    fixture = "server-comm-matrix.luau" if args.server_matrix else "comm.luau"
+    expected_labels = ("comm-matrix.flags", "comm-matrix.raw", "comm-matrix.inbound",
+                       "comm-matrix.outbound", "comm-matrix.both", "comm-matrix.denied",
+                       "comm-matrix.throws") if args.server_matrix else tuple("comm."+label for label in LABELS)
     contents = ("local run = (function()\n" + (HERE / "runtime.luau").read_text() + "\nend)()\n"
-                "local scenario = (function()\n" + (HERE / "heldouts/comm.luau").read_text() + "\nend)()\n"
+                "local scenario = (function()\n" + (HERE / "heldouts" / fixture).read_text() + "\nend)()\n"
                 f'run({files}, scenario, "rbxutil", {aliases})\n')
     verified = []
     with tempfile.TemporaryDirectory(prefix="comm-middleware-heldout-") as temp:
@@ -68,12 +74,14 @@ def main():
             lines = stdout.decode().splitlines()
             labels = tuple(line.split("\t")[1] for line in lines if line.startswith("OBS\t"))
             covered = sorted(line.split("\t", 1)[1] for line in lines if line.startswith("COVERED\t"))
-            if (results_by_side[0] != results_by_side[1] or labels != tuple("comm." + label for label in LABELS)
+            if (results_by_side[0] != results_by_side[1] or labels != expected_labels
                 or covered != inventory or not lines or lines[-1] != "DONE"):
                 raise RuntimeError(f"{profile}: incomplete or differing split-realm trace")
             verified.append({"profile": profile, "trace_sha256": sha(stdout),
                              "observations": len(labels), "modules_executed": len(covered)})
-    print(json.dumps({"scope": "headless Comm middleware mock, outside frozen corpus scoring",
+    scope = "four-mode server Comm middleware mock, outside frozen corpus scoring" if args.server_matrix else \
+        "headless Comm middleware mock, outside frozen corpus scoring"
+    print(json.dumps({"scope": scope,
                       "engine": manifest["engine_base_commit"], "profiles": verified}, indent=2))
 
 
