@@ -34,7 +34,7 @@ export function recoverNativeSharedCallTails(ast:Chunk, normalized:BytecodeModul
     const origin=normalizedStep?.originalPc??normalizedStep?.pc;
     return raw.prototypes[id]?.instructions.find(i=>i.pc===origin);
   };
-  function equalTail(a:readonly Statement[],b:readonly Statement[],id:number,wantClosure=true,minCalls=3):boolean{
+  function equalTail(a:readonly Statement[],b:readonly Statement[],id:number,wantClosure=true,minCalls=3,oneIterator=false):boolean{
     const aliases=new Map<LexicalBinding,LexicalBinding>(),inverse=new Set<LexicalBinding>();
     let fuel=1500;
     const editions={calls:0,closures:0};
@@ -44,7 +44,7 @@ export function recoverNativeSharedCallTails(ast:Chunk, normalized:BytecodeModul
       if(x===null||y===null||typeof x!=="object"||typeof y!=="object")return Object.is(x,y);
       const l=x as Record<string,unknown>,r=y as Record<string,unknown>;
       if(l.kind!==r.kind||l.syntheticLoopTail||r.syntheticLoopTail||
-        ["function-decl","for","numeric-for","generic-for","while","repeat"].includes(String(l.kind)))return false;
+        (["function-decl","for","numeric-for","while","repeat"].includes(String(l.kind))||l.kind==="generic-for"&&!oneIterator))return false;
       if(l.kind==="identifier"){
         const aa=references.get(l),bb=references.get(r);
         if(aa===null||bb===null)return false;
@@ -66,7 +66,7 @@ export function recoverNativeSharedCallTails(ast:Chunk, normalized:BytecodeModul
         editions.closures++;
       }
       const keys=new Set([...Object.keys(l),...Object.keys(r)]);
-      if(l.kind==="local"){
+      if(l.kind==="local"||l.kind==="generic-for"){
         const aa=declarations.get(l),bb=declarations.get(r);
         if(!aa||!bb||aa.length!==bb.length)return false;
         for(const [i,c] of aa.entries()){
@@ -329,5 +329,50 @@ export function recoverNativeSharedCallTails(ast:Chunk, normalized:BytecodeModul
     });
     return changed?{...b,statements}:b;
   });
-  return restoredEffects===ast.body?ast:{...ast,body:restoredEffects};
+  // A shared open-argument terminal call can follow either a direct
+  // cleanup call or the inlined generic iterator in optimized bytecode.
+  // Keep the iterator packet, the state write, and the entire argument pack.
+  const sharedVarargs=rewriteBlocks(restoredEffects,b=>{
+    let changed=false;
+    const statements=b.statements.map(outer=>{
+      if(outer.kind!=="if"||outer.branches.length||outer.consequent.statements.length!==1||
+        outer.test.kind!=="binary"||outer.test.op!=="~="||outer.alternate?.statements.length!==3)return outer;
+      const [inner]=outer.consequent.statements;
+      if(inner?.kind!=="if"||inner.branches.length||inner.alternate||inner.test.kind!=="binary"||
+        inner.test.op!=="<"||inner.consequent.statements.length!==3)return outer;
+      const [cleanup,flag,open]=outer.alternate.statements;
+      if(flag?.kind!=="assign"||flag.targets.length!==1||flag.targets[0]?.kind!=="identifier"||
+        flag.values.length!==1||flag.values[0]?.kind!=="literal"||flag.values[0].value!==true||
+        open?.kind!=="expression-stmt"||open.expression.kind!=="call"||
+        open.expression.args.length!==1||open.expression.args[0]?.kind!=="vararg")return outer;
+      const ev=open.expression.evaluation;
+      if(!ev)return outer;
+      const owner=ev.ownerProtoId,native=rawStep(owner,ev.pc),p=raw.prototypes[owner];
+      const at=p?.instructions.findIndex(i=>i===native)??-1;
+      if(at<3||!p||native?.call?.argumentCount!=="multret"||native.call.resultCount!==0||
+        p.instructions[at-1]?.opcode!==Opcode.GETVARARGS||p.instructions[at-1]?.a!==native.a+1||
+        p.instructions[at-2]?.opcode!==Opcode.GETUPVAL)return outer;
+      if(cleanup?.kind==="generic-for"){
+        const [iter]=cleanup.iterators, [effect]=cleanup.body.statements;
+        if(cleanup.names.length!==2||cleanup.iterators.length!==1||iter?.kind!=="call"||
+          cleanup.body.statements.length!==1||effect?.kind!=="expression-stmt"||
+          effect.expression.kind!=="method-call"||effect.expression.args.length!==0)return outer;
+        const ie=iter.evaluation, ce=effect.expression.evaluation;
+        if(ie?.ownerProtoId!==owner||ce?.ownerProtoId!==owner)return outer;
+        const i=rawStep(owner,ie.pc), c=rawStep(owner,ce.pc);
+        const idx=p.instructions.findIndex(q=>q===i);
+        const begin=p.instructions[idx+1];
+        const step=p.instructions.find(q=>q.pc===begin?.jumpTarget);
+        if(idx<0||i?.call?.resultCount!==3||c?.call?.resultCount!==0||
+          (begin?.opcode!==Opcode.FORGPREP&&begin?.opcode!==Opcode.FORGPREP_INEXT&&begin?.opcode!==Opcode.FORGPREP_NEXT)||
+          step?.opcode!==Opcode.FORGLOOP||step.a!==i.a||!c||c.pc>=step.pc||c.pc<=begin.pc)return outer;
+      }else if(cleanup?.kind!=="expression-stmt"||!isCall(cleanup.expression)||cleanup.expression.args.length)return outer;
+      if(!equalTail(outer.alternate.statements,inner.consequent.statements,owner,false,2,true))return outer;
+      changed=true;
+      return {...outer,test:{kind:"binary" as const,op:"or" as const,left:inverse(outer.test),right:inner.test},
+        consequent:outer.alternate,alternate:undefined};
+    });
+    return changed?{...b,statements}:b;
+  });
+  return sharedVarargs===ast.body?ast:{...ast,body:sharedVarargs};
 }
