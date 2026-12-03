@@ -1,3 +1,4 @@
+import { recoverNativeBranchReturnSelect } from "./reconstruct/NativeBranchReturnSelect.js";
 import { recoverPromiseRoleNames } from "./reconstruct/PromiseRoleNames.js";
 import { recoverLifecycleScopeNames } from "./reconstruct/LifecycleScopeNames.js";
 import { recoverLifecycleDestructorNames } from "./reconstruct/LifecycleDestructorNames.js";
@@ -264,7 +265,10 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     }
     if (!options.nameCasing || options.nameCasing === "preserve") ast = restoreReturnedNativeRecordName(ast, reconstructionModule, decoded.module);
     ast = recoverNativeTailCompound(ast, reconstructionModule, decoded.module);
-    if (options.ifExpressions !== false) ast = recoverSharedScalarFallbacks(ast);
+    if (options.ifExpressions !== false) {
+      ast = recoverNativeBranchReturnSelect(ast, reconstructionModule, decoded.module);
+      ast = recoverSharedScalarFallbacks(ast);
+    }
     if (!options.typeAnnotations || options.typeAnnotations === "useful") ast = reconcileWrittenLocalTypes(ast);
     const validation = validateAst(ast);
     for (const failure of validation) {
