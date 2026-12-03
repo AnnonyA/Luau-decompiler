@@ -284,5 +284,30 @@ export function recoverNativeSharedCallTails(ast:Chunk, normalized:BytecodeModul
       test:{kind:"binary",op:"or",left:{...outer.test,op:"=="},right:{...inner.test,op:"=="}},
       consequent:block([fallback])},inner.consequent.statements[0]]};
   });
-  return eitherReturn===ast.body?ast:{...ast,body:eitherReturn};
+  // Two short-circuit paths can share one call followed by an indexed
+  // write. Merge only the original CALL/SETTABLE packet, not two equal-looking
+  // authored assignments. Keep receiver lookup and argument order intact.
+  const indexedWrite=rewriteBlocks(eitherReturn,b=>{
+    let changed=false;
+    const statements=b.statements.map(outer=>{
+      if(outer.kind!=="if"||outer.branches.length||outer.consequent.statements.length!==1||
+        outer.alternate?.statements.length!==1)return outer;
+      const [inner]=outer.consequent.statements, [shared]=outer.alternate.statements;
+      if(inner?.kind!=="if"||inner.branches.length||inner.alternate||inner.consequent.statements.length!==1||
+        shared?.kind!=="assign"||shared.targets.length!==1||shared.targets[0]?.kind!=="index"||
+        shared.values.length!==1||shared.values[0]?.kind!=="method-call")return outer;
+      const ev=shared.values[0].evaluation;
+      if(!ev)return outer;
+      const call=rawStep(ev.ownerProtoId,ev.pc), p=raw.prototypes[ev.ownerProtoId];
+      const at=p?.instructions.findIndex(i=>i===call)??-1;
+      const store=p?.instructions[at+1];
+      if(at<1||!call?.call||call.call.resultCount!==1||store?.opcode!==Opcode.SETTABLE||store.a!==call.a||
+        !equalTail([shared],inner.consequent.statements,ev.ownerProtoId,false,1))return outer;
+      changed=true;
+      return {...outer,test:{kind:"binary" as const,op:"or" as const,left:inverse(outer.test),right:inner.test},
+        consequent:outer.alternate,alternate:undefined};
+    });
+    return changed?{...b,statements}:b;
+  });
+  return indexedWrite===ast.body?ast:{...ast,body:indexedWrite};
 }
