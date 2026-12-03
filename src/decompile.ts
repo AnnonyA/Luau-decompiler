@@ -21,6 +21,7 @@ import { recoverProtectedPackNames } from "./reconstruct/ProtectedPackNames.js";
 import { recoverPrototypeReceiverNames } from "./reconstruct/PrototypeReceiverNames.js";
 import { recoverReconcilerNodeNames } from "./reconstruct/ReconcilerNodeNames.js";
 import { recoverComponentLiteralNames } from "./reconstruct/ComponentLiteralNames.js";
+import { recoverSpecialKeyCacheNames } from "./reconstruct/SpecialKeyCacheNames.js";
 import { recoverLifecycleDestructorNames } from "./reconstruct/LifecycleDestructorNames.js";
 import { recoverPrototypeClassNames } from "./reconstruct/PrototypeClassNames.js";
 import { recoverPrototypeStores } from "./reconstruct/PrototypeStores.js";
@@ -313,6 +314,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (preserveCasing) {
       ast = recoverReconcilerNodeNames(ast, debugNames);
       ast = recoverComponentLiteralNames(ast, debugNames);
+      ast = recoverSpecialKeyCacheNames(ast, debugNames);
       ast = recoverRelativeIndexRoles(ast, debugNames);
     }
     if (!options.typeAnnotations || options.typeAnnotations === "useful") ast = reconcileWrittenLocalTypes(ast);
