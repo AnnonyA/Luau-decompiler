@@ -8,25 +8,77 @@ import {isValidIdentifier} from "./Naming.js";
  * Recognize one contiguous sequence of those ordinary fixed-result call
  * packets. The native table can't leak into any of the global lookups/calls.
  * Keep the original allocation and store order, including non-initial stores. */
-export function recoverO0PrivateRecords(ast:Chunk,raw:BytecodeModule):Chunk {
+export function recoverO0PrivateRecords(ast:Chunk,normalized:BytecodeModule,raw:BytecodeModule):Chunk {
   const input=ast.body.statements;
-  const top=raw.prototypes[raw.mainProtoId];
-  if(!top?.lineInfo||!top.instructions.some(i=>i.opcode===Opcode.SETTABLE))return ast;
+  const proto=raw.prototypes[raw.mainProtoId];
+  if(!proto?.lineInfo||!proto.instructions.some(i=>i.opcode===Opcode.SETTABLE))return ast;
+  const top=proto;
   const {bindings}=analyzeBindings(ast.body);
   const owners=new Map(bindings.filter(b=>b.declaration.kind==="local"&&b.declaration.names.length===1).map(b=>[b.declaration,b]));
   const localReads=new Set<object>();
   for(const binding of bindings)for(const {node} of binding.reads)localReads.add(node);
   const locations=new Map(top.instructions.map((i,n)=>[i.pc,n]));
+  const rawPcBySite=new Map(normalized.prototypes[top.id]?.instructions.map(i=>[i.pc,i.originalPc??i.pc]));
+  const nameOf=(f:TableField):string|undefined=>f.list?undefined:
+    f.name??(f.key?.kind==="literal"&&typeof f.key.value==="string"?f.key.value:undefined);
   const stringAt=(i:typeof top.instructions[number]|undefined)=>{
     const c=i?.constantIndex===undefined?undefined:top.constants[i.constantIndex];
     return c?.kind==="string"?c.value:undefined;
   };
   const unparen=(expr:Expression)=>{while(expr.kind==="paren")expr=expr.expression;return expr;};
+  const matchesAllocation=(fields:readonly TableField[], ins:typeof top.instructions[number]):boolean=>{
+    if(ins.opcode===Opcode.NEWTABLE)
+      return ins.aux===0&&ins.b>=1&&ins.b===Math.ceil(Math.log2(fields.length))+1;
+    if(ins.opcode!==Opcode.DUPTABLE)return false;
+    const template=top.constants[ins.d];
+    return template?.kind==="table"&&template.keys.length===fields.length&&template.keys.every((key,index)=>{
+      const c=top.constants[key];
+      return c?.kind==="string"&&c.value===nameOf(fields[index]!);
+    });
+  };
+  // Match the already presented prefix against the actual literal packet.
+  // No lookups or calls are allowed in this part, and every nested table
+  // gets its own storage and exactly the native ordered keys.
+  function literalAt(v:Expression,pcIndex:number,reg:number,line:number,depth:number):number|undefined {
+    if(depth>4)return;
+    const i=top.instructions[pcIndex];
+    if(!i||i.a!==reg||lineAt(top,i.pc)!==line)return;
+    if(v.kind==="literal"){
+      if(i.opcode===Opcode.LOADNIL&&v.value===null||
+         i.opcode===Opcode.LOADB&&i.c===0&&v.value===(i.b!==0)||
+         i.opcode===Opcode.LOADN&&Object.is(v.value,i.d))return pcIndex+1;
+      if(i.opcode!==Opcode.LOADK)return;
+      const c=i.constantIndex===undefined?undefined:top.constants[i.constantIndex];
+      if(c&&"value" in c&&Object.is(c.value,v.value))return pcIndex+1;
+      return;
+    }
+    if(v.kind!=="table"||!v.fields.length||v.fields.length>32||!matchesAllocation(v.fields,i))return;
+    return prefixAt(v.fields,pcIndex+1,reg,line,depth+1);
+  }
+  function prefixAt(fields:readonly TableField[],start:number,reg:number,line:number|undefined,depth=0):number|undefined {
+    let cursor=start;
+    const seen=new Set<string>();
+    for(const f of fields){
+      const k=top.instructions[cursor],load=top.instructions[cursor+1];
+      const name=nameOf(f);
+      if(!name||seen.has(name)||k?.opcode!==Opcode.LOADK||!load||
+        k.a<=reg||load.a<=k.a||stringAt(k)!==name)return;
+      const lineOfKey=lineAt(top,k.pc);
+      if(lineOfKey===undefined||line!==undefined&&lineOfKey!==line)return;
+      const next=literalAt(f.value,cursor+1,load.a,lineOfKey,depth);
+      const store=next===undefined?undefined:top.instructions[next];
+      if(next===undefined||store?.opcode!==Opcode.SETTABLE||store.b!==reg||store.c!==k.a||
+        store.a!==load.a||lineAt(top,store.pc)!==lineOfKey)return;
+      cursor=next+1;
+      seen.add(name);
+    }
+    return cursor;
+  }
   for(let offset=0;offset<input.length;offset++){
     const stmt=input[offset];
     if(stmt?.kind!=="local"||stmt.names.length!==1||stmt.values.length!==1||stmt.debugDeclaration)continue;
     const table=stmt.values[0],site=table?.kind==="table"?table.nativeTableSite:undefined;
-    if(!table||table.kind!=="table"||table.fields.length||!site||site.ownerProtoId!==top.id)continue;
+    if(!table||table.kind!=="table"||table.fields.length>16||!site||site.ownerProtoId!==top.id)continue;
     const start=locations.get(site.pc);
     const init=start===undefined?undefined:top.instructions[start];
     const initLine=init&&lineAt(top,init.pc);
@@ -37,8 +89,10 @@ export function recoverO0PrivateRecords(ast:Chunk,raw:BytecodeModule):Chunk {
     const cell=owners.get(stmt);
     if(!cell||cell.captured||cell.writes.length)continue;
     let alias:typeof stmt|undefined;
-    const fields:TableField[]=[], keys=new Set<string>();
-    let cursor=start+1;
+    const fields:TableField[]=[...table.fields], keys=new Set(fields.map(nameOf));
+    const prefix=prefixAt(fields,start+1,site.register,undefined);
+    if(prefix===undefined||(fields.length>0&&(lineAt(top,top.instructions[start+1]!.pc)??initLine)<=initLine))continue;
+    let cursor=prefix;
     for(let index=0;index<128;index++){
       const store=input[offset+1+index];
       if(store?.kind!=="assign"||store.targets.length!==1||store.values.length!==1)break;
@@ -79,7 +133,7 @@ export function recoverO0PrivateRecords(ast:Chunk,raw:BytecodeModule):Chunk {
         expression=unparen(prior.values[0]!);
       }
       if(expression.kind!=="call"||expression.open||expression.evaluation?.ownerProtoId!==top.id||
-        expression.evaluation.pc!==call.pc||expression.callee.kind!=="identifier"||expression.callee.name!==stringAt(callee)||
+        rawPcBySite.get(expression.evaluation.pc)!==call.pc||expression.callee.kind!=="identifier"||expression.callee.name!==stringAt(callee)||
         expression.args.length!==1)break;
       let a:Expression|undefined=expression.args[0]!;
       for(let j=chain.length-1;j>=0;j--)
@@ -89,13 +143,8 @@ export function recoverO0PrivateRecords(ast:Chunk,raw:BytecodeModule):Chunk {
       alias??=predecessor;
       keys.add(key);fields.push({name:key,value:expression});
     }
-    const count=fields.length;
-    if(count<3)continue;
-    if(initNew&&Math.ceil(Math.log2(count))+1!==init.b)continue;
-    if(template?.kind==="table"&&(template.keys.length!==count||template.keys.some((key,index)=>{
-      const constant=top.constants[key];
-      return constant?.kind!=="string"||constant.value!==fields[index]!.name;
-    })))continue;
+    const count=fields.length-table.fields.length;
+    if(count<3||!matchesAllocation(fields,init))continue;
     const last=top.instructions[cursor-1]!.pc;
     if(top.instructions.some(i=>i.jumpTarget!==undefined&&i.jumpTarget>init.pc&&i.jumpTarget<=last))continue;
     const before=offset-(alias?1:0);

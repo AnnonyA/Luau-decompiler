@@ -15,7 +15,7 @@ it("pins the O0 field-packet bytes and observation controls",()=>{
 });
 
 it.each([1,2])("folds private records but not observed records at O0g%i",g=>{
-  for(const kind of ["constructor","nested","observed"] as const){
+  for(const kind of ["constructor","nested","prefixed","observed"] as const){
     const bytes=read(`${kind}-O0g${g}.luauc`);
     const result=decompile(bytes,{opcodeEncoding:"official"});
     if(!result.ok)throw Error("decompilation failed");
@@ -24,6 +24,8 @@ it.each([1,2])("folds private records but not observed records at O0g%i",g=>{
       expect(result.source).toMatch(/= \{\s+first = require\(Fields.first\),\s+second = require\(Fields.second\),\s+third = require\(Fields.third\)/);
     }else if(kind==="nested"){
       expect(result.source).toMatch(/= \{\s+first = require\(Fields.first\),\s+second = require\(Fields.group.second\),\s+third = require\(Fields.third\)/);
+    }else if(kind==="prefixed"){
+      expect(result.source).toMatch(/= \{\s+version = \{[\s\S]*?isRelease = false,[\s\S]*?\},\s+first = require\(Fields.first\),\s+second = require\(Fields.group.second\)/);
     }else{
       expect(result.source).toMatch(/observe\(/);
       expect(result.source).toMatch(/observe\([^)]*\)[\s\S]*second/);
@@ -67,6 +69,9 @@ if ${throws} then
 else
     assert(ok and r.first==reference and r.alias==reference and r.second==nil and r.third==nil)
     assert((observed==r)==${kind==="observed"})
+    if ${kind==="prefixed"} then
+        assert(r.version.major==0 and r.version.minor==4 and r.version.isRelease==false)
+    end
 end
 print(table.concat(events,","))
 `;
@@ -77,7 +82,7 @@ print(table.concat(events,","))
         const expected=run(read(kind+".luau").toString(),throws);
         expect(run(result.source,throws)).toBe(expected);
         expect(expected).toContain("first,old:first");
-        if(kind==="nested")expect(expected).toContain("group,nested:second");
+        if(kind==="nested"||kind==="prefixed")expect(expected).toContain("group,nested:second");
       }
     }finally{rmSync(dir,{recursive:true,force:true});}
   }

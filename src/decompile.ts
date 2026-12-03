@@ -241,7 +241,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (options.foldSingleUseTemps !== false) {
       ast = recoverPrivateTemplateTails(ast, decoded.module);
       ast = recoverPrivateArraySuffixes(ast, decoded.module);
-      ast = recoverO0PrivateRecords(ast, decoded.module);
+      ast = recoverO0PrivateRecords(ast, reconstructionModule, decoded.module);
       ast = recoverForwardConstructors(ast, decoded.module);
       ast = recoverNativeParameterDefaults(ast, decoded.module);
       ast = recoverDirectModuleReturn(ast, reconstructionModule, decoded.module);
