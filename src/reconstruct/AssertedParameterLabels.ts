@@ -12,6 +12,7 @@ const groupedUsage=/^Usage: [A-Za-z_][A-Za-z_0-9]*:([A-Za-z_][A-Za-z_0-9]*)\(([A
 const optionalTableSubject=/^'([A-Za-z_][A-Za-z_0-9]{0,47})' - nil or table expected got '%s'\.$/;
 const unknownFieldSubject=/^'([A-Za-z_][A-Za-z_0-9]{0,47})' - unsupported table key(?: in the [A-Za-z_][A-Za-z_0-9]{0,47})?: '%s'\.$/;
 const lookupExample=/ (?:must|cannot) [^\n]{0,180}\. Use [A-Za-z_][A-Za-z_0-9]{0,31}:[A-Za-z_][A-Za-z_0-9]{0,31}\(\s*([a-z][A-Za-z_0-9]{0,31})\s*,/;
+const unknownLookup=/^Unknown [a-z][a-z ]{2,48}: %s \(%s\)$/;
 const directArgument=/^([A-Za-z_][A-Za-z_0-9]{0,47}) must be an? (number|string|boolean|function|table|thread|buffer|userdata)\.?$/;
 function bare(x:Expression):Expression {
   while(x.kind==="paren")x=x.expression;
@@ -37,7 +38,7 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
     if(q.kind==="assign")for(const t of q.targets??[])targets.add(t);
     if(q.kind==="compound-assign"&&q.target)targets.add(q.target);
     if((e.kind==="function-decl"||e.kind==="function-expr")&&e.params.length)functions.add(e);
-    if(e.kind==="literal"&&typeof e.value==="string"&&(ordinal.test(e.value)||usage.test(e.value)||groupedUsage.test(e.value)||directArgument.test(e.value)||optionalTableSubject.test(e.value)||lookupExample.test(e.value)))any=true;
+    if(e.kind==="literal"&&typeof e.value==="string"&&(ordinal.test(e.value)||usage.test(e.value)||groupedUsage.test(e.value)||directArgument.test(e.value)||optionalTableSubject.test(e.value)||lookupExample.test(e.value)||unknownLookup.test(e.value)))any=true;
     for(const [k,x] of Object.entries(n)){
       if(["types","paramTypes","returnType","varargType","genericParams"].includes(k)){
         for(const t of Array.isArray(x)?x:[x])if(typeof t==="string")
@@ -483,7 +484,38 @@ export function recoverAssertedParameterLabels(ast:Chunk,nativeNames:ReadonlySet
         subject.scope!==fn.body||receiver.scope!==fn.body||subject.declarationIndex===undefined||
         receiver.declarationIndex===undefined||subject.writes.length)continue;
       const er=bare(first.expression);
-      if(er.kind!=="call"||er.open||er.args.length!==1||er.evaluation?.ownerProtoId!==p.id||!builtin(bare(er.callee),"error"))continue;
+      if(er.kind!=="call"||er.args.length!==1||er.evaluation?.ownerProtoId!==p.id||!builtin(bare(er.callee),"error"))continue;
+      // A retained "getFooByKey" prototype can explicitly label the key,
+      // but the corresponding collection, returned value and both formatted
+      // operands must independently tie that label to the very same lookup.
+      const format=bare(er.args[0]!);
+      const method=/^get([A-Z][A-Za-z0-9]{2,24})By([A-Z][A-Za-z0-9]{1,18})$/.exec(p.debugName??"");
+      const end=fn.body.statements[i+2];
+      if(method&&i===0&&fn.params.length===2&&fn.body.statements.length===3&&
+        receiver.declarationIndex===0&&subject.declarationIndex===1&&
+        field.name===method[1]![0]!.toLowerCase()+method[1]!.slice(1)+"s"&&
+        end?.kind==="return"&&end.values.length===1&&owners.get(bare(end.values[0]!))===tested&&
+        format.kind==="method-call"&&format.name==="format"&&format.args.length===2&&
+        format.evaluation?.ownerProtoId===p.id&&owners.get(bare(format.args[0]!))===subject){
+        const msg=bare(format.object),inspect=bare(format.args[1]!);
+        const output=nativeCall(p,format.evaluation.pc), sink=nativeCall(p,er.evaluation.pc);
+        if(!output||!sink||output.call.pc>=sink.call.pc||
+          (er.open?output.call.c!==0||sink.call.b!==0||output.call.a!==sink.call.a+1:
+            output.call.c!==2||sink.call.b!==2||output.call.a!==sink.call.a+1))continue;
+        const label=method[2]![0]!.toLowerCase()+method[2]!.slice(1);
+        if(msg.kind==="literal"&&typeof msg.value==="string"&&unknownLookup.test(msg.value)&&
+          inspect.kind==="call"&&!inspect.open&&inspect.args.length===1&&
+          inspect.evaluation?.ownerProtoId===p.id&&builtin(bare(inspect.callee),"type")&&
+          owners.get(bare(inspect.args[0]!))===subject&&isValidIdentifier(label)&&label!==subject.name&&
+          !types.has(label)&&!types.has(subject.name)&&!baseline.globals.has(label)&&!baseline.globals.has(subject.name)&&
+          !subject.reads.some(r=>r.declarationRoot||owners.get(r.node)!==subject)&&
+          !p.locals.some(l=>l.register===subject.declarationIndex&&l.startPc<=0&&l.endPc>0&&l.name!==label)){
+          const old=keep.get(subject);
+          keep.set(subject,old===undefined||old?.label===label?{label,fn}:null);
+        }
+        continue;
+      }
+      if(er.open)continue;
       const parts:Expression[]=[],pending=[er.args[0]!];
       let fuel=7;
       while(pending.length&&fuel-->0){
