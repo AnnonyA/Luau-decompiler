@@ -12,7 +12,8 @@ REQUIRED = {"fusion/src/" + name + ".luau" for name in (
     "init", "Animation/Spring", "Animation/Tween", "Animation/ExternalTime", "Animation/Stopwatch"
 )}
 LABELS = (b"OBS\tfusion.spring.native-sites\t6\ttrue\ttrue\ttrue\ttrue\t",
-          b"OBS\tfusion.tween.native-sites\t4\ttrue\ttrue\t")
+          b"OBS\tfusion.tween.native-sites\t4\ttrue\ttrue\t",
+          b"OBS\tfusion.tween.pause-site\t2\ttrue\ttrue")
 
 
 def replay(report_path, compiler, host, save):

@@ -72,6 +72,12 @@ return function(root, requireModule, emit, runtime)
         table.insert(resets,debug.info(2,"l"))
         return resetTween(self)
     end
+    local paused={}
+    local pauseTween=timer.pause
+    timer.pause=function(self)
+        table.insert(paused,debug.info(2,"l"))
+        return pauseTween(self)
+    end
     tweenGoal:set(10)
     assert(#restart==1 and #resets==1)
     External.performUpdateStep(0.5)
@@ -84,6 +90,11 @@ return function(root, requireModule, emit, runtime)
     assert(Fusion.peek(tween)==10)
     assert(restart[1]==restart[2] and resets[1]==resets[2], "Tween restart call site diverged")
     emit("fusion.tween.native-sites",restart[1]==restart[2],resets[1]==resets[2],middle,Fusion.peek(tween))
+    tween:_evaluate()
+    tweenGoal:set("discrete")
+    assert(Fusion.peek(tween)=="discrete" and #paused==3)
+    assert(paused[1]==paused[2] and paused[2]==paused[3], "Tween pause call site diverged")
+    emit("fusion.tween.pause-site",paused[1]==paused[2],paused[2]==paused[3])
     tweenScope:doCleanup()
     assert(tween.scope==nil)
 end

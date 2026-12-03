@@ -291,7 +291,8 @@ as an upstream renderer test and does not change the corpus score.
 Compare the sealed Spring and Tween modules under a deterministic clock
 and a linear easing stub. The replay exercises parameter-only, goal, and
 type changes, then compares value progression, cleanup, and identity of
-the timer restart sites. This does not simulate Roblox rendering or alter
+the timer restart sites. It also checks one Tween pause site for elapsed
+duration, matching endpoints, and a type change. This does not simulate Roblox rendering or alter
 the frozen corpus.
 
 ```sh
