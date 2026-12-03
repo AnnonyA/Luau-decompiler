@@ -1,3 +1,4 @@
+import { recoverPrivateTemplateTails } from "./reconstruct/PrivateTemplateTails.js";
 import { recoverSharedScalarFallbacks } from "./ast/StructureRefinement.js";
 import { recoverInlineNativeCallees } from "./reconstruct/InlineNativeCallees.js";
 import { recoverPrivateParallelSwaps } from "./reconstruct/PrivateParallelSwaps.js";
@@ -231,7 +232,10 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverCollectionPredicateContracts(ast, debugNames, preserveCasing);
       ast = recoverEqualitySearchContracts(ast, debugNames, preserveCasing);
     }
-    if (options.foldSingleUseTemps !== false) ast = recoverDirectModuleReturn(ast, reconstructionModule, decoded.module);
+    if (options.foldSingleUseTemps !== false) {
+      ast = recoverPrivateTemplateTails(ast, decoded.module);
+      ast = recoverDirectModuleReturn(ast, reconstructionModule, decoded.module);
+    }
     if (!options.nameCasing || options.nameCasing === "preserve") ast = restoreReturnedNativeRecordName(ast, reconstructionModule, decoded.module);
     ast = recoverNativeTailCompound(ast, reconstructionModule, decoded.module);
     if (options.ifExpressions !== false) ast = recoverSharedScalarFallbacks(ast);
