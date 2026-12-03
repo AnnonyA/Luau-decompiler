@@ -145,3 +145,21 @@ The validator checks the original and rebuilt bytecode digests, requires every
 pinned profile, and compares both stdout and stderr. Use `--case` to select
 one or more checks. Results describe the observed paths only and do not
 change the source-similarity score.
+
+### Optional upstream Sift spec suite
+
+This independent runner executes all 91 upstream Sift spec modules pinned in
+the corpus. Each profile runs 213 cases and 737 assertions on both original
+and rebuilt bytecode, using the exact bytecode digests and a small TestEZ
+adapter for the matchers these specs use. Reports include trace hashes and
+the loaded module count. This does not modify the 66 frozen scenarios or
+the similarity metric.
+
+```sh
+python3 benchmarks/roblox-corpus/validate_sift_specs.py \
+  --results RESULTS.json --compiler LUAU_COMPILE --host CORPUS_HOST
+```
+
+Add `--save-traces DIRECTORY` to retain both versions' stdout and stderr for
+every profile. The harness checks all 193 Sift artifact pairs per profile,
+including modules that are not loaded by these specs.
