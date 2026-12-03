@@ -237,3 +237,21 @@ python3 benchmarks/roblox-corpus/validate_rbxutil_tests.py \
 
 Use `--save-traces DIRECTORY` to keep raw harness stdout and stderr. The
 optional checks leave the frozen scoring inputs and scenarios unchanged.
+
+### Optional upstream Roact event and default-value specs
+
+Replay two more Roact modules: SingleEventManager and
+getDefaultInstanceProperty. All six profiles run 16 cases and 27 assertions
+against the original and rebuilt bytecode. The fixture models just the named
+property, primitive default values and per-listener coroutine isolation
+these headless specs need; it is not a Roblox Studio scheduler or renderer.
+
+```sh
+python3 benchmarks/roblox-corpus/validate_roact_events.py \
+  --results RESULTS.json --compiler LUAU_COMPILE --host CORPUS_HOST
+```
+
+There is no line masking in this replay. Add `--save-traces DIRECTORY` to
+retain original and rebuilt stdout and stderr. Together with the 39-module
+suite above, this covers 41 Roact spec modules in the pinned inventory,
+outside the frozen score.
