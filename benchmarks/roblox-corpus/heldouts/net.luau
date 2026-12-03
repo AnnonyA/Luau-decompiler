@@ -1,0 +1,95 @@
+return function(root, require, emit, ctx)
+    local scriptNode = root.modules.net
+    local player = ctx.services.Players.LocalPlayer
+    local waits, cleared = {}, 0
+    scriptNode.WaitForChild = function(self, name, timeout)
+        assert(self == scriptNode and timeout == 10)
+        table.insert(waits, name)
+        -- The host models a missing child synchronously. No wall clock is used.
+        return self:FindFirstChild(name)
+    end
+    scriptNode.ClearAllChildren = function(self)
+        assert(self == scriptNode)
+        cleared += 1
+        for _, child in self:GetChildren() do child:Destroy() end
+    end
+
+    local Server = require(scriptNode)
+    assert(require(scriptNode) == Server)
+    local re = Server:RemoteEvent("Shared")
+    local ure = Server:UnreliableRemoteEvent("Shared")
+    local rf = Server:RemoteFunction("Shared")
+    assert(re ~= ure and ure ~= rf and rf ~= re)
+    assert(re.Parent == scriptNode and ure.Parent == scriptNode and rf.Parent == scriptNode)
+    assert(re:IsA("RemoteEvent") and ure:IsA("UnreliableRemoteEvent") and rf:IsA("RemoteFunction"))
+    assert(re.Name == "RE/Shared" and ure.Name == "URE/Shared" and rf.Name == "RF/Shared")
+    assert(Server:RemoteEvent("Shared") == re and Server:UnreliableRemoteEvent("Shared") == ure and Server:RemoteFunction("Shared") == rf)
+    assert(#scriptNode:GetChildren() == 3 and #waits == 0)
+    emit("net.server-remote-cache", re.Name, ure.Name, rf.Name, #scriptNode:GetChildren())
+
+    local calls = {}
+    local handler = Server:Connect("Shared", function(sender, ...)
+        assert(sender == player)
+        table.insert(calls, {"reliable", table.pack(...)})
+    end)
+    local unreliableHandler = Server:ConnectUnreliable("Shared", function(sender, ...)
+        assert(sender == player)
+        table.insert(calls, {"unreliable", table.pack(...)})
+    end)
+    Server:Handle("Shared", function(sender, a, b, c, d)
+        assert(sender == player and a == "invoke" and b == nil and c == 11 and d == nil)
+        return nil, c, a, nil
+    end)
+
+    ctx.setRealm("client")
+    local Client = require(scriptNode)
+    assert(require(scriptNode) == Client)
+    assert(Client:RemoteEvent("Shared") == re and Client:UnreliableRemoteEvent("Shared") == ure and Client:RemoteFunction("Shared") == rf)
+    local connect = Client:Connect("Shared", function(...)
+        table.insert(calls, {"client-reliable", table.pack(...)})
+    end)
+    local connectUnreliable = Client:ConnectUnreliable("Shared", function(...)
+        table.insert(calls, {"client-unreliable", table.pack(...)})
+    end)
+    local reply = table.pack(Client:Invoke("Shared", "invoke", nil, 11, nil))
+    assert(reply.n == 4 and reply[1] == nil and reply[2] == 11 and reply[3] == "invoke" and reply[4] == nil)
+    emit("net.mock-invoke-arity", reply)
+
+    re:FireServer("first", nil, 17, nil)
+    ure:FireServer(nil, "second", nil)
+    ctx.drain()
+    handler:Disconnect()
+    unreliableHandler:Disconnect()
+    re:FireServer("ignored")
+    ure:FireServer("ignored")
+    ctx.setRealm("server")
+    re:FireClient(player, nil, 31, nil)
+    ure:FireAllClients("fourth", nil, nil)
+    ctx.drain()
+    connect:Disconnect()
+    connectUnreliable:Disconnect()
+    assert(#calls == 4)
+    assert(calls[1][1] == "reliable" and calls[1][2].n == 4 and calls[1][2][3] == 17)
+    assert(calls[2][1] == "unreliable" and calls[2][2].n == 3 and calls[2][2][2] == "second")
+    assert(calls[3][1] == "client-reliable" and calls[3][2].n == 3 and calls[3][2][2] == 31)
+    assert(calls[4][1] == "client-unreliable" and calls[4][2].n == 3 and calls[4][2][1] == "fourth")
+    emit("net.mock-event-order", calls)
+
+    Server:Clean()
+    assert(cleared == 1 and re.Parent == nil and ure.Parent == nil and rf.Parent == nil and #scriptNode:GetChildren() == 0)
+    local replacement = Server:RemoteFunction("Shared")
+    assert(replacement ~= rf and replacement:IsA("RemoteFunction") and #scriptNode:GetChildren() == 1)
+    emit("net.cleanup-life", cleared, replacement.Name, #scriptNode:GetChildren())
+
+    ctx.setRealm("client")
+    assert(Client:RemoteFunction("Shared") == replacement)
+    local function rejects(method, fragment)
+        local ok, err = pcall(method, Client, "Missing")
+        assert(not ok and type(err) == "string" and string.find(err, fragment, 1, true))
+    end
+    rejects(Client.RemoteEvent, "Failed to find RemoteEvent: RE/Missing")
+    rejects(Client.UnreliableRemoteEvent, "Failed to find UnreliableRemoteEvent: URE/Missing")
+    rejects(Client.RemoteFunction, "Failed to find RemoteFunction: RF/Missing")
+    assert(table.concat(waits, ",") == "RE/Shared,URE/Shared,RF/Shared,RE/Shared,URE/Shared,RF/Shared,RF/Shared,RE/Missing,URE/Missing,RF/Missing")
+    emit("net.client-missing", waits)
+end

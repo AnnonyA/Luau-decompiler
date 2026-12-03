@@ -98,14 +98,18 @@ the report, then compares the exact observations for both versions. It does
 not change the frozen profiles, source score, or main scenario count. This
 only covers the selected spec callbacks in the headless Roblox environment.
 
-### Optional TypedRemote replay
+### Optional remote-module replays
 
 The independent TypedRemote check compares the exact sealed original and
 rebuilt bytes across all six profiles. It exercises server creation,
 client-side lookup and class checks, and nil holes in mock calls and events.
-This is a headless mock of Roblox interfaces, not a networking or Studio
-test. It does not alter the frozen score or the 66 primary scenarios.
+The optional Net replay also checks prefix-separated cache identity, handler
+cleanup, missing-child errors, and argument and result arity. Both are
+headless mocks of Roblox interfaces, not networking or Studio tests. They
+do not alter the frozen score or the 66 primary scenarios.
 
 ```sh
 python3 benchmarks/roblox-corpus/validate_typed_remote.py --results RESULTS.json --compiler LUAU_COMPILE --host CORPUS_HOST
 ```
+
+Use `--module net` with the same command to replay Net instead.
