@@ -148,5 +148,32 @@ export function recoverNativeSharedCallTails(ast:Chunk, normalized:BytecodeModul
     return b;
   });
   const joined=rewriteBlocks(body,either);
-  return joined===ast.body?ast:{...ast,body:joined};
+  const inverse=(e:Expression, fuel=18):Expression=>{
+    if(fuel<=0)return {kind:"unary",op:"not",argument:e};
+    if(e.kind==="paren")return inverse(e.expression,fuel-1);
+    if(e.kind==="unary"&&e.op==="not")return e.argument;
+    if(e.kind==="binary"&&(e.op==="=="||e.op==="~="))return {...e,op:e.op==="=="?"~=":"=="};
+    if(e.kind==="binary"&&(e.op==="and"||e.op==="or"))return {...e,op:e.op==="and"?"or":"and",
+      left:inverse(e.left,fuel-1),right:inverse(e.right,fuel-1)};
+    return {kind:"unary",op:"not",argument:e};
+  };
+  const converged=rewriteBlocks(joined,b=>{
+    let changed=false;
+    const statements=b.statements.map(outer=>{
+      if(outer.kind!=="if"||outer.branches.length||!outer.alternate||outer.consequent.statements.length!==1)return outer;
+      const [inner]=outer.consequent.statements;
+      if(inner?.kind!=="if"||inner.branches.length||inner.alternate)return outer;
+      const a=inner.consequent.statements,z=outer.alternate.statements;
+      if(a.length!==z.length||a.length<4||a.length>20)return outer;
+      const id=callOwner(z);
+      if(id===undefined||!eligible.has(id)||!equalTail(a,z,id,false))return outer;
+      // In condition position, !first or second checks second only on the
+      // original successful first arm. Keep every original __eq and lookup.
+      changed=true;
+      return {...outer,test:{kind:"binary" as const,op:"or" as const,left:inverse(outer.test),right:inner.test},
+        consequent:outer.alternate,alternate:undefined};
+    });
+    return changed?{...b,statements}:b;
+  });
+  return converged===ast.body?ast:{...ast,body:converged};
 }
