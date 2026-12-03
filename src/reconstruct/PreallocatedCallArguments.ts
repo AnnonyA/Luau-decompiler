@@ -17,44 +17,60 @@ const scalar=(p:Prototype,i:DecodedInstruction):number|string|boolean|null|undef
 const fieldName=(f:TableExpression["fields"][number])=>f.name??(f.key?.kind==="literal"&&typeof f.key.value==="string"?f.key.value:undefined);
 const initialKind=(t:TableExpression)=>t.fields.every(f=>!f.key&&!f.name)?"array":
   t.fields.every(f=>fieldName(f)!==undefined)?"dictionary":undefined;
-function endOfTable(p:Prototype,start:number,t:TableExpression){
+function endOfTable(p:Prototype,start:number,t:TableExpression,reg=t.nativeTableSite?.register,depth=0):number|undefined {
   const a=p.instructions[start],site=t.nativeTableSite;
-  if(!a||!site||a.a!==site.register||t.fields.length<1||t.fields.length>24||
-    !t.fields.every(f=>f.value.kind==="literal"))return;
+  if(!a||reg===undefined||a.a!==reg||depth>4||t.fields.length<1||t.fields.length>24||
+    site&&(site.ownerProtoId!==p.id||site.pc!==a.pc||site.register!==reg)||
+    !t.fields.every(f=>f.value.kind==="literal"||f.value.kind==="table"))return;
   const role=initialKind(t);
+  let cursor=start+1;
+  const valueEnd=(v:Expression,at:number,register:number)=>{
+    const i=p.instructions[at];
+    if(!i||i.a!==register)return;
+    if(v.kind==="table")return endOfTable(p,at,v,register,depth+1);
+    if(v.kind==="literal"&&Object.is(scalar(p,i),v.value))return at;
+  };
   if(role==="array"&&a.opcode===Opcode.NEWTABLE){
-    // SETLIST consumes the fixed initializer register packet, not an open
-    // result; prove each raw slot and source literal independently.
-    const stop=start+1+t.fields.length,fill=p.instructions[stop];
-    if(fill?.opcode!==Opcode.SETLIST||fill.a!==a.a||fill.b!==a.a+1||fill.c!==t.fields.length+1||fill.aux!==1)return;
     for(let k=0;k<t.fields.length;k++){
-      const i=p.instructions[start+1+k],v=t.fields[k]!.value;
-      if(!i||i.a!==fill.b+k||v.kind!=="literal"||!Object.is(scalar(p,i),v.value))return;
+      const stop=valueEnd(t.fields[k]!.value,cursor,a.a+1+k);
+      if(stop===undefined)return;
+      cursor=stop+1;
     }
-    return stop;
+    // Exact slots are ascending. Nested scratch registers are above the
+    // value being constructed, so cannot clobber an earlier sibling.
+    const fill=p.instructions[cursor];
+    if(fill?.opcode!==Opcode.SETLIST||fill.a!==a.a||fill.b!==a.a+1||fill.c!==t.fields.length+1||fill.aux!==1)return;
+    return cursor;
   }
   if(role!=="dictionary"||a.opcode!==Opcode.DUPTABLE)return;
   const t0=p.constants[a.d];
   if(t0?.kind==="table"){
     if(t0.keys.length!==t.fields.length)return;
     for(let k=0;k<t.fields.length;k++){
-      const [loadKey,loadVal,store]=p.instructions.slice(start+1+k*3,start+4+k*3);
-      const nativeKey=p.constants[t0.keys[k]!],f=t.fields[k]!;
-      if(!loadKey||!loadVal||nativeKey?.kind!=="string"||nativeKey.value!==fieldName(f)||
-        loadKey.opcode!==Opcode.LOADK||scalar(p,loadKey)!==nativeKey.value||
-        loadKey.a===a.a||loadVal.a===a.a||loadKey.a===loadVal.a||
-        f.value.kind!=="literal"||!Object.is(scalar(p,loadVal),f.value.value)||
-        store?.opcode!==Opcode.SETTABLE||store.a!==loadVal.a||store.b!==a.a||store.c!==loadKey.a)return;
+      const loadKey=p.instructions[cursor],nativeKey=p.constants[t0.keys[k]!],f=t.fields[k]!;
+      if(!loadKey||nativeKey?.kind!=="string"||nativeKey.value!==fieldName(f)||
+        loadKey.opcode!==Opcode.LOADK||scalar(p,loadKey)!==nativeKey.value||loadKey.a!==a.a+1)return;
+      const stop=valueEnd(f.value,cursor+1,a.a+2),store=stop===undefined?undefined:p.instructions[stop+1];
+      if(stop===undefined||store?.opcode!==Opcode.SETTABLE||store.a!==a.a+2||store.b!==a.a||store.c!==loadKey.a)return;
+      cursor=stop+2;
     }
-    return start+t.fields.length*3;
+    return cursor-1;
   }
   if(t0?.kind!=="tableWithConstants"||t0.entries.length!==t.fields.length)return;
   for(let k=0;k<t.fields.length;k++){
     const {key,value}=t0.entries[k]!,name=p.constants[key],atom=p.constants[value],f=t.fields[k]!;
-    if(name?.kind!=="string"||name.value!==fieldName(f)||f.value.kind!=="literal"||
+    if(name?.kind!=="string"||name.value!==fieldName(f))return;
+    if(f.value.kind==="table"){
+      if(value!==-1)return;
+      const stop=valueEnd(f.value,cursor,a.a+1),store=stop===undefined?undefined:p.instructions[stop+1];
+      const member=store?.constantIndex===undefined?undefined:p.constants[store.constantIndex];
+      if(stop===undefined||store?.opcode!==Opcode.SETTABLEKS||store.a!==a.a+1||store.b!==a.a||
+        member?.kind!=="string"||member.value!==name.value)return;
+      cursor=stop+2;
+    }else if(f.value.kind!=="literal"||
       atom?.kind!=="boolean"&&atom?.kind!=="number"&&atom?.kind!=="string"||!Object.is(atom.value,f.value.value))return;
   }
-  return start;
+  return cursor-1;
 }
 
 /** Inline literals hide the original allocation/CALL ordering when debug
@@ -112,7 +128,7 @@ export function recoverPreallocatedCallArguments(ast:Chunk,module:BytecodeModule
       }
       const order=want.slice().sort((x,y)=>x.start-y.start);
       const first=order[0]?.start;
-      if(first===undefined||order.at(-1)!.stop!==finder-1||order.some((x,k)=>k>0&&order[k-1]!.stop+1!==x.start)||
+      if(first===undefined||finder-first>192||order.at(-1)!.stop!==finder-1||order.some((x,k)=>k>0&&order[k-1]!.stop+1!==x.start)||
         new Set(order.map(x=>x.reg)).size!==order.length||
         p.instructions.some(x=>x.jumpTarget!==undefined&&x.jumpTarget>=p.instructions[first]!.pc&&x.jumpTarget<=invoke.pc)){
         statements.push(st);continue;
