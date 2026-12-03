@@ -255,3 +255,14 @@ There is no line masking in this replay. Add `--save-traces DIRECTORY` to
 retain original and rebuilt stdout and stderr. Together with the 39-module
 suite above, this covers 41 Roact spec modules in the pinned inventory,
 outside the frozen score.
+
+Run the renderer separately with `--suite renderer`. This replays the
+remaining pinned RobloxRenderer spec module: 34 cases and 136 assertions
+per profile. It models the small Instance tree, defaults, UDim2 value
+equality, and events used by these specs, without a live renderer. The
+same cases and raw traces must match across both bytecodes.
+
+Across these three replays, all 42 pinned Roact spec modules load.
+There are 249 passing cases and 627 assertions per profile, with six
+upstream skips reported separately. The original 39-module and two-module
+replays are unchanged and this optional coverage does not change scoring.

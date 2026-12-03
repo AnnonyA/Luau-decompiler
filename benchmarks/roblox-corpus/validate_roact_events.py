@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay two additional pinned Roact spec modules with isolated event handlers."""
+"""Replay Roact event/default-value and renderer specs on bounded host models."""
 import argparse
 import json
 from pathlib import Path
@@ -8,11 +8,16 @@ import tempfile
 
 from validate_roact_specs import HERE, PROFILES, digest
 
-SUITES = ("src/SingleEventManager.spec", "src/getDefaultInstanceProperty.spec")
-SUMMARY = b"OBS\troact.spec.summary\t5\t2\t16\t0\t27\t0"
+REPLAYS = {
+    "events": (("src/SingleEventManager.spec", "src/getDefaultInstanceProperty.spec"),
+               "upstream-roact-events.luau", 16, 27),
+    "renderer": (("src/RobloxRenderer.spec",), "upstream-roact-renderer.luau", 34, 136),
+}
 
 
-def replay(report_path, compiler, host, save):
+def replay(report_path, compiler, host, save, replay_name):
+    suites, fixture_name, cases, assertions = REPLAYS[replay_name]
+    summary = b"OBS\troact.spec.summary\t5\t%d\t%d\t0\t%d\t0" % (len(suites), cases, assertions)
     report = json.loads(report_path.read_bytes())
     lock = json.loads((HERE / "heldouts/upstream-roact-specs.json").read_bytes())
     revision = next((x["revision"] for x in report["upstream"] if x["id"] == "roact"), None)
@@ -21,7 +26,7 @@ def replay(report_path, compiler, host, save):
     if digest(compiler.read_bytes()) != report["compiler_sha256"]:
         raise ValueError("expected the scored report's exact compiler")
     names = sorted("roact/" + module for module in lock["files"])
-    selected = {"roact/" + name + ".lua" for name in SUITES}
+    selected = {"roact/" + name + ".lua" for name in suites}
     rows = {}
     for row in report["rows"]:
         if row["project"] == "roact":
@@ -33,9 +38,10 @@ def replay(report_path, compiler, host, save):
         raise ValueError("unexpected Roact corpus inventory")
     render = lambda items: "{" + ", ".join(json.dumps(v) for v in items) + "}"
     runtime = (HERE / "runtime.luau").read_text()
-    adapter = (HERE / "heldouts/upstream-roact-specs.luau").read_text()
-    fixture = (HERE / "heldouts/upstream-roact-events.luau").read_text()
-    program = ("local run=(function()\n"+runtime+"\nend)()\nlocal suiteNames="+render(SUITES)
+    adapter_name = "upstream-roact-renderer-adapter.luau" if replay_name == "renderer" else "upstream-roact-specs.luau"
+    adapter = (HERE / "heldouts" / adapter_name).read_text()
+    fixture = (HERE / "heldouts" / fixture_name).read_text()
+    program = ("local run=(function()\n"+runtime+"\nend)()\nlocal suiteNames="+render(suites)
                +"\nlocal suite=(function()\n"+adapter+"\nend)()\n"
                +"local function tests(root, requireModule, emit, runtime)\n"+fixture
                +"\nreturn suite(root, requireModule, emit)\nend\nrun("
@@ -65,11 +71,11 @@ def replay(report_path, compiler, host, save):
                 raise ValueError(f"{profile}: original and rebuilt Roact event outputs differ")
             lines = traces[0].splitlines()
             modules = {line[8:].decode() for line in lines if line.startswith(b"COVERED\t")}
-            if (not selected <= modules or not modules <= set(names) or lines.count(SUMMARY) != 1
-                or lines[-1:] != [b"DONE"] or sum(l.startswith(b"OBS\troact.spec.case\t") for l in lines) != 16
-                or sum(l.startswith(b"OBS\troact.spec.assertion\t") for l in lines) != 27):
+            if (not selected <= modules or not modules <= set(names) or lines.count(summary) != 1
+                or lines[-1:] != [b"DONE"] or sum(l.startswith(b"OBS\troact.spec.case\t") for l in lines) != cases
+                or sum(l.startswith(b"OBS\troact.spec.assertion\t") for l in lines) != assertions):
                 raise ValueError(f"{profile}: incomplete event/default-property traces")
-            result[profile] = {"cases": 16, "assertions": 27, "loaded": sorted(modules),
+            result[profile] = {"cases": cases, "assertions": assertions, "loaded": sorted(modules),
                                "stdout_sha256": digest(traces[0])}
     return {"engine_base_commit": report["engine_base_commit"], "report_sha256": digest(report_path.read_bytes()),
             "host_sha256": digest(host.read_bytes()), "upstream_revision": revision, "profiles": result}
@@ -80,12 +86,13 @@ def main():
     for flag in ("results", "compiler", "host"):
         parser.add_argument("--" + flag, type=Path, required=True)
     parser.add_argument("--save-traces", type=Path)
+    parser.add_argument("--suite", choices=REPLAYS, default="events")
     args = parser.parse_args()
     try:
         save = args.save_traces.resolve() if args.save_traces else None
         if save:
             save.mkdir(parents=True, exist_ok=True)
-        print(json.dumps(replay(args.results.resolve(), args.compiler.resolve(), args.host.resolve(), save), indent=2))
+        print(json.dumps(replay(args.results.resolve(), args.compiler.resolve(), args.host.resolve(), save, args.suite), indent=2))
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise SystemExit(str(exc)) from exc
 
