@@ -17,6 +17,7 @@ import { recoverNativeBranchReturnSelect } from "./reconstruct/NativeBranchRetur
 import { recoverPromiseRoleNames } from "./reconstruct/PromiseRoleNames.js";
 import { recoverLifecycleScopeNames } from "./reconstruct/LifecycleScopeNames.js";
 import { recoverObserverScopeNames } from "./reconstruct/ObserverScopeNames.js";
+import { recoverProtectedPackNames } from "./reconstruct/ProtectedPackNames.js";
 import { recoverLifecycleDestructorNames } from "./reconstruct/LifecycleDestructorNames.js";
 import { recoverPrototypeClassNames } from "./reconstruct/PrototypeClassNames.js";
 import { recoverPrototypeStores } from "./reconstruct/PrototypeStores.js";
@@ -302,6 +303,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverSharedScalarFallbacks(ast);
     }
     if (preserveCasing) ast = recoverObserverScopeNames(ast, debugNames);
+    if (preserveCasing) ast = recoverProtectedPackNames(ast, debugNames);
     if (!options.typeAnnotations || options.typeAnnotations === "useful") ast = reconcileWrittenLocalTypes(ast);
     const validation = validateAst(ast);
     for (const failure of validation) {
