@@ -1,3 +1,4 @@
+import { recoverNativePrivateTemplateRecords } from "./reconstruct/NativePrivateTemplateRecords.js";
 import { recoverNativeTerminalGuards } from "./reconstruct/NativeTerminalGuards.js";
 import { recoverNativeRepeatedCallSites } from "./reconstruct/NativeRepeatedCallSites.js";
 import { recoverNativeBranchStoreReturns } from "./reconstruct/NativeBranchStoreReturns.js";
@@ -265,6 +266,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     }
     if (options.foldSingleUseTemps !== false) {
       ast = recoverPrivateTemplateTails(ast, decoded.module);
+      ast = recoverNativePrivateTemplateRecords(ast, reconstructionModule, decoded.module);
       ast = recoverPrivateArraySuffixes(ast, decoded.module);
       ast = recoverO0PrivateRecords(ast, reconstructionModule, decoded.module);
       ast = recoverPrototypeStores(ast, reconstructionModule, decoded.module);
