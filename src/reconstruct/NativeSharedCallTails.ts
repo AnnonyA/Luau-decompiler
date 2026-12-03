@@ -1,0 +1,120 @@
+import {analyzeBindings,type LexicalBinding} from "../analysis/Bindings.js";
+import {block,type Chunk,type Expression,type LocalDeclaration,type Statement} from "../ast/Ast.js";
+import {rewriteBlocks} from "../ast/AstWalk.js";
+import {Opcode} from "../decode/Opcode.js";
+import type {BytecodeModule} from "../decode/Prototype.js";
+
+type Call=Extract<Expression,{kind:"call"|"method-call"}>;
+const isCall=(x:Expression|undefined):x is Call=>x?.kind==="call"||x?.kind==="method-call";
+const firstCall=(stmt:Statement|undefined): Call|undefined=>
+  stmt?.kind==="local" && stmt.names.length===1 && stmt.values.length===1 && isCall(stmt.values[0]) ? stmt.values[0] : undefined;
+
+/** A CFG join can become two terminal source regions that each instantiate
+ * an identical closure. Duplicating one native call site changes observations
+ * such as the caller's debug line. Restore the join only when every effect
+ * and closure has the exact same original native origin, and the AST copies
+ * match with one-to-one lexical bindings. */
+export function recoverNativeSharedCallTails(ast:Chunk, normalized:BytecodeModule, raw:BytecodeModule):Chunk{
+  const eligible=new Set(raw.prototypes.filter(p=>p.instructions.some(i=>i.opcode===Opcode.NEWCLOSURE||i.opcode===Opcode.DUPCLOSURE)
+    &&p.instructions.filter(i=>i.call).length>=3&&p.instructions.some(i=>i.jumpTarget!==undefined)).map(p=>p.id));
+  if(!eligible.size)return ast;
+  const {bindings}=analyzeBindings(ast.body);
+  const declarations=new Map<object,LexicalBinding[]>();
+  const references=new Map<object,LexicalBinding|null>();
+  for(const b of bindings){
+    const list=declarations.get(b.declaration)??[];
+    list.push(b);declarations.set(b.declaration,list);
+    for(const {node} of [...b.reads,...b.writes]){
+      const prev=references.get(node);
+      references.set(node,prev===undefined||prev===b?b:null);
+    }
+  }
+  const rawStep=(id:number,pc:number)=>{
+    const normalizedStep=normalized.prototypes[id]?.instructions.find(i=>i.pc===pc);
+    const origin=normalizedStep?.originalPc??normalizedStep?.pc;
+    return raw.prototypes[id]?.instructions.find(i=>i.pc===origin);
+  };
+  function equalTail(a:readonly Statement[],b:readonly Statement[],id:number):boolean{
+    const aliases=new Map<LexicalBinding,LexicalBinding>(),inverse=new Set<LexicalBinding>();
+    let fuel=1500;
+    const editions={calls:0,closures:0};
+    function same(x:unknown,y:unknown):boolean{
+      if(--fuel<0)return false;
+      if(Array.isArray(x)||Array.isArray(y))return Array.isArray(x)&&Array.isArray(y)&&x.length===y.length&&x.every((q,i)=>same(q,y[i]));
+      if(x===null||y===null||typeof x!=="object"||typeof y!=="object")return Object.is(x,y);
+      const l=x as Record<string,unknown>,r=y as Record<string,unknown>;
+      if(l.kind!==r.kind||l.syntheticLoopTail||r.syntheticLoopTail||
+        ["function-decl","for","numeric-for","generic-for","while","repeat"].includes(String(l.kind)))return false;
+      if(l.kind==="identifier"){
+        const aa=references.get(l),bb=references.get(r);
+        if(aa===null||bb===null)return false;
+        return aa?!!bb&&(aliases.get(aa)??aa)===bb:!bb&&l.name===r.name;
+      }
+      if(l.kind==="call"||l.kind==="method-call"){
+        const a=(x as Call).evaluation,b=(y as Call).evaluation;
+        if(a?.ownerProtoId!==id||b?.ownerProtoId!==id||a.pc!==b.pc||!rawStep(id,a.pc)?.call)return false;
+        editions.calls++;
+      }
+      if(l.kind==="function-expr"){
+        const a=x as Extract<Expression,{kind:"function-expr"}>,b=y as typeof a;
+        if(a.params.length||b.params.length||a.isVararg||b.isVararg||
+          a.body.statements.length!==1||b.body.statements.length!==1||
+          a.body.statements[0]?.kind!=="return"||b.body.statements[0]?.kind!=="return"||
+          a.creationSite?.ownerProtoId!==id||b.creationSite?.ownerProtoId!==id||a.creationSite.pc!==b.creationSite.pc)return false;
+        const inst=rawStep(id,a.creationSite.pc);
+        if(inst?.opcode!==Opcode.NEWCLOSURE&&inst?.opcode!==Opcode.DUPCLOSURE)return false;
+        editions.closures++;
+      }
+      const keys=new Set([...Object.keys(l),...Object.keys(r)]);
+      if(l.kind==="local"){
+        const aa=declarations.get(l),bb=declarations.get(r);
+        if(!aa||!bb||aa.length!==bb.length)return false;
+        for(const [i,c] of aa.entries()){
+          const d=bb[i]!;
+          if(aliases.has(c)||inverse.has(d))return false;
+          aliases.set(c,d);inverse.add(d);
+        }
+        keys.delete("names");
+      }
+      return [...keys].every(k=>same(l[k],r[k]));
+    }
+    return same(a,b)&&editions.calls>=3&&editions.closures===1;
+  }
+  const body=rewriteBlocks(ast.body,(b,isFunctionBody)=>{
+    if(!isFunctionBody||b===ast.body||b.statements.length<7||b.statements.length>25)return b;
+    for(const [i,s] of b.statements.entries()){
+      if(s.kind!=="if"||s.branches.length||s.alternate||s.consequent.statements.length<6)continue;
+      const outside=b.statements.slice(i+1);
+      if(outside[0]?.kind!=="assign"||outside[1]?.kind!=="assign")continue;
+      const shared=outside.slice(2), first=firstCall(shared[0]), ev=first?.evaluation;
+      if(!ev||!eligible.has(ev.ownerProtoId)||shared.length<5||shared.at(-1)?.kind!=="return")continue;
+      const inst=rawStep(ev.ownerProtoId,ev.pc);
+      const points=ev.operandPcs.flatMap(pc=>{
+        const op=pc===undefined || pc<0 ? undefined : rawStep(ev.ownerProtoId,pc);
+        return op?[op.pc]:[];
+      });
+      if(!inst?.call||!points.length)continue;
+      const instructions=raw.prototypes[ev.ownerProtoId]?.instructions;
+      if(!instructions)continue;
+      let start=Math.min(inst.pc,...points);
+      const idx=instructions.findIndex(step=>step.pc===start), head=instructions[idx], qualifier=instructions[idx-1];
+      // O0 stores the qualifier lookup immediately before its property lookup.
+      if(head?.opcode===Opcode.GETTABLEKS&&qualifier&&
+        (qualifier.opcode===Opcode.GETGLOBAL||qualifier.opcode===Opcode.GETUPVAL)&&qualifier.a===head.b)start=qualifier.pc;
+      if(!instructions.some(x=>x.pc<start && x.jumpTarget===start))continue;
+      const prefix=s.consequent.statements.slice(0,-shared.length), a=s.consequent.statements.slice(-shared.length);
+      if(prefix.length<1||prefix.length>5)continue;
+      const aFirst=firstCall(a[0])?.evaluation;
+      if(aFirst?.ownerProtoId!==ev.ownerProtoId||aFirst.pc!==ev.pc||!equalTail(a,shared,ev.ownerProtoId))continue;
+      // Verify the first shared call has its original lexical destination.
+      // Already-expanded aliases may supply the same printed name without
+      // denoting the same register initialization.
+      const x=(a[0] as LocalDeclaration).definition,y=(shared[0] as LocalDeclaration).definition;
+      if(!x||!y||x.prototypeId!==ev.ownerProtoId||y.prototypeId!==ev.ownerProtoId||x.register!==y.register||x.pc!==y.pc)continue;
+      return {...b,statements:[...b.statements.slice(0,i),
+        {...s,consequent:block(prefix),alternate:block(outside.slice(0,2))},...shared]};
+    }
+    return b;
+  });
+  return body===ast.body?ast:{...ast,body};
+}
