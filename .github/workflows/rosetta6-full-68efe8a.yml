@@ -1,0 +1,109 @@
+name: Rosetta 6 Full candidate
+
+on:
+  push:
+    branches: [bench/rosetta6-full-68efe8a]
+
+permissions:
+  contents: read
+
+env:
+  ENGINE_REV: edcfbbdbbbf65d8d11cc9f2cc355100f0a94c3cb
+  ROSETTA_REV: cfbdabca80a74b7742aa39bd62483c5b6075c5ac
+
+jobs:
+  measure:
+    name: Rosetta 6 ${{ matrix.tier }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        tier: [full]
+    steps:
+      - name: Checkout the pinned LUVEX engine
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ENGINE_REV }}
+          path: engine
+          persist-credentials: false
+      - name: Checkout the pinned official Rosetta suite
+        uses: actions/checkout@v4
+        with:
+          repository: Scrensayol/rosetta
+          ref: ${{ env.ROSETTA_REV }}
+          path: rosetta
+          persist-credentials: false
+      - name: Use Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: engine/package-lock.json
+      - name: Build the decompiler
+        working-directory: engine
+        run: |
+          npm ci
+          npm run build
+      - name: Use the pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.0'
+      - name: Build the official benchmark
+        working-directory: rosetta
+        run: cargo build --release --locked
+      - name: Measure the complete tier
+        shell: bash
+        env:
+          TIER: ${{ matrix.tier }}
+          RAYON_NUM_THREADS: '4'
+        run: |
+          set -euo pipefail
+          case "$TIER" in
+            full) ;;
+            *) exit 64 ;;
+          esac
+          engine="$GITHUB_WORKSPACE/engine"
+          suite="$GITHUB_WORKSPACE/rosetta"
+          out="$GITHUB_WORKSPACE/results/$TIER"
+          mkdir -p "$out"
+          test "$(git -C "$engine" rev-parse HEAD)" = "$ENGINE_REV"
+          test "$(git -C "$suite" rev-parse HEAD)" = "$ROSETTA_REV"
+          export ANNONYA_DIR="$engine"
+          cd "$suite"
+          {
+            printf 'Engine revision %s\nRosetta revision %s\n' "$ENGINE_REV" "$ROSETTA_REV"
+            sha256sum adapters/annonya.sh target/release/rosetta
+          } > "$out/provenance.txt"
+          rc=0
+          target/release/rosetta bench --tier "$TIER" --decompiler 'luvex=./adapters/annonya.sh {}' \
+            --version "luvex=$ENGINE_REV" --out "$out" > "$out/bench.log" 2>&1 || rc=$?
+          cat "$out/bench.log"
+          [[ "$rc" == 0 || "$rc" == 2 ]]
+          report="$out/luvex-$TIER.json"
+          test -s "$report"
+          grep -Fq -- "-> $report" "$out/bench.log"
+          sha256sum "$report" > "$out/report.sha256"
+          python3 - "$report" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, os, sys
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              result = json.load(stream)
+          assert result["format"] == "rosetta-result" and result["schema"] == 1
+          assert result["suite"]["name"] == "rosetta-6"
+          assert result["suite"]["tier"] == os.environ["TIER"] and result["profiles"]
+          assert result["decompiler"] == {"name": "luvex", "version": os.environ["ENGINE_REV"]}
+          score, totals = result["score"], result["totals"]
+          assert score["total"] > 0 and score["passed"] == totals.get("pass", 0)
+          assert score["total"] == sum(v for k, v in totals.items() if k != "unusable")
+          print(f'## {result["suite"]["tier"]}: {score["passed"]}/{score["total"]}')
+          print(f'Suite: `{result["suite"]["hash"]}`; engine: `{os.environ["ENGINE_REV"]}`.')
+          print(f'Unusable originals: {totals.get("unusable", 0)}.')
+          PY
+      - name: Retain the exact report and run logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rosetta6-${{ matrix.tier }}-${{ env.ENGINE_REV }}
+          path: results/${{ matrix.tier }}/
+          retention-days: 30
+          if-no-files-found: warn
