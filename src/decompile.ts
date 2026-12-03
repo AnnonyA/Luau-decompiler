@@ -1,3 +1,4 @@
+import { recoverNativeScopedFlagNames } from "./reconstruct/NativeScopedFlagNames.js";
 import { recoverNativeStableGuardLadders } from "./reconstruct/NativeStableGuardLadders.js";
 import { recoverNativeSharedCallTails } from "./reconstruct/NativeSharedCallTails.js";
 import { recoverNativePrivateTemplateRecords } from "./reconstruct/NativePrivateTemplateRecords.js";
@@ -292,6 +293,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     ast = recoverNativeRepeatedCallSites(ast, reconstructionModule, decoded.module);
     ast = recoverNativeSharedCallTails(ast, reconstructionModule, decoded.module);
     ast = recoverNativeStableGuardLadders(ast, reconstructionModule, decoded.module);
+    if (!options.nameCasing || options.nameCasing === "preserve") ast = recoverNativeScopedFlagNames(ast, reconstructionModule, decoded.module);
     if (options.earlyReturn !== false) ast = recoverNativeTerminalGuards(ast, reconstructionModule, decoded.module);
     if (options.ifExpressions !== false) {
       ast = recoverNativeBranchReturnSelect(ast, reconstructionModule, decoded.module);
