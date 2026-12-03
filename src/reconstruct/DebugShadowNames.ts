@@ -176,7 +176,12 @@ export function restoreDebugShadowNames(ast: Chunk, module?: BytecodeModule, ori
         set=name=>{decl.names[index]=name;};
     }
     if (!set || !original || binding.name===original || !isValidIdentifier(original) ||
-        (!exactOrigin && !suffixed(binding.name,original)) || baseline.globals.has(original)) continue;
+        (!exactOrigin && !suffixed(binding.name,original))) continue;
+    // Authentic local names may coexist with a global in a different
+    // lexical lane. Do not do this for merely suffix-matched hints or
+    // for opaque type annotations we cannot include in the binding graph.
+    if (baseline.globals.has(original) && (!exactOrigin ||
+        ["*",original,binding.name].some(n=>types().has(n)))) continue;
     changes.push({binding,next:original!,write(name) {
       set(name);
       for (const ref of [...binding.reads,...binding.writes]) {
@@ -196,7 +201,9 @@ export function restoreDebugShadowNames(ast: Chunk, module?: BytecodeModule, ori
   const refKey = (r: Reference): object => r.declarationRoot ? r.statement : r.node;
   function equivalent(): boolean {
     const current = analyzeBindings(ast.body);
-    if (baseline.bindings.length !== current.bindings.length) return false;
+    if (baseline.bindings.length !== current.bindings.length ||
+        current.globals.size!==baseline.globals.size || [...baseline.globals].some(n=>!current.globals.has(n)) ||
+        current.globalWrites.size!==baseline.globalWrites.size || [...baseline.globalWrites].some(n=>!current.globalWrites.has(n))) return false;
     for (let i=0;i<baseline.bindings.length;i++) {
       const a = baseline.bindings[i]!, b = current.bindings[i]!;
       if (a.declaration !== b.declaration || a.declarationIndex !== b.declarationIndex ||
