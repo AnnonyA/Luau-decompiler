@@ -60,7 +60,7 @@ import {reconcileWrittenLocalTypes} from "./reconstruct/InferredLocalTypes.js";
 import {recoverNativeTailCompound} from "./reconstruct/NativeTailCompound.js";
 import {restoreReturnedNativeRecordName} from "./reconstruct/ReturnedNativeRecordName.js";
 import {recoverDirectModuleReturn} from "./reconstruct/DirectModuleReturn.js";
-import {recoverNativeMethodClosureArgument} from "./reconstruct/NativeMethodClosureArgument.js";
+import {recoverNativeMethodClosureArgument,recoverNativeInsertClosureArgument} from "./reconstruct/NativeMethodClosureArgument.js";
 import {recoverNativeLexicalWrites} from "./reconstruct/NativeLexicalWrites.js";
 import { restoreNativeInitializedArrayNames } from "./reconstruct/NativeInitializedArrayNames.js";
 import {restoreNativeProxyContractName} from "./reconstruct/NativeProxyContractNames.js";
@@ -368,6 +368,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverNativeEmptyTableInitializers(ast, decoded.module, protectedInitializers);
       ast = recoverNativeClosureLocalBindings(ast, reconstructionModule, decoded.module);
       ast = recoverNativeMethodClosureArgument(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeInsertClosureArgument(ast, reconstructionModule, decoded.module);
     }
     if (preserveCasing) ast = restoreNativeProxyContractName(ast);
     if (preserveCasing) ast = restoreNativeInitializedArrayNames(ast, reconstructionModule, decoded.module);

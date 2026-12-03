@@ -9,6 +9,7 @@ const bare=(e:Expression):Expression=>{while(e.kind==="paren")e=e.expression;ret
 const contract=/^`([A-Za-z_][A-Za-z0-9_]{0,47})` must be (?:a |an )?(string|number|boolean|table|function|userdata)( or nil)?[.!]?$/;
 const required=/^`([A-Za-z_][A-Za-z0-9_]{0,47})` is required[.!]?$/;
 const prose=/^(?:[A-Z][a-zA-Z]*(?: [A-Za-z][A-Za-z0-9_]*){0,4} )?([a-z][A-Za-z0-9_]{0,47}) must be (?:a |an )?(string|number|boolean|table|function|userdata)[.!]?$/;
+const lookupNameContract=/^([A-Z][a-zA-Z0-9]{2,28})Name must be a string; got %\*$/;
 const nameContract=/^[A-Z][A-Za-z0-9_]*(?: [A-Za-z][A-Za-z0-9_]*){0,4} must be created using (?:a |an )(string|number|boolean) ([a-z][A-Za-z0-9_]{0,47})[.!]?$/;
 
 /** A retained declaration contract can name a stripped formal. Match the
@@ -23,7 +24,7 @@ export function recoverDeclaredContractFormalNames(ast:Chunk,normal:BytecodeModu
     const n=x as Expression|Statement;
     if((n.kind==="function-decl"||n.kind==="function-expr")&&n.params.length&&n.creationSite)functions.add(n);
     if(n.kind==="literal"&&typeof n.value==="string"&&
-      (contract.test(n.value)||required.test(n.value)||prose.test(n.value)||nameContract.test(n.value)))hasContract=true;
+      (contract.test(n.value)||required.test(n.value)||prose.test(n.value)||nameContract.test(n.value)||lookupNameContract.test(n.value)))hasContract=true;
     for(const [k,v] of Object.entries(x)){
       if(["types","paramTypes","returnType","varargType","genericParams"].includes(k)){
         for(const t of Array.isArray(v)?v:[v])if(typeof t==="string")
@@ -81,7 +82,11 @@ export function recoverDeclaredContractFormalNames(ast:Chunk,normal:BytecodeModu
         if(call.kind!=="call"||call.open||call.args.length!==2||call.evaluation?.ownerProtoId!==p.id||
           !global(call.callee,"assert"))return;
         const message=bare(call.args[1]!);
-        if(message.kind!=="literal"||typeof message.value!=="string")return;
+        const rendered=message.kind==="method-call"&&message.name==="format"&&message.args.length===1&&
+          message.evaluation?.ownerProtoId===p.id&&bare(message.object).kind==="literal"
+          ? bare(message.object) : message;
+        if(rendered.kind!=="literal"||typeof rendered.value!=="string")return;
+        const wording=rendered.value;
         let subject=bare(call.args[0]!);
         if(subject.kind==="identifier"){
           const temp=owners.get(subject),prev=block.statements[k-1];
@@ -92,11 +97,36 @@ export function recoverDeclaredContractFormalNames(ast:Chunk,normal:BytecodeModu
             subject=bare(prev.values[0]!);
           }else return;
         }
-        const requirement=required.exec(message.value),typed=contract.exec(message.value),plain=prose.exec(message.value),named=nameContract.exec(message.value);
-        const label=requirement?.[1]??typed?.[1]??plain?.[1]??named?.[2];
+        const lookup=message.kind==="method-call"?lookupNameContract.exec(wording):null;
+        const requirement=message.kind==="literal"?required.exec(wording):null;
+        const typed=message.kind==="literal"?contract.exec(wording):null;
+        const plain=message.kind==="literal"?prose.exec(wording):null;
+        const named=message.kind==="literal"?nameContract.exec(wording):null;
+        const suffix=lookup?.[1];
+        const label=requirement?.[1]??typed?.[1]??plain?.[1]??named?.[2]??
+          (suffix?suffix[0]!.toLowerCase()+suffix.slice(1)+"Name":undefined);
         if(!label||!isValidIdentifier(label)||types.has(label)||originals.globals.has(label))return;
         let param:LexicalBinding|undefined;
-        if(requirement)param=asNil(subject,"~=");
+        if(lookup&&suffix&&message.kind==="method-call"){
+          // A styled diagnostic label is not enough. Link it to the
+          // actual named getter, the reported type and an earlier key read.
+          const method="Get"+suffix;
+          if(fn.kind!=="function-decl"||fn.local||!fn.name.endsWith("."+method)||
+            p.debugName!==method||p.numParams!==1||fn.isVararg||block!==fn.body) return;
+          const inspect=bare(message.args[0]!);
+          param=asType(subject,"string");
+          if(!param||inspect.kind!=="call"||inspect.open||inspect.args.length!==1||
+            inspect.evaluation?.ownerProtoId!==p.id||(!global(inspect.callee,"type")&&!global(inspect.callee,"typeof"))||
+            owners.get(bare(inspect.args[0]!))!==param)return;
+          const present=block.statements.slice(0,k).some(s=>{
+            if(s.kind!=="local"||s.names.length!==1||s.values.length!==1)return false;
+            const value=bare(s.values[0]!);
+            if(value.kind!=="index"||owners.get(bare(value.key))!==param)return false;
+            const captured=owners.get(bare(value.table));
+            return !!captured&&captured.scope!==fn.body&&captured.declaration.kind==="local";
+          });
+          if(!present)return;
+        }else if(requirement)param=asNil(subject,"~=");
         else if(typed?.[3]){
           if(subject.kind!=="binary"||subject.op!=="or")return;
           const a=asType(subject.left,typed[2]!),b=asType(subject.right,typed[2]!);
