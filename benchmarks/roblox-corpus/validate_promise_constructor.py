@@ -20,6 +20,8 @@ def main():
     parser.add_argument("--results", type=Path, required=True, help="sealed benchmark results.json")
     parser.add_argument("--compiler", type=Path, required=True, help="same Luau compiler binary recorded in results.json")
     parser.add_argument("--host", type=Path, required=True, help="native Luau corpus host")
+    parser.add_argument("--empty-route-sites", action="store_true",
+                        help="also compare the two empty Promise._all routes")
     args = parser.parse_args()
     results, compiler, host = (p.resolve() for p in (args.results, args.compiler, args.host))
     data = json.loads(results.read_text())
@@ -32,6 +34,11 @@ def main():
         parser.error("expected at least one sealed profile")
     runtime = (HERE / "runtime.luau").read_text()
     scenario = (HERE / "heldouts/promise-constructor.luau").read_text()
+    if args.empty_route_sites:
+        empty = (HERE / "heldouts/native-promise-empty-routes.luau").read_text()
+        scenario = ("local upstream=(function()\n"+scenario+"\nend)()\n"
+                    +"local empty=(function()\n"+empty+"\nend)()\n"
+                    +"return function(...) upstream(...); empty(...) end")
     harness = ("local run = (function()\n" + runtime + "\nend)()\n"
                "local scenario = (function()\n" + scenario + "\nend)()\n"
                'run({"promise/lib/init.lua","promise/lib/init.spec.lua"}, scenario, "promise", {})\n')
@@ -62,6 +69,8 @@ def main():
             if (traces[0] != traces[1] or len(observations) != 7 or b"DONE" not in lines
                     or not {b"COVERED\tpromise/lib/init.lua", b"COVERED\tpromise/lib/init.spec.lua"}.issubset(lines)):
                 raise RuntimeError(f"{profile}: incomplete or differing heldout execution")
+            if args.empty_route_sites and sum(l.startswith(b"OBS\tpromise.empty-route-site\t3\ttrue\t") for l in lines) != 1:
+                raise RuntimeError(f"{profile}: missing Promise terminal call-site witness")
             report.append({"profile": profile, "tests": len(observations),
                            "assertions": sum(int(line.split(b"\t")[-1]) for line in observations),
                            "trace_sha256": checksum(stdout)})

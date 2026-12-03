@@ -304,3 +304,12 @@ Add `--check-component-site` to the renderer replay for the real
 `Component:setState` lifecycle. A component mounted and updated through
 Roact must call derived-state calculation from the same native site
 during both deferred phases, and must preserve the render/update trace.
+
+### Optional Promise empty-resolution replay
+
+Add `--empty-route-sites` to `validate_promise_constructor.py` to compare
+the two native early-resolution routes of `Promise._all`. The fixture
+checks that an empty input and a zero requested count call the same
+resolver site, resolve separate empty tables, and leave a nonempty
+resolution unchanged. This supplements the seven upstream constructor
+specs without changing the frozen corpus.
