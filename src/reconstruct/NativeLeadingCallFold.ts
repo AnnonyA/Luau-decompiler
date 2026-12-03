@@ -36,12 +36,13 @@ export function recoverNativeLeadingCallFold(ast:Chunk,module:BytecodeModule,raw
       if(value.fields.length<1||value.fields.length>32||value.fields.some(f=>f.key||f.name||f.value.kind!=="literal"))continue;
       const call=firstCall(after.expression),site=call?.evaluation,def=before.definition,owner=owners.get(before);
       if(!owner||owner.captured||owner.writes.length||owner.reads.length!==1||call?.callee.kind!=="identifier"||
-        owner.reads[0]?.node!==call.callee||site?.ownerProtoId!==def.prototypeId||site.operandPcs[0]!==def.pc||
+        owner.reads[0]?.node!==call.callee||site?.ownerProtoId!==def.prototypeId||site.operandPcs[0]===undefined||
         table.ownerProtoId!==def.prototypeId)continue;
       const p=raw.prototypes[def.prototypeId],np=module.prototypes[def.prototypeId];
       if(!p||!np)continue;
       const rawPC=(pc:number)=>{const n=np.instructions.find(x=>x.pc===pc);return n?.originalPc??n?.pc;};
-      const alloc=p.instructions.findIndex(x=>x.pc===rawPC(table.pc)), lookup=p.instructions.findIndex(x=>x.pc===rawPC(def.pc)),
+      if(rawPC(site.operandPcs[0]!)!==def.pc)continue;
+      const alloc=p.instructions.findIndex(x=>x.pc===table.pc), lookup=p.instructions.findIndex(x=>x.pc===def.pc),
         invoke=p.instructions.findIndex(x=>x.pc===rawPC(site.pc));
       if(alloc<0||alloc>=lookup||lookup>=invoke||invoke-alloc>100)continue;
       const a=p.instructions[alloc]!, get=p.instructions[lookup]!, c=p.instructions[invoke]!, store=p.instructions[lookup-1]!;

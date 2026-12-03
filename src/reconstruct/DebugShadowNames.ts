@@ -1,4 +1,4 @@
-import type {Chunk,LocalDeclaration} from '../ast/Ast.js';
+import type {Chunk,LocalDeclaration,TableExpression} from '../ast/Ast.js';
 import {analyzeBindings, type LexicalBinding, type Reference} from '../analysis/Bindings.js';
 import {Opcode} from '../decode/Opcode.js';
 import type {BytecodeModule, Prototype} from '../decode/Prototype.js';
@@ -16,6 +16,28 @@ interface Rename {
 /** Internal SSA names must start unique. Once all structural and lifetime
  * passes are finished, restore exact debug spellings where reusing a name
  * leaves every declaration, captured cell, use and write bound as before. */
+/** An open list initializer has no ordinary MOVE definition at the start
+ * of its debug range. That range opens on SETLIST, not NEWTABLE. */
+export function nativeVarargTableLabel(p:Prototype,pc:number,slot:number):string|undefined {
+  if(!p.isVararg||!p.lineInfo)return;
+  const i=p.instructions.findIndex(x=>x.pc===pc);
+  if(i<0)return;
+  const [alloc,load,store]=p.instructions.slice(i,i+3);
+  if(alloc?.opcode!==Opcode.NEWTABLE||alloc.a!==slot||
+    load?.opcode!==Opcode.GETVARARGS||load.a!==slot+1||load.b!==0||
+    store?.opcode!==Opcode.SETLIST||store.a!==slot||store.b!==load.a||store.c!==0||store.aux!==1||
+    p.instructions.some(x=>x.jumpTarget!==undefined&&x.jumpTarget>alloc.pc&&x.jumpTarget<=store.pc)) return;
+  const opening=store.pc+store.width;
+  const live=p.locals.filter(l=>l.register===slot&&l.startPc<=opening&&opening<l.endPc);
+  if(live.length===1&&live[0]!.startPc===opening&&isValidIdentifier(live[0]!.name))return live[0]!.name;
+}
+
+function bareVarargTable(d:LocalDeclaration):TableExpression|undefined {
+  const t=d.values[0];
+  if(d.names.length===1&&d.values.length===1&&t?.kind==='table'&&t.nativeTableSite&&
+    t.fields.length===1&&!t.fields[0]?.name&&!t.fields[0]?.key&&t.fields[0]?.value.kind==='vararg')return t;
+}
+
 export function restoreDebugShadowNames(ast: Chunk, module?: BytecodeModule, original?: BytecodeModule): Chunk {
   const pending: unknown[] = [ast.body];
   const canCheckFormals = !!module?.prototypes.some(proto => proto.numParams > 0 && proto.locals.some(local => local.startPc === 0));
@@ -32,6 +54,10 @@ export function restoreDebugShadowNames(ast: Chunk, module?: BytecodeModule, ori
         canCheckFormals && (node.kind === 'function-decl' || node.kind === 'function-expr') &&
         node.params?.some(name => /[0-9]$/.test(name))) {
       candidate = true;
+      break;
+    }
+    if(canCheckDefinitions&&node.kind==='local'&&bareVarargTable(node as LocalDeclaration)){
+      candidate=true;
       break;
     }
     if (node.kind==='numeric-for'&&suffixed(node.name,node.nativeIteratorName) ||
@@ -92,6 +118,7 @@ export function restoreDebugShadowNames(ast: Chunk, module?: BytecodeModule, ori
   // stem (e.g. a loop's original start bound) with a scratch role. To restore
   // a *different* stem, demand the original writer and precise raw lexical
   // opening, rather than using the normalized slot or an unrelated string.
+  const rawProto=(id:number)=>original?.prototypes[id];
   const producers = new Map<number,Map<number,Prototype['instructions'][number]>>();
   function exactNativeDefinition(definition: {prototypeId:number;pc:number;register:number;debugName?:string}|undefined):boolean {
     if (!definition?.debugName || !original) return false;
@@ -147,6 +174,15 @@ export function restoreDebugShadowNames(ast: Chunk, module?: BytecodeModule, ori
         !decl.syntheticLoopTail && !decl.values.some(v=>v.kind==='function-expr')) {
       original = decl.definition?.debugName;
       exactOrigin = exactNativeDefinition(decl.definition);
+      if(!original&&decl.values.length===1){
+        const table=bareVarargTable(decl),site=table?.nativeTableSite;
+        const p=site&&rawProto(site.ownerProtoId);
+        const label=p&&site?nativeVarargTableLabel(p,site.pc,site.register):undefined;
+        if(label&&!["*",label,binding.name].some(name=>types().has(name))){
+          original=label;
+          exactOrigin=true;
+        }
+      }
       set = name => { decl.names[0] = name; };
     } else if (decl.kind==='local' && index!==undefined && decl.names.length>1 && !decl.syntheticLoopTail &&
         !decl.values.some(v=>v.kind==='function-expr') && decl.slotDefinitions) {

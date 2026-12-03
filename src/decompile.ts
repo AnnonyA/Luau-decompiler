@@ -9,6 +9,8 @@ import { recoverIndexedStoreRoles } from "./reconstruct/IndexedStoreRoles.js";
 import { recoverNativeDelayedKeyedStores } from "./reconstruct/NativeDelayedKeyedStores.js";
 import { recoverNativeFieldFunctions } from "./reconstruct/NativeFieldFunctions.js";
 import { recoverNativeMetatableFields } from "./reconstruct/NativeMetatableFields.js";
+import { recoverNativeIndexRecordFold } from "./reconstruct/NativeIndexRecordFold.js";
+import { recoverNativeIndexRecordO0Fold } from "./reconstruct/NativeIndexRecordO0Fold.js";
 import { recoverNativeGenericVararg } from "./reconstruct/NativeGenericVararg.js";
 import { recoverRelativeIndexRoles } from "./reconstruct/RelativeIndexRoles.js";
 import { recoverNativeMetatableArguments } from "./reconstruct/NativeMetatableArguments.js";
@@ -287,6 +289,8 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverNativeMetatableArguments(ast, reconstructionModule, decoded.module);
       ast = recoverNativeMetatableFields(ast, reconstructionModule, decoded.module);
       ast = recoverNativeFieldFunctions(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeIndexRecordFold(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeIndexRecordO0Fold(ast, reconstructionModule, decoded.module);
       ast = recoverNativeGenericVararg(ast, reconstructionModule, decoded.module);
       ast = recoverGuardedDebugAliases(ast, reconstructionModule, decoded.module);
       ast = recoverNativeBranchLocalJoin(ast, reconstructionModule, decoded.module);

@@ -252,7 +252,7 @@ export interface TableField {
 export interface TableExpression {
   kind: "table";
   fields: TableField[];
-  /** Native allocation provenance, retained for delayed initializer recovery. */
+  /** Native allocation provenance. The PC is in the original, not normalized, bytecode. */
   nativeTableSite?: {ownerProtoId:number; pc:number; register:number};
   /** Exact one-key DUPTABLE reservation; unrelated later stores stay explicit. */
   templateKeys?: readonly [string];
