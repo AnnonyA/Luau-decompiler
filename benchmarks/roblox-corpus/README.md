@@ -416,3 +416,23 @@ deterministic RNG and a limited JSON adapter for string-to-string objects.
 It does not assert general compatibility with Roblox's full HttpService JSON
 implementation. The suite also covers copies, reconciliation, random selection and
 selection helpers, map/reduce, zip, and locked tables. This is not scored.
+
+### Independent Promise aggregate diagnostics
+
+The corpus workflow compares the actual errors from pinned Promise
+`all` and `race` in all six profiles, using the exact original and rebuilt
+production bytecode. The replay checks non-array Promise objects, bad
+elements and non-tables, plus valid aggregation and a race result with
+trailing nil values. It compares the full diagnostic payload after the
+caller-location prefix, and saves a report-linked receipt with the traces.
+
+Two of the pinned upstream cases expect a truthy `pcall` result while
+also expecting a thrown non-Promise diagnostic. The separate replay
+requires the native `false, diagnostic` outcome instead. It does not
+modify upstream specs, reclassify their failures, or change corpus scores.
+
+```sh
+python3 benchmarks/roblox-corpus/validate_promise_aggregate_errors.py \
+  --results path/to/results.json --compiler path/to/luau-compile \
+  --host path/to/corpus-host --save-traces path/to/new-trace-directory
+```

@@ -57,6 +57,13 @@ jobs:
           python3 benchmarks/roblox-corpus/run.py \
             --upstream tmp/roblox-upstream --compiler tmp/roblox-luau/luau-compile \
             --host tmp/roblox-corpus-host --output tmp/roblox-roundtrip --tier "$CORPUS_GATE"
+      - name: Compare sealed Promise aggregate diagnostics
+        if: ${{ (inputs.gate || 'scenarios') == 'scenarios' }}
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 benchmarks/roblox-corpus/validate_promise_aggregate_errors.py \
+            --results tmp/roblox-roundtrip/results.json --compiler tmp/roblox-luau/luau-compile \
+            --host tmp/roblox-corpus-host --save-traces tmp/roblox-roundtrip/promise-aggregate-traces \
+            > tmp/roblox-roundtrip/promise-aggregate-receipt.json
       - name: Summarize results
         if: always()
         run: |
