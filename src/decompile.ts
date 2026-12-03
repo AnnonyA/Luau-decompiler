@@ -1,4 +1,5 @@
 import { restoreLinkedClosureNames } from "./reconstruct/LinkedClosureNames.js";
+import { recoverAssertedParameterLabels } from "./reconstruct/AssertedParameterLabels.js";
 import { normalizeControlFlow } from "./decode/NormalizeControlFlow.js";
 import { applyOptionalRewrites } from "./reconstruct/OptionalRewrites.js";
 import { boundLocalLifetimes } from "./reconstruct/LocalLifetimes.js";
@@ -184,6 +185,10 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if ((!options.nameCasing || options.nameCasing === "preserve") &&
         decoded.module.prototypes.every(p => p.locals.length === 0 && p.upvalueNames.length === 0)) {
       restoreLinkedClosureNames(ast, reconstructionModule);
+    }
+    if (!options.nameCasing || options.nameCasing === "preserve") {
+      const names = new Set(decoded.module.prototypes.flatMap(p => p.locals.map(l => l.name)));
+      recoverAssertedParameterLabels(ast, names, reconstructionModule, decoded.module);
     }
     const validation = validateAst(ast);
     for (const failure of validation) {
