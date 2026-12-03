@@ -64,6 +64,16 @@ jobs:
             --results tmp/roblox-roundtrip/results.json --compiler tmp/roblox-luau/luau-compile \
             --host tmp/roblox-corpus-host --save-traces tmp/roblox-roundtrip/promise-aggregate-traces \
             > tmp/roblox-roundtrip/promise-aggregate-receipt.json
+      - name: Replay the pinned React Luau signal
+        if: ${{ (inputs.gate || 'scenarios') == 'scenarios' }}
+        run: |
+          curl --fail --retry 2 --location --proto '=https' \
+            https://raw.githubusercontent.com/Roblox/react-luau/b658f53426892ea4e86ac16a0d368f966703590b/modules/react/src/createSignal.roblox.lua \
+            --output tmp/react-createSignal.roblox.lua
+          PYTHONDONTWRITEBYTECODE=1 python3 benchmarks/roblox-corpus/validate_react_signal.py \
+            --engine . --source tmp/react-createSignal.roblox.lua --results tmp/roblox-roundtrip/results.json \
+            --compiler tmp/roblox-luau/luau-compile --host tmp/roblox-corpus-host \
+            --output tmp/roblox-roundtrip/react-signal-traces > tmp/roblox-roundtrip/react-signal-receipt.json
       - name: Summarize results
         if: always()
         run: |

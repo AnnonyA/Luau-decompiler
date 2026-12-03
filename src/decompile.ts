@@ -1,3 +1,4 @@
+import { recoverNativeNestedConstructorSchedule } from "./reconstruct/NativeNestedConstructorSchedule.js";
 import { recoverNativeForTailGuards } from "./reconstruct/NativeForTailGuards.js";
 import { recoverNativeKeyedClosureInitializer, recoverNativeKeyedMetatableCallback } from "./reconstruct/NativeKeyedClosureInitializer.js";
 import { recoverNativeModuleSchedule } from "./reconstruct/NativeModuleSchedule.js";
@@ -349,6 +350,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverNativeKeyedMetatableCallback(ast, reconstructionModule, decoded.module);
       ast = recoverNativeExportFieldDeclaration(ast, reconstructionModule, decoded.module);
       ast = recoverNativeModuleSchedule(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeNestedConstructorSchedule(ast, decoded.module);
       ast = recoverNativeMethodClosureArgument(ast, reconstructionModule, decoded.module);
     }
     if (preserveCasing) ast = recoverNativeLexicalWrites(ast, reconstructionModule, decoded.module);

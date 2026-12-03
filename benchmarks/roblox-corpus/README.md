@@ -436,3 +436,14 @@ python3 benchmarks/roblox-corpus/validate_promise_aggregate_errors.py \
   --results path/to/results.json --compiler path/to/luau-compile \
   --host path/to/corpus-host --save-traces path/to/new-trace-directory
 ```
+
+### Optional React Luau signal replay
+
+The scenarios workflow also fetches one SHA-256-checked [React Luau signal module](https://github.com/Roblox/react-luau/blob/b658f53426892ea4e86ac16a0d368f966703590b/modules/react/src/createSignal.roblox.lua).
+It recompiles the original and LUVEX output on all six profiles and runs them
+in fresh headless environments with the feature flag both off and on. The
+replay checks baseline disconnect, the upstream 20/70 listener counts,
+reentrant subscription, nil-bearing argument packs, and error-object identity
+after the pending subscriber queue is restored. Traces and a hash receipt are
+attached separately. This is coverage of that module, not of the full React
+renderer, and does not change the 2,358 scored profiles or the 66 scored traces.
