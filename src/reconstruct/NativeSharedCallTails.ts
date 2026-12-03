@@ -34,7 +34,7 @@ export function recoverNativeSharedCallTails(ast:Chunk, normalized:BytecodeModul
     const origin=normalizedStep?.originalPc??normalizedStep?.pc;
     return raw.prototypes[id]?.instructions.find(i=>i.pc===origin);
   };
-  function equalTail(a:readonly Statement[],b:readonly Statement[],id:number,wantClosure=true):boolean{
+  function equalTail(a:readonly Statement[],b:readonly Statement[],id:number,wantClosure=true,minCalls=3):boolean{
     const aliases=new Map<LexicalBinding,LexicalBinding>(),inverse=new Set<LexicalBinding>();
     let fuel=1500;
     const editions={calls:0,closures:0};
@@ -78,7 +78,7 @@ export function recoverNativeSharedCallTails(ast:Chunk, normalized:BytecodeModul
       }
       return [...keys].every(k=>same(l[k],r[k]));
     }
-    return same(a,b)&&editions.calls>=3&&editions.closures===(wantClosure?1:0);
+    return same(a,b)&&editions.calls>=minCalls&&editions.closures===(wantClosure?1:0);
   }
   function callOwner(nodes:readonly Statement[]):number|undefined {
     const pending:unknown[]=[nodes];
@@ -175,5 +175,56 @@ export function recoverNativeSharedCallTails(ast:Chunk, normalized:BytecodeModul
     });
     return changed?{...b,statements}:b;
   });
-  return converged===ast.body?ast:{...ast,body:converged};
+  // Three OR alternatives can converge on a native write/write/method
+  // packet. The middle comparison's left source operand may be a local
+  // snapshot, emitted before a reversed <=. Reversing that spelling back
+  // to >= preserves both operand lookup order and __le argument order.
+  const ordered=rewriteBlocks(converged,b=>{
+    let dirty=false;
+    const statements=b.statements.map(outer=>{
+      if(outer.kind!=="if"||outer.branches.length||!outer.alternate||outer.consequent.statements.length!==2||
+        outer.test.kind!=="binary"||outer.test.op!=="~=")return outer;
+      const [snapshot,middle]=outer.consequent.statements;
+      if(snapshot?.kind!=="local"||snapshot.names.length!==1||snapshot.values.length!==1||
+        snapshot.definition?.debugName||snapshot.debugDeclaration||snapshot.types?.some(Boolean)||
+        middle?.kind!=="if"||middle.branches.length||!middle.alternate||
+        middle.consequent.statements.length!==1||middle.test.kind!=="unary"||middle.test.op!=="not")return outer;
+      const [last]=middle.consequent.statements;
+      if(last?.kind!=="if"||last.branches.length||last.alternate)return outer;
+      let comp=middle.test.argument;
+      for(let limit=0;limit<8&&comp.kind==="paren";limit++)comp=comp.expression;
+      if(comp.kind!=="binary"||comp.op!=="<="||comp.left.kind!=="property"||comp.right.kind!=="identifier")return outer;
+      const operand=snapshot.values[0],slot=references.get(comp.right);
+      if(operand?.kind!=="property"||!slot||slot.declaration!==snapshot||slot.captured||slot.writes.length||
+        slot.reads.length!==1||slot.reads[0]?.node!==comp.right)return outer;
+      const a=outer.alternate.statements,m=middle.alternate.statements,z=last.consequent.statements;
+      if(a.length!==3||m.length!==3||z.length!==3)return outer;
+      const [one,two,call]=a;
+      if(one?.kind!=="assign"||two?.kind!=="assign"||call?.kind!=="expression-stmt"||call.expression.kind!=="method-call"||
+        one.targets.length!==1||two.targets.length!==1||one.values.length!==1||two.values.length!==1||
+        one.targets[0]?.kind!=="property"||two.targets[0]?.kind!=="property"||
+        one.values[0]?.kind!=="property"||two.values[0]?.kind!=="property")return outer;
+      const ev=call.expression.evaluation;
+      if(!ev||!equalTail(a,m,ev.ownerProtoId,false,1)||!equalTail(a,z,ev.ownerProtoId,false,1))return outer;
+      const native=rawStep(ev.ownerProtoId,ev.pc), p=raw.prototypes[ev.ownerProtoId];
+      const at=p?.instructions.findIndex(i=>i===native)??-1;
+      if(!p||at<5||native?.call?.resultCount!==0)return outer;
+      const [readOne,storeOne,readTwo,storeTwo,method]=p.instructions.slice(at-5,at);
+      const expected=[one.values[0].name,one.targets[0].name,two.values[0].name,two.targets[0].name];
+      const ops=[readOne,storeOne,readTwo,storeTwo];
+      if(!ops.every((i,n)=>{
+        const k=i?.constantIndex===undefined?undefined:p.constants[i.constantIndex];
+        return i?.opcode===(n%2===0?Opcode.GETTABLEKS:Opcode.SETTABLEKS)&&k?.kind==="string"&&k.value===expected[n];
+      })||method?.opcode!==Opcode.NAMECALL||readOne?.a!==storeOne?.a||readTwo?.a!==storeTwo?.a||
+        readOne?.b!==storeOne?.b||readTwo?.b!==storeTwo?.b||readOne?.b!==readTwo?.b||
+        p.instructions.filter(i=>i.jumpTarget===readOne?.pc&&i.pc<readOne!.pc).length<2)return outer;
+      dirty=true;
+      const swapped:Expression={...comp,op:">=",left:operand,right:comp.left};
+      return {...outer,test:{kind:"binary" as const,op:"or" as const,
+        left:{kind:"binary" as const,op:"or" as const,left:{...outer.test,op:"==" as const},right:swapped},
+        right:last.test},consequent:outer.alternate,alternate:undefined};
+    });
+    return dirty?{...b,statements}:b;
+  });
+  return ordered===ast.body?ast:{...ast,body:ordered};
 }
