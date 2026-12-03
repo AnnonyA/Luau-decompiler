@@ -348,3 +348,17 @@ independent headless witness and does not change the scored corpus.
 python3 benchmarks/roblox-corpus/validate_roact_events.py --suite renderer \
   --check-update-site --results RESULTS.json --compiler LUAU_COMPILE --host CORPUS_HOST
 ```
+
+### Optional Roact setState continuation replay
+
+Use `--check-setstate-joins` in the renderer replay to compare native
+`setState` continuations after a diagnostic returns, throws, or reaches
+a genuine unmount return. A second witness exercises function, table,
+and invalid updater values, checks the shared continuation and the
+original nil value, and verifies unchanged render and cleanup behavior.
+The diagnostic is intercepted only inside the sealed headless replay.
+
+```sh
+python3 benchmarks/roblox-corpus/validate_roact_events.py --suite renderer \
+  --check-setstate-joins --results RESULTS.json --compiler LUAU_COMPILE --host CORPUS_HOST
+```

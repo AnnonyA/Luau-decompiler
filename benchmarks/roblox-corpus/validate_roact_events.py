@@ -15,7 +15,7 @@ REPLAYS = {
 }
 
 
-def replay(report_path, compiler, host, save, replay_name, check_callsites=False, check_component_site=False, check_update_site=False):
+def replay(report_path, compiler, host, save, replay_name, check_callsites=False, check_component_site=False, check_update_site=False, check_setstate_joins=False):
     suites, fixture_name, cases, assertions = REPLAYS[replay_name]
     summary = b"OBS\troact.spec.summary\t5\t%d\t%d\t0\t%d\t0" % (len(suites), cases, assertions)
     report = json.loads(report_path.read_bytes())
@@ -51,6 +51,8 @@ def replay(report_path, compiler, host, save, replay_name, check_callsites=False
         probes.append("native-roact-component-callsites.luau")
     if check_update_site:
         probes.append("native-roact-update-callsites.luau")
+    if check_setstate_joins:
+        probes.append("native-roact-setstate-joins.luau")
     if probes:
         after_suite = "suite(root, requireModule, emit)\n" + "\n".join(
             (HERE / "heldouts" / probe).read_text() for probe in probes
@@ -95,6 +97,8 @@ def replay(report_path, compiler, host, save, replay_name, check_callsites=False
                 raise ValueError(f"{profile}: component call-site witness not observed")
             if check_update_site and sum(l.startswith(b"OBS\troact.update.shared-site\t2\ttrue\t") for l in lines) != 1:
                 raise ValueError(f"{profile}: update call-site witness not observed")
+            if check_setstate_joins and sum(l.startswith(b"OBS\troact.setstate.nil-phi\t4\ttrue\ttrue\t") for l in lines) != 1:
+                raise ValueError(f"{profile}: setState join witness not observed")
             result[profile] = {"cases": cases, "assertions": assertions, "loaded": sorted(modules),
                                "stdout_sha256": digest(traces[0])}
     return {"engine_base_commit": report["engine_base_commit"], "report_sha256": digest(report_path.read_bytes()),
@@ -113,14 +117,16 @@ def main():
                         help="add the mounted/updated setState derivation observer")
     parser.add_argument("--check-update-site", action="store_true",
                         help="add the shared state/props update derivation observer")
+    parser.add_argument("--check-setstate-joins", action="store_true",
+                        help="add the returning diagnostic and nil-operand observers")
     args = parser.parse_args()
-    if (args.check_callsites or args.check_component_site or args.check_update_site) and args.suite != "renderer":
+    if (args.check_callsites or args.check_component_site or args.check_update_site or args.check_setstate_joins) and args.suite != "renderer":
         parser.error("call-site observers require --suite renderer")
     try:
         save = args.save_traces.resolve() if args.save_traces else None
         if save:
             save.mkdir(parents=True, exist_ok=True)
-        print(json.dumps(replay(args.results.resolve(), args.compiler.resolve(), args.host.resolve(), save, args.suite, args.check_callsites, args.check_component_site, args.check_update_site), indent=2))
+        print(json.dumps(replay(args.results.resolve(), args.compiler.resolve(), args.host.resolve(), save, args.suite, args.check_callsites, args.check_component_site, args.check_update_site, args.check_setstate_joins), indent=2))
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise SystemExit(str(exc)) from exc
 
