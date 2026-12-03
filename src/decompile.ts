@@ -1,3 +1,4 @@
+import { recoverDeclaredContractFormalNames } from "./reconstruct/DeclaredContractFormalNames.js";
 import { recoverMetamethodRoleNames } from "./reconstruct/MetamethodRoleNames.js";
 import type { Statement } from "./ast/Ast.js";
 import { nativeSeparateReturnSlots } from "./reconstruct/NativeSeparateReturnSlots.js";
@@ -6,7 +7,7 @@ import { recoverNativeClosureLocalBindings } from "./reconstruct/NativeClosureLo
 import { recoverArrayConsumerNames } from "./reconstruct/ArrayConsumerNames.js";
 import { recoverNativeNestedConstructorSchedule } from "./reconstruct/NativeNestedConstructorSchedule.js";
 import { recoverNativeForTailGuards } from "./reconstruct/NativeForTailGuards.js";
-import { recoverNativeKeyedClosureInitializer, recoverNativeKeyedMetatableCallback } from "./reconstruct/NativeKeyedClosureInitializer.js";
+import { recoverNativeKeyedClosureInitializer, recoverNativeKeyedMetatableCallback, recoverNativeReturnedMetatableClosure } from "./reconstruct/NativeKeyedClosureInitializer.js";
 import { recoverNativeModuleSchedule } from "./reconstruct/NativeModuleSchedule.js";
 import { recoverNativeExportFieldDeclaration } from "./reconstruct/NativeExportFieldDeclaration.js";
 import { recoverNativeClosureCallRecords } from "./reconstruct/NativeClosureCallRecords.js";
@@ -355,6 +356,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverNativeClosureCallRecords(ast, reconstructionModule, decoded.module);
       ast = recoverNativeKeyedClosureInitializer(ast, reconstructionModule, decoded.module);
       ast = recoverNativeKeyedMetatableCallback(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeReturnedMetatableClosure(ast, reconstructionModule, decoded.module);
       ast = recoverNativeExportFieldDeclaration(ast, reconstructionModule, decoded.module);
       const protectedInitializers=new Set<Statement>();
       ast = recoverNativeModuleSchedule(ast, reconstructionModule, decoded.module, protectedInitializers);
@@ -365,6 +367,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     }
     if (preserveCasing) ast = recoverNativeLexicalWrites(ast, reconstructionModule, decoded.module);
     if (preserveCasing) ast = recoverMetamethodRoleNames(ast, debugNames);
+    if (preserveCasing) ast = recoverDeclaredContractFormalNames(ast, reconstructionModule, decoded.module, debugNames);
     if (preserveCasing) ast = recoverArrayConsumerNames(ast, debugNames);
     if (!options.typeAnnotations || options.typeAnnotations === "useful") ast = reconcileWrittenLocalTypes(ast);
     const validation = validateAst(ast);

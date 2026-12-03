@@ -111,3 +111,79 @@ export function recoverNativeKeyedMetatableCallback(ast:Chunk,normal:BytecodeMod
   }
   return ast;
 }
+
+/** Recover a fresh function in the second private argument of a returned
+ * metatable call. The native global lookup precedes both constructors, and
+ * the first constructor contains only one previously live local value. */
+export function recoverNativeReturnedMetatableClosure(ast:Chunk,normal:BytecodeModule,raw:BytecodeModule):Chunk {
+  if(!raw.prototypes.some(p=>p.constants.some(k=>k.kind==="string"&&k.value==="setmetatable")))return ast;
+  const {bindings}=analyzeBindings(ast.body);
+  const owners=new Map<Expression,LexicalBinding|null>();
+  for(const b of bindings)for(const r of b.reads){
+    const previous=owners.get(r.node);
+    owners.set(r.node,previous===undefined||previous===b?b:null);
+  }
+  for(const b of bindings){
+    const f=b.declaration, use=b.reads[0];
+    if(f.kind!=="function-decl"||!f.local||!f.creationSite||f.closureIdentity||b.captured||
+       b.writes.length||b.reads.length!==1||!use||use.scope!==b.scope)continue;
+    const body=b.scope.statements, stmt=use.statement, at=body.indexOf(stmt);
+    if(at<2||at!==body.length-1||body[at-1]!==f||stmt.kind!=="return"||stmt.values.length!==1)continue;
+    const call=stmt.values[0];
+    if(call?.kind!=="call"||call.args.length!==2||call.callee.kind!=="identifier"||!call.evaluation)continue;
+    const holder=owners.get(call.callee), decl=holder?.declaration;
+    if(!holder||holder.scope!==b.scope||holder.writes.length||holder.reads.length!==1||holder.captured||
+       decl?.kind!=="local"||body[at-2]!==decl||decl.debugDeclaration||decl.slotDefinitions||
+       decl.definition?.debugName||decl.names.length!==1||decl.values.length!==1||decl.types?.some(Boolean))continue;
+    const global=decl.values[0];
+    if(global?.kind!=="identifier"||global.name!=="setmetatable"||owners.has(global))continue;
+    const [record,meta]=call.args;
+    if(record?.kind!=="table"||meta?.kind!=="table"||!record.nativeTableSite||!meta.nativeTableSite||
+       record.fields.length!==1||meta.fields.length!==1)continue;
+    const field=record.fields[0]!, method=meta.fields[0]!;
+    const spelled=(x:typeof field)=>x.name??(x.key?.kind==="literal"&&typeof x.key.value==="string"?x.key.value:undefined);
+    const fieldKey=spelled(field), methodKey=spelled(method);
+    if(!fieldKey||!isValidIdentifier(fieldKey)||field.list||
+       field.value.kind!=="identifier"||!owners.get(field.value)||!methodKey?.startsWith("__")||
+       !isValidIdentifier(methodKey)||method.list||method.value!==use.node)continue;
+    const {ownerProtoId:id,pc,register}=record.nativeTableSite, q=meta.nativeTableSite;
+    const p=raw.prototypes[id], n=normal.prototypes[id];
+    if(!p?.lineInfo||!n||q.ownerProtoId!==id||f.creationSite.ownerProtoId!==id||
+       call.evaluation.ownerProtoId!==id||decl.definition?.prototypeId!==id)continue;
+    const code=p.instructions, pos=code.findIndex(i=>i.pc===pc);
+    const [load,first,k1,s1,second,k2,create]=code.slice(pos-1,pos+6);
+    if(pos<1||load?.opcode!==Opcode.GETGLOBAL||load.a!==register-1||load.pc!==decl.definition.pc||
+       first?.opcode!==Opcode.DUPTABLE||first.a!==register||!k1||
+       (k1.opcode!==Opcode.LOADK&&k1.opcode!==Opcode.LOADKX)||k1.a!==register+1||
+       s1?.opcode!==Opcode.SETTABLE||s1.b!==register||s1.c!==k1.a||s1.a>=load.a||
+       second?.opcode!==Opcode.DUPTABLE||second.pc!==q.pc||second.a!==q.register||second.a!==register+1||
+       !k2||(k2.opcode!==Opcode.LOADK&&k2.opcode!==Opcode.LOADKX)||k2.a!==second.a+1||
+       create?.opcode!==Opcode.NEWCLOSURE||create.a!==k2.a+1)continue;
+    const lookup=p.constants[load.constantIndex??-1];
+    if(lookup?.kind!=="string"||lookup.value!=="setmetatable")continue;
+    const rTemplate=p.constants[first.d], mTemplate=p.constants[second.d];
+    if(rTemplate?.kind!=="table"||rTemplate.keys.length!==1||rTemplate.keys[0]!==k1.constantIndex||
+       mTemplate?.kind!=="table"||mTemplate.keys.length!==1||mTemplate.keys[0]!==k2.constantIndex)continue;
+    const rKey=p.constants[rTemplate.keys[0]!], mKey=p.constants[mTemplate.keys[0]!];
+    if(rKey?.kind!=="string"||rKey.value!==fieldKey||mKey?.kind!=="string"||mKey.value!==methodKey)continue;
+    const child=raw.prototypes[p.childProtoIds[create.d]??-1];
+    const origin=n.instructions.find(i=>i.pc===f.creationSite!.pc);
+    const invocation=n.instructions.find(i=>i.pc===call.evaluation!.pc);
+    if(!child||child.debugName!==methodKey||child.numParams!==f.params.length||child.isVararg!==f.isVararg||
+       child.numUpvalues>32||create.pc!==(origin?.originalPc??origin?.pc))continue;
+    const end=pos+6+child.numUpvalues;
+    const [finish,invoke,ret]=code.slice(end,end+3);
+    if(finish?.opcode!==Opcode.SETTABLE||finish.a!==create.a||finish.b!==second.a||finish.c!==k2.a||
+       (invoke?.opcode!==Opcode.CALL&&invoke?.opcode!==Opcode.CALLFB)||invoke.a!==load.a||
+       invoke.b!==3||invoke.c!==0||invoke.pc!==(invocation?.originalPc??invocation?.pc)||
+       ret?.opcode!==Opcode.RETURN||ret.a!==load.a||ret.b!==0||
+       code.slice(pos+6,end).some(i=>i.opcode!==Opcode.CAPTURE||i.a>2||i.a!==2&&i.b>=load.a)||
+       code.some(i=>i.jumpTarget!==undefined&&i.jumpTarget>load.pc&&i.jumpTarget<=ret.pc)||
+       p.locals.some(l=>l.register>=load.a&&l.register<=create.a&&l.startPc<=ret.pc&&l.endPc>load.pc)||
+       lineAt(p,k2.pc)!==lineAt(p,create.pc)||lineAt(p,create.pc)!==lineAt(p,finish.pc))continue;
+    const {kind:_,name:__,local:___,...detail}=f;
+    const callback={...detail,kind:"function-expr" as const,debugName:methodKey};
+    body.splice(at-2,3,{...stmt,values:[{...call,callee:global,args:[record,{...meta,fields:[{name:methodKey,value:callback}]}]}]});
+  }
+  return ast;
+}
