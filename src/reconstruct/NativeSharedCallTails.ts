@@ -226,5 +226,38 @@ export function recoverNativeSharedCallTails(ast:Chunk, normalized:BytecodeModul
     });
     return dirty?{...b,statements}:b;
   });
-  return ordered===ast.body?ast:{...ast,body:ordered};
+  // A ladder arm and its fallthrough can expand one native effect lane
+  // into three copies plus an entirely different default. Rejoin the three
+  // faithful copies; neither successful earlier arms nor defaults rerun.
+  const terminalCases=rewriteBlocks(ordered,b=>{
+    for(const [at,statement] of b.statements.entries()){
+      if(statement.kind!=="if"||statement.branches.length!==1)continue;
+      const gate=statement.branches[0]!;
+      if(gate.test.kind!=="binary"||gate.test.op!=="~=")continue;
+      const terminal=statement.alternate===undefined;
+      if(terminal&&statement.consequent.statements.at(-1)?.kind!=="return")continue;
+      const shared=statement.alternate?.statements??b.statements.slice(at+1);
+      if(shared.length!==(terminal?3:2)||(terminal&&shared.at(-1)?.kind!=="return"))continue;
+      const [inner,...rest]=gate.body.statements;
+      if(inner?.kind!=="if"||inner.test.kind!=="binary"||inner.test.op!=="~="||inner.branches.length||
+        (terminal?!!inner.alternate:(!inner.alternate||rest.length!==0)))continue;
+      const middle=inner.alternate?.statements??rest;
+      const [leaf,...defaultTail]=inner.consequent.statements;
+      if(leaf?.kind!=="if"||leaf.test.kind!=="binary"||leaf.test.op!=="=="||!leaf.branches.length||
+        (terminal?(!!leaf.alternate||defaultTail.at(-1)?.kind!=="return"):(!leaf.alternate||defaultTail.length!==0)))continue;
+      const id=callOwner(shared);
+      if(id===undefined||!eligible.has(id)||
+        !equalTail(shared,middle,id,false,2)||!equalTail(shared,leaf.consequent.statements,id,false,2))continue;
+      const [first,...more]=leaf.branches;
+      if(!first||(terminal&&leaf.branches.some(a=>a.body.statements.at(-1)?.kind!=="return")))continue;
+      const restored:Statement={...statement,branches:[{test:{kind:"binary",op:"or",
+        left:{kind:"binary",op:"or",left:{...gate.test,op:"=="},right:{...inner.test,op:"=="}},
+        right:leaf.test},body:block(shared)}],alternate:block([
+          {...leaf,test:first.test,consequent:first.body,branches:more},...defaultTail,
+        ])};
+      return {...b,statements:[...b.statements.slice(0,at),restored,...(terminal?[]:b.statements.slice(at+1))]};
+    }
+    return b;
+  });
+  return terminalCases===ast.body?ast:{...ast,body:terminalCases};
 }
