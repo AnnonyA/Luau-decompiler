@@ -113,3 +113,16 @@ python3 benchmarks/roblox-corpus/validate_typed_remote.py --results RESULTS.json
 ```
 
 Use `--module net` with the same command to replay Net instead.
+
+### Optional Comm middleware replay
+
+This sealed-byte replay runs the pinned real Comm and Promise modules in
+the headless mock on both sides. It checks nil-preserving open returns,
+server denial, client rewrite order, and error identity. It also records
+that the pinned Promise wrapper remains pending after inbound middleware
+declines a result. This is an upstream behavior check, not a networking
+test or a change to the frozen 66 scenarios.
+
+```sh
+python3 benchmarks/roblox-corpus/validate_comm_middleware.py --results RESULTS.json --compiler LUAU_COMPILE --host CORPUS_HOST
+```
