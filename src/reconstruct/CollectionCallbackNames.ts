@@ -28,7 +28,7 @@ export function recoverCollectionCallbackNames(ast:Chunk,nativeNames:ReadonlySet
     else if(owners.get(node)!==binding)owners.set(node,null);
   }
   const parents=new Map<object,Node>();
-  const ambiguous=new Set<object>();
+  const ambiguous=new Set<object>(), typeNames=new Set<string>();
   let tableChanged=globalWrites.has("table");
   const tableTarget=(target:Expression):boolean=>{
     const root=target.kind==="property"?target.object:target.kind==="index"?target.table:undefined;
@@ -46,7 +46,12 @@ export function recoverCollectionCallbackNames(ast:Chunk,nativeNames:ReadonlySet
        node.kind==="compound-assign"&&tableTarget(node.target)||
        node.kind==="function-decl"&&!node.local&&/^table[.:]/.test(node.name))tableChanged=true;
     const next=typeof node.kind==="string"?node:parent;
-    for(const child of Object.values(value))visit(child,next);
+    for(const [key,child] of Object.entries(value)){
+      if(["types","paramTypes","returnType","varargType","genericParams"].includes(key)){
+        for(const type of Array.isArray(child)?child:[child])if(typeof type==="string")
+          for(const name of type.match(/[A-Za-z_]\w*/g)??[])typeNames.add(name);
+      }else visit(child,next);
+    }
   }
   visit(ast.body);
   function condition(value:Node):Node|undefined{
@@ -127,8 +132,30 @@ export function recoverCollectionCallbackNames(ast:Chunk,nativeNames:ReadonlySet
     if(fn.kind!=="function-decl"||namedFunctions.has(fn))continue;
     const role=roleOf(fn.name)!;
     let calls=0;
-    const defaults=new Set<Node>();
+    const defaults=new Set<Node>(), conditionalWrites=new Set<Statement>();
+    const preserveReads=new Set<object>();
+    // A direct conditional assignment can reuse the same formal in its
+    // preserve arm. Prove the entire packet, not just a nearby type test.
+    for(const {statement,node} of binding.writes){
+      if(typeNames.has(role)||typeNames.has(binding.name)||statement.kind!=="assign"||statement.targets.length!==1||statement.targets[0]!==node||
+        statement.values.length!==1||owners.get(node)!==binding||ambiguous.has(node))continue;
+      const e=statement.values[0]!;
+      if(e.kind!=="if-expr"||e.branches.length||e.test.kind!=="binary"||!["==","~="].includes(e.test.op)||
+        ambiguous.has(e)||ambiguous.has(e.test))continue;
+      const pair=[e.test.left,e.test.right] as const;
+      const typeCall=pair[0].kind==="call"?pair[0]:pair[1];
+      const tag=typeCall===pair[0]?pair[1]:pair[0];
+      const preserved=e.test.op==="=="?e.consequent:e.alternate;
+      if(tag.kind!=="literal"||tag.value!=="function"||typeCall.kind!=="call"||ambiguous.has(typeCall)||
+        typeCall.open||typeCall.callee.kind!=="identifier"||
+        !["type","typeof"].includes(typeCall.callee.name)||owners.has(typeCall.callee)||globalWrites.has(typeCall.callee.name)||
+        typeCall.args.length!==1||owners.get(typeCall.args[0]!)!==binding||ambiguous.has(typeCall.args[0]!)||
+        preserved.kind!=="identifier"||owners.get(preserved)!==binding||ambiguous.has(preserved))continue;
+      conditionalWrites.add(statement);
+      preserveReads.add(typeCall.args[0]!);preserveReads.add(preserved);
+    }
     const valid=binding.reads.every(({node})=>{
+      if(preserveReads.has(node))return true;
       const call=parents.get(node);
       if(ambiguous.has(node)||owners.get(node)!==binding||call?.kind!=="call")return false;
       if(role==="comparator"){
@@ -154,7 +181,7 @@ export function recoverCollectionCallbackNames(ast:Chunk,nativeNames:ReadonlySet
     });
     if(!valid||!calls||!binding.writes.every(({node,statement})=>
       owners.get(node)===binding&&statement.kind==="assign"&&statement.targets.length===1&&
-      defaults.has(parents.get(parents.get(statement)!)!))) continue;
+      (conditionalWrites.has(statement)||defaults.has(parents.get(parents.get(statement)!)!)))) continue;
     const params=fn.params.slice();
     params[binding.declarationIndex!]=role;
     replacements.set(fn.params,params);

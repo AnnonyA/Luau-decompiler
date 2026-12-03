@@ -80,3 +80,23 @@ it("does not rename a reused AST reference that also appears as a free name",()=
   const ast=chunk([fn([loop(ifStmt(localUse))]),external]);
   expect(recoverCollectionCallbackNames(ast,new Set())).toBe(ast);
 });
+
+it("names the predicate for a type-guarded conditional that writes back to the formal",()=>{
+  const make=(preserved:Expression,negated=false,typeName="type")=>{
+    const testExpr:Expression={kind:"binary",op:negated?"~=":"==",left:call(typeName,[ident("callback")]),right:lit("function")};
+    const fallback=ident("eligible");
+    const selection:Expression={kind:"if-expr",test:testExpr,consequent:negated?fallback:preserved,branches:[],alternate:negated?preserved:fallback};
+    return chunk([fn([{kind:"assign",targets:[ident("callback")],values:[selection]},loop(ifStmt(test))])]);
+  };
+  for(const polarity of [false,true]){
+    const input=make(ident("callback"),polarity);
+    const output=printLuau(recoverCollectionCallbackNames(input,new Set()));
+    expect(output).toContain("filter(items, predicate)");
+    expect(output).toContain("predicate = if type(predicate)");
+    expect(output).toContain("if predicate(value, key, items) then");
+    expect(recoverCollectionCallbackNames(input,new Set(["callback"]))).toBe(input);
+  }
+  for(const input of [make(ident("different")),make(ident("callback"),false,"check")]){
+    expect(recoverCollectionCallbackNames(input,new Set())).toBe(input);
+  }
+});
