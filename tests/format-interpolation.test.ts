@@ -162,3 +162,20 @@ for (const p of propertyReturns.profiles) it(`keeps native property format and p
   expect(result.source).toContain('return ("property=%* method=%*"):format(object.Text, object:produce())');
   expect(result.source).toMatch(/return \(\("value=%\*"\):format\((?:"foldable"|literal)\)\)/);
 });
+
+it("prints written lexical cells as runtime interpolation values, not constants",()=>{
+  const binding=local(lit("constant"),["label"]).body.statements[0]!;
+  const write={kind:"assign" as const,targets:[ident("label")],values:[lit("updated")]};
+  const format=local(method("%*",[ident("label")]),["out"]).body.statements[0]!;
+  const branch={kind:"if" as const,test:ident("flag"),consequent:block([write]),branches:[]};
+  expect(printLuau(chunk([binding,branch,format]))).toContain("local out = `{label}`");
+  expect(printLuau(chunk([binding,format]))).toContain(":format(label)");
+});
+
+it("adjusts arbitrary self calls only when the native format argument is already scalar",()=>{
+  const call:Expression={kind:"method-call",name:"produce",object:ident("opaque"),args:[],open:false};
+  const scalar:Expression={kind:"paren",expression:call};
+  expect(printLuau(local(method("%*",[scalar])))).toContain("`{opaque:produce()}`");
+  expect(printLuau(local(method("%* %*",[call,lit(3)])))).toContain("`{opaque:produce()} {3}`");
+  expect(printLuau(local(method("%*",[call])))).toContain(":format(opaque:produce())");
+});

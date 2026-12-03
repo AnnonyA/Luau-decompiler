@@ -17,6 +17,12 @@ export function analyzePrinterBindings(root: Block, preferConst: boolean, upvalu
   const lexical = () => analysis ??= analyzeBindings(root);
   let runtimeArguments: Set<Expression> | undefined;
   const isRuntimeFormatArgument = (value: Expression, scalar = false): boolean => {
+    // Both pinned compilers exclude colon calls from builtin folding and
+    // inlining. They are opaque string values, but may return multiple
+    // results unless the original expression was already scalar.
+    let inner=value;
+    while(inner.kind==="paren")inner=inner.expression;
+    if(inner.kind==="method-call"&&(inner!==value||scalar))return true;
     if (value.kind !== "identifier" && value.kind !== "paren" && value.kind !== "property" &&
         value.kind !== "index" && ((value.kind !== "call" && value.kind !== "method-call") || !scalar)) return false;
     runtimeArguments ??= runtimeFormatArguments(root, lexical());
@@ -145,7 +151,11 @@ function runtimeFormatArguments(root: Block, {bindings, globals, globalWrites}: 
     const object = init!==receiver && receiver?.kind==="identifier" ? owner.get(receiver) : undefined;
     const opaqueScalar=(!!callee && opaqueImports.has(callee) && !globals.has(callee.name)) ||
       (!!object && runtimeFormal(object));
-    const target=(runtimeFormal(binding) || opaqueScalar) && !binding.writes.length && !globals.has(binding.name) ? runtime : ambiguous;
+    // ConstantFolding.cpp::recordValue and argument inlining both decline
+    // written lexical cells, even if an assignment uses a literal string.
+    // Correlate actual AST writes; a global name or static table is not proof.
+    const target=(binding.writes.length||runtimeFormal(binding)||opaqueScalar)&&
+      !globals.has(binding.name)?runtime:ambiguous;
     for (const {node} of binding.reads) target.add(node);
   }
   // A field/method of an opaque formal (or of an immutable import) cannot
