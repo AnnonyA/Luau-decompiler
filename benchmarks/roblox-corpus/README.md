@@ -327,3 +327,11 @@ corpus and does not simulate a live Roblox connection.
 python3 benchmarks/roblox-corpus/validate_comm_middleware.py --build-object-sites \
   --results RESULTS.json --compiler LUAU_COMPILE --host CORPUS_HOST
 ```
+
+### Optional Spring NaN motion replay
+
+Add `--nan-motion` to `validate_fusion_animation.py` to test the two
+numeric failure routes of the real Spring evaluator. The replay injects
+numeric boundary states in a deterministic, headless clock. It compares
+the warning call site, snapped final value, zeroed velocity, and cleanup,
+and does not change the scored corpus.
