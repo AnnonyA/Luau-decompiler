@@ -176,8 +176,43 @@ export function recoverO0PrivateRecords(ast:Chunk,normalized:BytecodeModule,raw:
     const last=top.instructions[cursor-1]!.pc;
     if(top.instructions.some(i=>i.jumpTarget!==undefined&&i.jumpTarget>init.pc&&i.jumpTarget<=last))continue;
     const before=offset-(alias?1:0);
+    const record={...table,fields};
+    const use=input[offset+1+count],call=use?.kind==="local"&&use.values.length===1?use.values[0]:undefined;
+    const native=top.instructions[cursor];
+    if(use?.kind==="local"&&call?.kind==="call"&&!call.open&&call.args.length===1&&
+      cell.reads.length===count+1&&cell.reads.some(r=>r.statement===use&&r.node===call.args[0])&&
+      call.evaluation?.ownerProtoId===top.id&&native?.opcode===Opcode.CALL&&rawPcBySite.get(call.evaluation.pc)===native.pc&&
+      native.a+1===init.a&&native.b===2&&native.c===2&&lineAt(top,native.pc)===initLine){
+      const callee=unparen(call.callee);
+      const binding=callee.kind==="identifier"?localReads.get(callee):undefined;
+      const def=binding?.declaration.kind==="local"?binding.declaration.definition:undefined;
+      const sourceAt=def?.prototypeId===top.id?locations.get(def.pc):undefined;
+      if(binding&&!binding.captured&&!binding.writes.length&&def&&sourceAt!==undefined&&sourceAt<start&&
+        top.instructions[sourceAt]?.defs.includes(def.register)&&
+        !top.instructions.slice(sourceAt+1,cursor).some(i=>i.defs.includes(def.register))){
+        const copy=top.instructions[start-1];
+        const target=def.register===native.a?sourceAt:
+          copy?.opcode===Opcode.MOVE&&copy.a===native.a&&copy.b===def.register?start-1:undefined;
+        if(target!==undefined&&!top.instructions.slice(target+1,cursor).some(i=>i.defs.includes(native.a))&&
+          !top.instructions.some(i=>i.jumpTarget!==undefined&&i.jumpTarget>top.instructions[target]!.pc&&i.jumpTarget<=native.pc)){
+          const aliasDeclaration=binding.declaration;
+          const prior=aliasDeclaration.kind==="local"&&aliasDeclaration.values.length===1?aliasDeclaration.values[0]:undefined;
+          // A split property callee can be put back into its exact native
+          // evaluation point, before constructing the record. Keep parentheses
+          // so the lookup does not turn into a builtin fastcall.
+          const rejoin=def.register===native.a&&sourceAt===start-1&&top.instructions[sourceAt]?.opcode===Opcode.GETTABLEKS&&
+            input[before-1]===aliasDeclaration&&aliasDeclaration.kind==="local"&&!aliasDeclaration.debugDeclaration&&
+            !def.debugName&&!aliasDeclaration.types?.some(Boolean)&&binding.reads.length===1&&prior?.kind==="property";
+          return {...ast,body:{...ast.body,statements:[
+            ...input.slice(0,before-(rejoin?1:0)),
+            {...use,values:[{...call,callee:rejoin?{kind:"paren",expression:prior}:call.callee,args:[record]}]},
+            ...input.slice(offset+2+count),
+          ]}};
+        }
+      }
+    }
     return {...ast,body:{...ast.body,statements:[...input.slice(0,before),
-      {...stmt,values:[{...table,fields}]},...input.slice(offset+1+count)]}};
+      {...stmt,values:[record]},...input.slice(offset+1+count)]}};
   }
   return ast;
 }
