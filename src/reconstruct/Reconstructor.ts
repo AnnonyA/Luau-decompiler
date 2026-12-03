@@ -3703,11 +3703,13 @@ class SourceBuilder {
           statements.push(lifted);
         } else {
           const value = this.readRegister(insn.a, insn);
-          const keepsFunctionName = value.kind !== "function-expr" || value.debugName === name;
+          // A plain assignment does not infer a closure debug name from
+          // its dotted target. Only named function syntax and bare keys
+          // inside table constructors do that in the pinned Luau parser.
           statements.push({
             kind: "assign",
             targets: [
-              validFieldName && keepsFunctionName
+              validFieldName
                 ? { kind: "property", object, name: name! }
                 : { kind: "index", table: object, key: this.constantExpr(insn.constantIndex ?? 0) },
             ],
