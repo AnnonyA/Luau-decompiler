@@ -285,3 +285,16 @@ and property-change routes allocate their manager from the same native
 call site. It also verifies that the event listener, property listener, and
 parent cleanup complete unchanged. This separate observer does not count
 as an upstream renderer test and does not change the corpus score.
+
+### Optional Fusion animation restart replay
+
+Compare the sealed Spring and Tween modules under a deterministic clock
+and a linear easing stub. The replay exercises parameter-only, goal, and
+type changes, then compares value progression, cleanup, and identity of
+the timer restart sites. This does not simulate Roblox rendering or alter
+the frozen corpus.
+
+```sh
+python3 benchmarks/roblox-corpus/validate_fusion_animation.py \
+  --results RESULTS.json --compiler LUAU_COMPILE --host CORPUS_HOST
+```
