@@ -3874,7 +3874,11 @@ class SourceBuilder {
             values.push(i === count - 1 ? singleValue(value) : value);
           }
         }
-        statements.push({ kind: "return", values, ...(insn.b === 2 ? { nativeReturn: { prototypeId: this.proto.id, pc: insn.pc } } : {}) });
+        const raw = insn.b === 2 ? normalizationSource(this.proto) : undefined;
+        const pc = insn.originalPc ?? insn.pc;
+        const origin = raw?.instructions[firstInstructionAtOrAfter(raw.instructions, pc)];
+        const register = origin?.pc === pc && origin.opcode === Opcode.RETURN && origin.b === 2 ? origin.a : undefined;
+        statements.push({ kind: "return", values, ...(insn.b === 2 ? { nativeReturn: { prototypeId: this.proto.id, pc: insn.pc, register } } : {}) });
         break;
       }
       case Opcode.GETVARARGS:

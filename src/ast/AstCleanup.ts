@@ -1452,6 +1452,7 @@ function recoverReturnIfExpressions(statements: Statement[]): Statement[] {
       return statement;
     }
     const branchReturns: Array<{ test: Expression; value: Expression }> = [];
+    const nativeSites = [thenReturn.nativeReturn];
     for (const branch of statement.branches) {
       const ret = singleReturn(branch.body.statements);
       if (!ret || ret.values.length !== thenReturn.values.length) {
@@ -1459,6 +1460,7 @@ function recoverReturnIfExpressions(statements: Statement[]): Statement[] {
       }
       if (thenReturn.values.length === 1) {
         branchReturns.push({ test: branch.test, value: ret.values[0]! });
+        nativeSites.push(ret.nativeReturn);
       } else {
         return statement;
       }
@@ -1470,6 +1472,13 @@ function recoverReturnIfExpressions(statements: Statement[]): Statement[] {
     if (!elseReturn || elseReturn.values.length !== thenReturn.values.length || thenReturn.values.length !== 1) {
       return statement;
     }
+    // A scalar conditional value occupies one result slot. If the native
+    // compiler directly returns distinct slots in its arms, keep those
+    // returns as statements rather than manufacturing a common result.
+    nativeSites.push(elseReturn.nativeReturn);
+    if (nativeSites.every(site => site?.register !== undefined &&
+        site.prototypeId === nativeSites[0]?.prototypeId) &&
+        new Set(nativeSites.map(site => site!.register)).size > 1) return statement;
     // One conditional value per line: a nested or long ladder of them reads
     // better as the statements it came from.
     const nested = [thenReturn.values[0]!, ...branchReturns.map((branch) => branch.value)];
