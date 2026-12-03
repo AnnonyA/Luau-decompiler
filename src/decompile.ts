@@ -1,3 +1,4 @@
+import { recoverNativeClosureCallRecords } from "./reconstruct/NativeClosureCallRecords.js";
 import { recoverNativeScopedFlagNames } from "./reconstruct/NativeScopedFlagNames.js";
 import { recoverNativeStableGuardLadders } from "./reconstruct/NativeStableGuardLadders.js";
 import { recoverNativeSharedCallTails } from "./reconstruct/NativeSharedCallTails.js";
@@ -338,6 +339,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     // turning those declarations back into constructor/argument expressions.
     if(options.foldSingleUseTemps !== false) {
       ast = recoverNativeRecordClosureTransfer(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeClosureCallRecords(ast, reconstructionModule, decoded.module);
       ast = recoverNativeMethodClosureArgument(ast, reconstructionModule, decoded.module);
     }
     if (preserveCasing) ast = recoverNativeLexicalWrites(ast, reconstructionModule, decoded.module);
