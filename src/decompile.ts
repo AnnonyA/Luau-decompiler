@@ -46,6 +46,8 @@ import {reconcileWrittenLocalTypes} from "./reconstruct/InferredLocalTypes.js";
 import {recoverNativeTailCompound} from "./reconstruct/NativeTailCompound.js";
 import {restoreReturnedNativeRecordName} from "./reconstruct/ReturnedNativeRecordName.js";
 import {recoverDirectModuleReturn} from "./reconstruct/DirectModuleReturn.js";
+import {recoverNativeMethodClosureArgument} from "./reconstruct/NativeMethodClosureArgument.js";
+import {recoverNativeRecordClosureTransfer} from "./reconstruct/NativeRecordClosureTransfer.js";
 import {recoverNativeRecordCallPrefix} from "./reconstruct/NativeRecordCallPrefix.js";
 import {recoverNamedScalarExport} from "./reconstruct/NamedScalarExport.js";
 import {recoverCallArgumentScratch} from "./reconstruct/CallArgumentScratch.js";
@@ -328,6 +330,12 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverAssertedParameterLabels(ast, debugNames, reconstructionModule, decoded.module);
       ast = recoverSpecialKeyCacheNames(ast, debugNames);
       ast = recoverRelativeIndexRoles(ast, debugNames);
+    }
+    // Recover names on the proved receiver/field declarations before
+    // turning those declarations back into constructor/argument expressions.
+    if(options.foldSingleUseTemps !== false) {
+      ast = recoverNativeRecordClosureTransfer(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeMethodClosureArgument(ast, reconstructionModule, decoded.module);
     }
     if (!options.typeAnnotations || options.typeAnnotations === "useful") ast = reconcileWrittenLocalTypes(ast);
     const validation = validateAst(ast);
