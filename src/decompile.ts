@@ -61,6 +61,7 @@ import {restoreReturnedNativeRecordName} from "./reconstruct/ReturnedNativeRecor
 import {recoverDirectModuleReturn} from "./reconstruct/DirectModuleReturn.js";
 import {recoverNativeMethodClosureArgument} from "./reconstruct/NativeMethodClosureArgument.js";
 import {recoverNativeLexicalWrites} from "./reconstruct/NativeLexicalWrites.js";
+import { restoreNativeInitializedArrayNames } from "./reconstruct/NativeInitializedArrayNames.js";
 import {recoverNativeConditionalLabels} from "./reconstruct/NativeConditionalLabels.js";
 import {recoverNativeRecordClosureTransfer} from "./reconstruct/NativeRecordClosureTransfer.js";
 import {recoverNativeRecordCallPrefix} from "./reconstruct/NativeRecordCallPrefix.js";
@@ -365,6 +366,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverNativeClosureLocalBindings(ast, reconstructionModule, decoded.module);
       ast = recoverNativeMethodClosureArgument(ast, reconstructionModule, decoded.module);
     }
+    if (preserveCasing) ast = restoreNativeInitializedArrayNames(ast, reconstructionModule, decoded.module);
     if (preserveCasing) ast = recoverNativeLexicalWrites(ast, reconstructionModule, decoded.module);
     if (preserveCasing) ast = recoverMetamethodRoleNames(ast, debugNames);
     if (preserveCasing) ast = recoverDeclaredContractFormalNames(ast, reconstructionModule, decoded.module, debugNames);

@@ -186,6 +186,14 @@ function runtimeFormatArguments(root: Block, {bindings, globals, globalWrites}: 
     const unknown=value as Expression, e=peel(unknown);
     if(e.kind==="property"&&receiver(e.object)||e.kind==="index"&&receiver(e.table)||
        e.kind==="method-call"&&receiver(e.object))runtime.add(unknown);
+    // The compiler folds type/typeof for known constants. An opaque formal
+    // or its field is not constant, and an explicit scalar call keeps the
+    // same arity if a host supplies a replacement for a global inspection.
+    if(unknown!==e&&e.kind==="call"&&e.args.length===1&&!e.open&&
+       e.callee.kind==="identifier"&&["type","typeof"].includes(e.callee.name)&&
+       globals.has(e.callee.name)&&!globalWrites.has(e.callee.name)&&!owner.has(e.callee)&&
+       receiver(e.args[0]!))runtime.add(unknown);
+
     for(const child of Object.values(value))if(child&&typeof child==="object")pending.push(child);
   }
   for (const node of ambiguous) runtime.delete(node);
