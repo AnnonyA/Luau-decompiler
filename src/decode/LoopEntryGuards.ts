@@ -90,3 +90,131 @@ export function splitLoopEntryGuards(proto: Prototype): Prototype {
     absolute: Int32Array.from(code, (_, pc) => line(pc) - (pc ? line(pc - 1) : 0)),
   } };
 }
+
+
+/** A peeled first numeric iteration can start in two byte-for-byte copies of
+ * a straight fixed-result body. Join only the exact native latch branch, so
+ * the preheader and subsequent iterations enter the same observable body. */
+export function joinCopiedNumericCallBody(proto:Prototype):Prototype {
+  const insns=proto.instructions;
+  if(proto.locals.length || proto.feedback.length ||
+     !insns.some((i,at)=>i.opcode===Opcode.FORNPREP &&
+       (insns[at+1]?.opcode===Opcode.JUMPIF||insns[at+1]?.opcode===Opcode.JUMPIFNOT))) return proto;
+  const cfg=buildControlFlowGraph(proto);
+  const blockAt=(pc:number|undefined)=>pc===undefined?undefined:cfg.blocks[cfg.blockOfPc.get(pc)??-1];
+  const protect=insns.flatMap(i=>i.jumpTarget!==undefined &&
+    (isFastCall(i.opcode)||i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT)
+    ? [[i.pc,i.jumpTarget] as const] : []);
+  const covered=(pc:number)=>protect.some(([start,end])=>start<=pc&&pc<=end);
+  const setup=new Set([Opcode.GETGLOBAL,Opcode.GETIMPORT,Opcode.MOVE,Opcode.LOADN,Opcode.LOADNIL,
+    Opcode.LOADB,Opcode.LOADK,Opcode.LOADKX,Opcode.NOP]);
+  const through=(id:number|undefined):number|undefined=>{
+    const seen=new Set<number>();
+    while(id!==undefined&&seen.size<8&&!seen.has(id)){
+      seen.add(id);
+      const b=cfg.blocks[id]!;
+      const i=b.instructions[0];
+      if(b.instructions.length!==1||i?.opcode!==Opcode.JUMP||covered(i.pc))return id;
+      id=b.branch;
+    }
+  };
+  const lane=(id:number|undefined)=>{
+    const b=id===undefined?undefined:cfg.blocks[id];
+    if(!b||b.successors.length!==1)return;
+    const a=b.instructions.at(-1)?.opcode===Opcode.JUMP?b.instructions.slice(0,-1):b.instructions;
+    if(a.length<2||a.length>12||a.some(i=>covered(i.pc)||i.jumpTarget!==undefined))return;
+    const call=a.at(-1)!;
+    if((call.opcode!==Opcode.CALL&&call.opcode!==Opcode.CALLFB)||call.b<2||call.c!==1||
+      !a.slice(0,-1).every(i=>setup.has(i.opcode)))return;
+    return {b,body:a,tail:through(b.successors[0])};
+  };
+  const origins=new Map(insns.map(i=>[i.pc,i.originalPc??i.pc]));
+  let words:Uint32Array|undefined;
+  for(const [at,prep] of insns.entries()){
+    if(prep.opcode!==Opcode.FORNPREP)continue;
+    const test=insns[at+1], pre=blockAt(prep.pc), chooser=blockAt(test?.pc);
+    if(!test||!pre||!chooser||(test.opcode!==Opcode.JUMPIF&&test.opcode!==Opcode.JUMPIFNOT)||
+       chooser.instructions.length!==1||chooser.predecessors.length!==1||chooser.predecessors[0]!==pre.id||
+       covered(test.pc))continue;
+    const x=lane(chooser.fallthrough), y=lane(chooser.branch);
+    if(!x||!y||x.b===y.b||x.tail===undefined||x.tail!==y.tail||x.body.length!==y.body.length||
+       !x.body.every((i,j)=>i.rawWord===y.body[j]!.rawWord&&i.aux===y.body[j]!.aux))continue;
+    const latch=cfg.blocks[x.tail]!, step=latch.instructions[0];
+    const exit=through(latch.fallthrough);
+    if(latch.instructions.length!==1||step?.opcode!==Opcode.FORNLOOP||step.a!==prep.a||
+       exit===undefined||exit!==through(blockAt(prep.jumpTarget)?.id))continue;
+    const selected=through(latch.branch);
+    if(selected!==x.b.id&&selected!==y.b.id)continue;
+    const offset=cfg.blocks[selected]!.startPc-test.pc-1;
+    if(offset<-32768||offset>32767)continue;
+    words??=proto.code.slice(); words[test.pc]=encodeAd(Opcode.JUMP,0,offset);
+  }
+  if(!words)return proto;
+  const instructions=decodeCodeStream(words,proto.constants.length);
+  for(const i of instructions)i.originalPc=origins.get(i.pc)??i.pc;
+  return {...proto,code:words,instructions};
+}
+
+
+/** A split numeric loop can have separately laid out adapters on entry,
+ * iteration and exit. Rejoin only pairs proved to execute the same
+ * private register transfers and to resume at the same native instruction. */
+export function joinCopiedNumericPrepStepAdapters(proto:Prototype):Prototype {
+  const code=proto.instructions;
+  if(proto.locals.length||proto.feedback.length||
+    !code.some(i=>i.opcode===Opcode.FORNPREP))return proto;
+  const index=new Map(code.map((i,n)=>[i.pc,n]));
+  const protectedWindows=code.flatMap(i=>i.jumpTarget!==undefined&&
+    (isFastCall(i.opcode)||i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT)
+    ? [[i.pc,i.jumpTarget] as const] : []);
+  const protectedPc=(pc:number)=>protectedWindows.some(([start,end])=>start<=pc&&pc<=end);
+  const simple=new Set([Opcode.MOVE,Opcode.LOADN,Opcode.LOADNIL,Opcode.LOADK,Opcode.LOADKX,Opcode.LOADB]);
+  const thread=(start:number|undefined):number|undefined=>{
+    let pc=start;
+    for(let step=0;pc!==undefined&&step<8;step++){
+      const at=index.get(pc), i=at===undefined?undefined:code[at];
+      if(!i||protectedPc(pc))return;
+      if(i.opcode===Opcode.JUMP){pc=i.jumpTarget;continue;}
+      if(i.opcode===Opcode.NOP){pc=code[at!+1]?.pc;continue;}
+      return pc;
+    }
+  };
+  const traverses=(left:number|undefined,right:number|undefined,requireCopy=false):boolean=>{
+    for(let n=0;n<8;n++){
+      left=thread(left);right=thread(right);
+      if(left===undefined||right===undefined)return false;
+      // Mere pointer forwarding is not a copied loop body. Leave the
+      // original first-entry/stepped edges alone when no pair was matched.
+      if(left===right)return !requireCopy||n>0;
+      const a=index.get(left)!,b=index.get(right)!,x=code[a]!,y=code[b]!;
+      if(!simple.has(x.opcode)||x.opcode!==y.opcode||x.jumpTarget!==undefined||y.jumpTarget!==undefined||
+         x.rawWord!==y.rawWord||x.aux!==y.aux)return false;
+      left=code[a+1]?.pc;right=code[b+1]?.pc;
+    }
+    return false;
+  };
+  let words:Uint32Array|undefined;
+  for(const [at,prep] of code.entries()){
+    const body=code[at+1]?.pc;
+    if(prep.opcode!==Opcode.FORNPREP||prep.jumpTarget===undefined||body===undefined||protectedPc(prep.pc))continue;
+    const candidates: Array<{step:typeof prep; exit:number}>=[];
+    for(let j=at+1;j<Math.min(code.length,at+192);j++){
+      const step=code[j]!,exit=code[j+1]?.pc;
+      if(step.opcode!==Opcode.FORNLOOP||step.a!==prep.a||exit===undefined||
+         step.jumpTarget===undefined||protectedPc(step.pc)||step.jumpTarget<prep.pc||
+         (step.jumpTarget===body&&prep.jumpTarget===exit))continue;
+      if(!traverses(body,step.jumpTarget,true)||!traverses(prep.jumpTarget,exit))continue;
+      candidates.push({step,exit});
+    }
+    if(candidates.length!==1)continue;
+    const {step,exit}=candidates[0]!,a=exit-prep.pc-1,b=body-step.pc-1;
+    if(a<-32768||a>32767||b<-32768||b>32767)continue;
+    words??=proto.code.slice();
+    words[prep.pc]=encodeAd(Opcode.FORNPREP,prep.a,a);
+    words[step.pc]=encodeAd(Opcode.FORNLOOP,step.a,b);
+  }
+  if(!words)return proto;
+  const rebuilt=decodeCodeStream(words,proto.constants.length);
+  for(const i of rebuilt)i.originalPc=code[index.get(i.pc)!]?.originalPc??i.pc;
+  return {...proto,code:words,instructions:rebuilt};
+}

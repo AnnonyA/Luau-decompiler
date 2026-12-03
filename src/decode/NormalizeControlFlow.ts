@@ -6,7 +6,7 @@ import { computeDominators, computePostDominators } from "../cfg/Dominators.js";
 import { computeLiveness } from "../dataflow/Liveness.js";
 import { findCyclicBlocks } from "../cfg/Cycles.js";
 import { buildControlFlowGraph } from "../cfg/ControlFlowGraph.js";
-import { splitLoopEntryGuards } from "./LoopEntryGuards.js";
+import { joinCopiedNumericCallBody, joinCopiedNumericPrepStepAdapters, splitLoopEntryGuards } from "./LoopEntryGuards.js";
 import { layoutControlFlow } from "./ControlFlowLayout.js";
 import { decodeCodeStream, type DecodedInstruction } from "./DecodedInstruction.js";
 import { CaptureType, encodeAbc, encodeAd, encodeE, isFastCall, Opcode } from "./Opcode.js";
@@ -41,12 +41,132 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const shared = factorClosedRepeatGate(factorPrivateConstructorArms(shareOpenListLanes(factorRefGuardArms(laidOutNormalized, module.prototypes))), module.prototypes);
     const ready = restoreLiteralFirstWhileTest(shareRepeatParityEntry(shareRefGuardReentry(sharePeeledRepeatContinue(recoverCapturedLoopScratch(threadLiteralLatchEntry(shareStepLessPrepExit(foldStepLessLiteralPrep(shared))))), module.prototypes)));
     const linked = splitLinearOpenConsumer(shareUpvalueLoopHeader(shareKnownFirstRepeatGuard(shareRepeatTableTail(shareNumericLatchTests(linkInvariantNumericGuard(factorCompleteOpenArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes)))))))));
-    const normalized = restoreKnownRepeatBreakTest(threadFirstNumericComparison(splitLoopEntryGuards(shareLengthLoopHeader(shareLoopLengthSetup(shareCallSetupPrefix(shareLiteralCounterEntry(shareRefResetRepeat(sharePollingLoopEntry(shareInlinedLoopExitGuard(shareInitialCapturedTableCell(linked))), module.prototypes))))))));
+    const callBodies = joinCopiedNumericCallBody(restoreFirstCapturedRepeatGuard(restoreKnownRepeatBreakTest(threadFirstNumericComparison(splitLoopEntryGuards(shareLengthLoopHeader(shareLoopLengthSetup(shareCallSetupPrefix(shareLiteralCounterEntry(shareRefResetRepeat(sharePollingLoopEntry(shareInlinedLoopExitGuard(shareInitialCapturedTableCell(linked))), module.prototypes))))))))));
+    const normalized = restorePeeledCapturedWhileEntry(joinCopiedNumericPrepStepAdapters(callBodies), module.prototypes);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
   return prototypes.some((prototype, index) => prototype !== module.prototypes[index])
     ? { ...module, prototypes } : module;
+}
+
+/** A peeled first counter trip may create a closure unconditionally because
+ * its first equality test is known true. Rejoin only the exact captured body
+ * packet; both the native poll and subsequent mutable tests stay in place. */
+export function restorePeeledCapturedWhileEntry(proto:Prototype, children:readonly Prototype[]):Prototype {
+  if(proto.locals.length||proto.feedback.length||!proto.instructions.some(i=>i.opcode===Opcode.JUMPBACK))return proto;
+  const ops=proto.instructions, targets=new Set(ops.flatMap(i=>i.jumpTarget===undefined?[]:[i.jumpTarget]));
+  const windows=ops.flatMap(i=>i.jumpTarget!==undefined&&
+    (isFastCall(i.opcode)||i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT)
+    ? [[i.pc,i.jumpTarget] as const] : []);
+  const byPc=new Map(ops.map(i=>[i.pc,i.originalPc??i.pc]));
+  const scalar=(i:DecodedInstruction|undefined)=>{
+    if(i?.opcode===Opcode.LOADN)return i.d;
+    if(i?.opcode!==Opcode.LOADK&&i?.opcode!==Opcode.LOADKX)return;
+    const v=proto.constants[i.constantIndex??-1];
+    return v?.kind==="number"&&Number.isSafeInteger(v.value)?v.value:undefined;
+  };
+  const sameOp=(a:DecodedInstruction|undefined,b:DecodedInstruction|undefined)=>
+    a!==undefined&&b!==undefined&&a.rawWord===b.rawWord&&a.aux===b.aux;
+  let words:Uint32Array|undefined;
+  for(let n=2;n+18<ops.length;n++){
+    const [select,delta,advance,snapshot,make]=ops.slice(n,n+5), seed=ops[n-2],placeholder=ops[n-1];
+    if(!select||!delta||!advance||!snapshot||!make||!seed||!placeholder||
+       (select.opcode!==Opcode.JUMPIF&&select.opcode!==Opcode.JUMPIFNOT)||
+       targets.has(select.pc)||targets.has(placeholder.pc)||windows.some(([a,b])=>a<=select.pc&&select.pc<=b)||
+       advance.opcode!==Opcode.ADD||advance.a!==advance.b||advance.a!==seed.a||
+       advance.c!==delta.a||delta.a===seed.a||snapshot.opcode!==Opcode.MOVE||
+       snapshot.b!==seed.a||snapshot.a===seed.a||snapshot.a===delta.a||make.opcode!==Opcode.NEWCLOSURE||
+       placeholder.a!==make.a||make.a===seed.a||make.a===delta.a||make.a===snapshot.a||!([Opcode.LOADK,Opcode.LOADKX,Opcode.LOADNIL,Opcode.LOADB].includes(placeholder.opcode))||
+       placeholder.jumpTarget!==undefined)continue;
+    const first=scalar(seed),step=scalar(delta),count=children[proto.childProtoIds[make.d]??-1]?.numUpvalues;
+    if(first===undefined||step===undefined||!Number.isSafeInteger(first+step)||count===undefined||count<1||count>4)continue;
+    const setup=ops.slice(n+5,n+5+count),test=ops[n+5+count],poll=ops[n+6+count],idx=n+7+count;
+    const [d,a,s,limit,guard,longMake]=ops.slice(idx,idx+6);
+    if(setup.length!==count||setup.some(i=>i.opcode!==Opcode.CAPTURE)||
+       !setup.some(i=>i.capture?.type===CaptureType.REF&&i.capture.source===seed.a)||
+       !setup.some(i=>i.capture?.type===CaptureType.VAL&&i.capture.source===snapshot.a)||
+       !test||!poll||!d||!a||!s||!limit||!guard||!longMake||
+       select.jumpTarget!==d.pc||poll.opcode!==Opcode.JUMPBACK||poll.jumpTarget!==d.pc||
+       !sameOp(delta,d)||!sameOp(advance,a)||!sameOp(snapshot,s)||!sameOp(delta,limit)||
+       scalar(limit)!==first+step||
+       guard.opcode!==Opcode.JUMPIFNOTEQ||guard.a!==snapshot.a||guard.aux!==limit.a||
+       !sameOp(make,longMake)||!setup.every((i,j)=>sameOp(i,ops[idx+6+j])))continue;
+    const canonical=ops[idx+6+count], back=ops[idx+7+count];
+    if(!canonical||!back||test.opcode!==Opcode.JUMPIFLE||
+       canonical.opcode!==test.opcode||canonical.a!==test.a||canonical.aux!==test.aux||
+       test.aux!==seed.a||test.jumpTarget===undefined||canonical.jumpTarget!==test.jumpTarget||
+       guard.jumpTarget!==canonical.pc||back.opcode!==Opcode.JUMP||back.jumpTarget!==poll.pc)continue;
+    const offset=d.pc-select.pc-1;
+    if(offset<-32768||offset>32767)continue;
+    words??=proto.code.slice(); words[select.pc]=encodeAd(Opcode.JUMP,0,offset);
+  }
+  if(!words)return proto;
+  const instructions=decodeCodeStream(words,proto.constants.length);
+  for(const i of instructions)i.originalPc=byPc.get(i.pc)??i.pc;
+  return {...proto,code:words,instructions};
+}
+
+/** A compiler-proven false first test may be emitted as a separate peeled
+ * entry. Reuse the native cyclic entry only when both entry packets increment
+ * the same known number and reach the same false materialization. The extra
+ * threshold load must be private to the cyclic test. */
+export function restoreFirstCapturedRepeatGuard(proto:Prototype):Prototype {
+  if(proto.locals.length || proto.feedback.length ||
+     !proto.instructions.some(i=>i.opcode===Opcode.JUMPBACK)) return proto;
+  const ops=proto.instructions;
+  const refs=new Set(ops.flatMap(i=>i.capture?.type===CaptureType.REF?[i.capture.source]:[]));
+  const targets=new Set(ops.flatMap(i=>i.jumpTarget===undefined?[]:[i.jumpTarget]));
+  const shortWindows=ops.flatMap(i=>i.jumpTarget!==undefined &&
+    (isFastCall(i.opcode)||i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT)
+    ? [[i.pc,i.jumpTarget] as const] : []);
+  const number=(i:DecodedInstruction|undefined):number|undefined=>{
+    if(i?.opcode===Opcode.LOADN)return i.d;
+    if(i?.opcode!==Opcode.LOADK && i?.opcode!==Opcode.LOADKX)return;
+    const k=proto.constants[i.constantIndex??-1];
+    if(k?.kind==="number"&&Number.isSafeInteger(k.value))return k.value;
+  };
+  let code:Uint32Array|undefined, cfg:ReturnType<typeof buildControlFlowGraph>|undefined;
+  let live:ReturnType<typeof computeLiveness>|undefined;
+  for(let at=1;at+15<ops.length;at++){
+    const [select,shortStep,shortAdd,skip,loopStep,loopAdd,threshold,test,
+      no,yes,closure,cap,store,exit,back,after]=ops.slice(at,at+16);
+    if(!select||!shortStep||!shortAdd||!skip||!loopStep||!loopAdd||!threshold||!test||
+       !no||!yes||!closure||!cap||!store||!exit||!back||!after)continue;
+    const seed=ops[at-1]!, first=number(seed), increment=number(shortStep), limit=number(threshold);
+    if((select.opcode!==Opcode.JUMPIF&&select.opcode!==Opcode.JUMPIFNOT)||
+       targets.has(select.pc)||shortWindows.some(([lo,hi])=>lo<=select.pc&&select.pc<=hi)||
+       select.jumpTarget!==loopStep.pc||
+       first===undefined||increment===undefined||limit===undefined||
+       !Number.isSafeInteger(first+increment)||first+increment>=limit||
+       number(loopStep)!==increment||shortStep.a!==loopStep.a||
+       shortAdd.opcode!==Opcode.ADD||loopAdd.opcode!==Opcode.ADD||
+       shortAdd.a!==seed.a||shortAdd.b!==seed.a||shortAdd.c!==shortStep.a||
+       loopAdd.rawWord!==shortAdd.rawWord||shortStep.a===seed.a||
+       skip.opcode!==Opcode.JUMP||skip.jumpTarget!==no.pc||
+       test.opcode!==Opcode.JUMPIFLE||test.a!==threshold.a||test.aux!==seed.a||
+       threshold.a===seed.a||test.jumpTarget!==yes.pc||
+       no.opcode!==Opcode.LOADB||no.b!==0||no.jumpTarget!==closure.pc||
+       yes.opcode!==Opcode.LOADB||yes.b!==1||yes.c!==0||yes.a!==no.a||
+       closure.opcode!==Opcode.NEWCLOSURE||cap.capture?.type!==CaptureType.VAL||cap.capture.source!==no.a||
+       store.opcode!==Opcode.SETTABLE||store.a!==closure.a||store.c!==seed.a||
+       exit.opcode!==Opcode.JUMPIF||exit.a!==no.a||exit.jumpTarget!==after.pc||
+       back.opcode!==Opcode.JUMPBACK||back.jumpTarget!==loopStep.pc||
+       refs.has(seed.a)||refs.has(threshold.a)||refs.has(shortStep.a))continue;
+    cfg??=buildControlFlowGraph(proto);
+    const falseBlock=cfg.blockOfPc.get(no.pc);
+    if(falseBlock===undefined||cfg.blocks[falseBlock]?.startPc!==no.pc)continue;
+    live??=computeLiveness(cfg);
+    if(live.liveIn[falseBlock]?.has(threshold.a))continue;
+    const offset=loopStep.pc-select.pc-1;
+    if(offset<-32768||offset>32767)continue;
+    code??=proto.code.slice(); code[select.pc]=encodeAd(Opcode.JUMP,0,offset);
+  }
+  if(!code)return proto;
+  const source=new Map(ops.map(i=>[i.pc,i.originalPc??i.pc]));
+  const instructions=decodeCodeStream(code,proto.constants.length);
+  for(const i of instructions)i.originalPc=source.get(i.pc)??i.pc;
+  return {...proto,code,instructions};
 }
 
 /** An optimized break from a numeric loop can bypass a surrounding
@@ -518,6 +638,19 @@ export function shareRefResetRepeat(proto: Prototype, prototypes: readonly Proto
         length.a === init.a || index.a === init.a || ops.some(i => pinned.has(i.pc))) return undefined;
     return {inc, init, ops, before: b.instructions[end - 5]};
   };
+  const beforeInitializedCapture = (b: (typeof cfg.blocks)[number], header: (typeof cfg.blocks)[number]) => {
+    const end=b.instructions.length-(b.instructions.at(-1)?.opcode===Opcode.JUMP?1:0);
+    const init=b.instructions[end-1];
+    if(init?.opcode!==Opcode.MULK||init.a===init.b||pinned.has(init.pc))return;
+    for(let n=0;n<Math.min(12,header.instructions.length-1);n++){
+      const i=header.instructions[n]!;
+      if(i.defs.includes(init.a)||i.jumpTarget!==undefined)break;
+      const cap=header.instructions[n+1];
+      if(i.opcode===Opcode.NEWCLOSURE&&cap?.capture?.type===CaptureType.REF&&cap.capture.source===init.a&&
+        prototypes[proto.childProtoIds[i.d]??-1]?.numUpvalues===1)
+        return {inc:init,init,ops:[init],before:b.instructions[end-2]};
+    }
+  };
   let code: Uint32Array | undefined;
   for (const header of cfg.blocks) {
     if (header.unreachable || header.predecessors.length !== 2) continue;
@@ -527,8 +660,8 @@ export function shareRefResetRepeat(proto: Prototype, prototypes: readonly Proto
     if (!backedge || !entry || incoming.some(b => b.unreachable ||
         b.successors.length !== 1 || b.successors[0] !== header.id) ||
         backedge.instructions.at(-1)?.opcode !== Opcode.JUMP) continue;
-    const first = suffix(entry) ?? beforeSharedClosure(entry, header);
-    const repeated = suffix(backedge) ?? beforeSharedClosure(backedge, header);
+    const first = suffix(entry) ?? beforeSharedClosure(entry, header) ?? beforeInitializedCapture(entry,header);
+    const repeated = suffix(backedge) ?? beforeSharedClosure(backedge, header) ?? beforeInitializedCapture(backedge,header);
     if (!first || !repeated || repeated.before?.opcode !== Opcode.CLOSEUPVALS ||
         repeated.before.a !== repeated.init.a || first.ops.length !== repeated.ops.length ||
         first.ops.some((i, n) => i.rawWord !== repeated.ops[n]?.rawWord || i.aux !== repeated.ops[n]?.aux))
@@ -4249,13 +4382,15 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
     const unchangedTest = (i:DecodedInstruction|undefined, register:number) =>
       i?.opcode===Opcode.JUMPIFNOT && i.a===register &&
       original[indexOf.get(i.pc)!]?.opcode===Opcode.JUMPIFNOT;
-    const nextReadsNoScratch = (start:number, scratch:number):boolean => {
-      const pending=[start], seen=new Set<number>();
+    const nextReadsNoScratch = (start:number, scratch:number, guard:number):boolean => {
+      type Truth = 0|1|2; // unknown, falsy, truthy
+      const pending:Array<[number, Truth]>=[[start,0]], seen=new Map<number,number>();
       while(pending.length) {
-        const pc=pending.pop()!;
-        if(seen.has(pc)) continue;
-        if(seen.size>=256) return false;
-        seen.add(pc);
+        const [pc, incoming]=pending.pop()!;
+        const mask=seen.get(pc)??0;
+        if(mask & (1 << incoming)) continue;
+        if(!mask && seen.size>=256) return false;
+        seen.set(pc,mask | (1 << incoming));
         const at=indexOf.get(pc);
         const i=at===undefined ? undefined : rewritten[at];
         if (!i) return false;
@@ -4263,8 +4398,28 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
             (i.opcode===Opcode.RETURN && i.b===0 && i.a<=scratch) ||
             (i.call?.argumentCount==="multret" && i.a<scratch) ||
             (i.opcode===Opcode.SETLIST && i.c===0 && i.b<=scratch)) return false;
-        if(i.defs.includes(scratch)) continue;
-        pending.push(...successors(i,nextOf(i)));
+        const openResultBase = i.call?.resultCount === "multret" ? i.a :
+          i.opcode===Opcode.GETVARARGS && i.b===0 ? i.a : undefined;
+        // Stop only at a guaranteed write. Numeric/generic latch writes are
+        // conditional, and an open pack may produce no values.
+        if(i.defs.includes(scratch) && openResultBase===undefined &&
+            (i.jumpTarget===undefined || i.opcode===Opcode.LOADB)) continue;
+        const truth:Truth = i.defs.includes(guard) || (openResultBase!==undefined && openResultBase<=guard)
+          ? 0 : incoming;
+        // A future split may read its own scratch only on the route that
+        // defined it. Exclude the contradictory second test if this
+        // private VM slot has not been written between the branches.
+        if(i.a===guard && i.jumpTarget!==undefined && (i.opcode===Opcode.JUMPIF || i.opcode===Opcode.JUMPIFNOT)) {
+          const taken:Truth=i.opcode===Opcode.JUMPIF?2:1;
+          const fall:Truth=taken===2?1:2, next=nextOf(i);
+          if(truth===0 || truth===taken) pending.push([i.jumpTarget,taken]);
+          if(next!==undefined && (truth===0 || truth===fall)) pending.push([next,fall]);
+          continue;
+        }
+        // Model the encoded builtin shortcut as well as its fallback lane.
+        // Its target CALL is the register contract of the fast call.
+        if(isFastCall(i.opcode) && i.jumpTarget!==undefined) pending.push([i.jumpTarget,0]);
+        for(const next of successors(i,nextOf(i))) pending.push([next,truth]);
       }
       return true;
     };
@@ -4296,7 +4451,7 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
       const earlyTail=after(move), lateTail=after(late);
       if(earlyTail===undefined || lateTail===undefined ||
          (earlyTail!==lateTail && !equivalentEntries(earlyTail,lateTail,undefined,true)) ||
-         !nextReadsNoScratch(lateTail,early.a)) continue;
+         !nextReadsNoScratch(lateTail,early.a,snapshot.a)) continue;
       redirectEntry(first.pc,latePc);
     }
     const preparations = new Map<number, Array<{ entry: number; exit: number }>>();

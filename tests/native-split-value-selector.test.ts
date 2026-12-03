@@ -22,3 +22,30 @@ it.each(['equal','different source','observed scratch','changed second test'] as
     expect(selector?.opcode===n.JUMPIFNOT).toBe(variant!=='equal');
   },
 );
+
+it.each(['same next test','different next test','overwritten next test'] as const)(
+  'tracks a following split through unchanged private guard states (%s)', variant=>{
+    const n=Opcode;
+    const {module}=decode(proto({numParams:3,maxStackSize:8,instructions:[
+      abc(n.MOVE,5,0,0),
+      ad(n.JUMPIFNOT,5,1),
+      abc(n.ADD,6,1,2),
+      ad(n.JUMPIFNOT,5,2),
+      abc(n.MOVE,3,6,0),
+      ad(n.JUMP,0,1),
+      abc(n.ADD,3,1,2),
+      abc(n.MOVE,5,1,0),
+      ad(n.JUMPIFNOT,5,1),
+      abc(n.ADD,6,1,2),
+      variant==='overwritten next test' ? abc(n.MOVE,5,0,0) : abc(n.NOP,0,0,0),
+      ad(n.JUMPIFNOT,variant==='different next test'?0:5,2),
+      abc(n.MOVE,4,6,0),
+      ad(n.JUMP,0,1),
+      abc(n.ADD,4,1,2),
+      abc(n.RETURN,3,3,0),
+    ]}));
+    const p=normalizeControlFlow(module).prototypes[module.mainProtoId]!;
+    const selector=p.instructions.find(i => (i.originalPc??i.pc)===1);
+    expect(selector?.opcode===n.JUMPIFNOT).toBe(variant!=='same next test');
+  },
+);

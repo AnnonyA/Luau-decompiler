@@ -95,6 +95,7 @@ import { recoverCommonTerminalTails } from "./reconstruct/CommonTerminalTails.js
 import { normalizeControlFlow } from "./decode/NormalizeControlFlow.js";
 import { applyOptionalRewrites } from "./reconstruct/OptionalRewrites.js";
 import { releaseWeakResultScopes } from "./reconstruct/WeakResultLifetimes.js";
+import { recoverNativeRootLifetimes } from "./reconstruct/NativeRootLifetimes.js";
 import { boundLocalLifetimes } from "./reconstruct/LocalLifetimes.js";
 import { validateAst, type ValidationFailure } from "./ast/AstValidator.js";
 import type { Chunk } from "./ast/Ast.js";
@@ -392,6 +393,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (!options.typeAnnotations || options.typeAnnotations === "useful") ast = reconcileWrittenLocalTypes(ast);
     if (options.ifExpressions !== false) ast = recoverTerminalFallbackLadders(ast);
     if (options.recoverInlinedFunctions !== false) reuseFreshClosureFactories(ast,reconstructionModule);
+    ast = recoverNativeRootLifetimes(ast, reconstructionModule, decoded.module);
     const validation = validateAst(ast);
     for (const failure of validation) {
       diagnostics.error(failure.code, failure.message);
