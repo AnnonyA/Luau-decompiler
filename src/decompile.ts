@@ -1,3 +1,4 @@
+import { recoverNativeDelayedKeyedStores } from "./reconstruct/NativeDelayedKeyedStores.js";
 import { recoverNativeFieldFunctions } from "./reconstruct/NativeFieldFunctions.js";
 import { recoverNativeMetatableFields } from "./reconstruct/NativeMetatableFields.js";
 import { recoverNativeGenericVararg } from "./reconstruct/NativeGenericVararg.js";
@@ -262,6 +263,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverPrivateArraySuffixes(ast, decoded.module);
       ast = recoverO0PrivateRecords(ast, reconstructionModule, decoded.module);
       ast = recoverPrototypeStores(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeDelayedKeyedStores(ast, reconstructionModule, decoded.module);
       ast = recoverNativeCallScopes(ast, reconstructionModule, decoded.module);
       ast = recoverNativeAssertArguments(ast, reconstructionModule, decoded.module);
       ast = recoverNativeMetatableArguments(ast, reconstructionModule, decoded.module);
