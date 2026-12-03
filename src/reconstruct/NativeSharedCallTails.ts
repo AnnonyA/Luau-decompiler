@@ -259,5 +259,30 @@ export function recoverNativeSharedCallTails(ast:Chunk, normalized:BytecodeModul
     }
     return b;
   });
-  return terminalCases===ast.body?ast:{...ast,body:terminalCases};
+  // One terminal call is sometimes copied into the complement of each
+  // term of a short-circuit AND. Native CALL/RETURN identity distinguishes
+  // these copies from two separately written terminal source calls.
+  const eitherReturn=rewriteBlocks(terminalCases,b=>{
+    const fallback=b.statements.at(-1), outer=b.statements.at(-2);
+    if(fallback?.kind!=="return"||fallback.values.length!==1||outer?.kind!=="if"||
+      outer.alternate||outer.branches.length||outer.consequent.statements.length!==2||
+      outer.test.kind!=="binary"||outer.test.op!=="~=")return b;
+    const [inner,duplicate]=outer.consequent.statements;
+    if(inner?.kind!=="if"||inner.alternate||inner.branches.length||
+      inner.test.kind!=="binary"||inner.test.op!=="~="||inner.consequent.statements.length!==1||
+      inner.consequent.statements[0]?.kind!=="return"||duplicate?.kind!=="return")return b;
+    const x=fallback.values[0], normalCall=x?.kind==="paren"?x.expression:x;
+    if(!isCall(normalCall)||!normalCall.evaluation)return b;
+    const ev=normalCall.evaluation, origin=rawStep(ev.ownerProtoId,ev.pc);
+    const p=raw.prototypes[ev.ownerProtoId];
+    const index=p?.instructions.findIndex(i=>i===origin)??-1, next=p?.instructions[index+1];
+    if(index<0||!origin?.call||next?.opcode!==Opcode.RETURN||next.a!==origin.a||
+      !((x?.kind==="paren"&&origin.call.resultCount===1&&next.b===2)||
+        (x?.kind!=="paren"&&origin.call.resultCount==="multret"&&next.b===0))||
+      !equalTail([fallback],[duplicate],ev.ownerProtoId,false,1))return b;
+    return {...b,statements:[...b.statements.slice(0,-2),{...outer,
+      test:{kind:"binary",op:"or",left:{...outer.test,op:"=="},right:{...inner.test,op:"=="}},
+      consequent:block([fallback])},inner.consequent.statements[0]]};
+  });
+  return eitherReturn===ast.body?ast:{...ast,body:eitherReturn};
 }
