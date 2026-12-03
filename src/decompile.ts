@@ -6,6 +6,7 @@ import { recoverPrototypeStores } from "./reconstruct/PrototypeStores.js";
 import { recoverNativeCallScopes } from "./reconstruct/NativeCallScope.js";
 import { recoverGuardedDebugAliases } from "./reconstruct/GuardedDebugAliases.js";
 import { recoverNativeNilDeclarations } from "./reconstruct/NativeNilDeclarations.js";
+import { recoverNativeBranchLocalJoin } from "./reconstruct/NativeBranchLocalJoin.js";
 import { recoverPrivateArraySuffixes } from "./reconstruct/PrivateArraySuffixes.js";
 import { recoverO0PrivateRecords } from "./reconstruct/O0PrivateRecords.js";
 import { recoverNativeParameterDefaults } from "./reconstruct/NativeParameterDefaults.js";
@@ -255,6 +256,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverPrototypeStores(ast, reconstructionModule, decoded.module);
       ast = recoverNativeCallScopes(ast, reconstructionModule, decoded.module);
       ast = recoverGuardedDebugAliases(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeBranchLocalJoin(ast, reconstructionModule, decoded.module);
       if (options.keepDeadFunctions !== false) ast = recoverNativeNilDeclarations(ast, decoded.module);
       ast = recoverForwardConstructors(ast, decoded.module);
       ast = recoverNativeParameterDefaults(ast, decoded.module);
