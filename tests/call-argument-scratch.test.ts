@@ -20,8 +20,8 @@ it.each([0,2])('does not move a predicate across a fresh global callee lookup at
   if(!r.ok)throw Error(r.error);
   expect(r.validation).toEqual([]);
   if(opt===0) {
-    expect(r.source).toContain('assert2(type(first) == "number", "bad first argument")');
-    expect(r.source).toContain('assert3(type(second) == "string", "bad second argument")');
+    expect(r.source).toContain('(assert)(type(first) == "number", "bad first argument")');
+    expect(r.source).toContain('(assert)(type(second) == "string", "bad second argument")');
     expect(r.source).not.toContain('local result');
   } else {
     expect(r.source).toContain('assert(result, "bad first argument")');
@@ -55,6 +55,7 @@ check(false, "visible second argument")`);
       return execFileSync(vm,[`-O${opt}`,file],{encoding:'utf8',timeout:5000});
     };
     const expected=run(read('original.luau').toString());
+    if(opt===0) expect(expected).toMatch(/^lookup\tassert\nlookup\ttype\n/);
     expect(expected).toContain('check\tfalse\tbad first argument');
     expect(expected).toContain('check\ttrue\tbad second argument');
     expect(run(r.source)).toBe(expected);
