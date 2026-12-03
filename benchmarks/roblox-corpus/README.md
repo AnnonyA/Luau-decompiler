@@ -279,3 +279,9 @@ headless host, not over a Roblox connection.
 python3 benchmarks/roblox-corpus/validate_comm_middleware.py --server-matrix \
   --results RESULTS.json --compiler LUAU_COMPILE --host CORPUS_HOST
 ```
+
+Append `--check-callsites` to the renderer replay to verify that the event
+and property-change routes allocate their manager from the same native
+call site. It also verifies that the event listener, property listener, and
+parent cleanup complete unchanged. This separate observer does not count
+as an upstream renderer test and does not change the corpus score.
