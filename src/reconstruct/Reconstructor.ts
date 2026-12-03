@@ -2376,7 +2376,12 @@ class SourceBuilder {
       return undefined;
     }
     const thenValue = thenInsn.b !== 0;
-    const jumpCond = this.conditionFrom(last, false);
+    let jumpCond = this.conditionFrom(last, false);
+    if(last.opcode===Opcode.JUMPIFEQ&&basic.predecessors.length>=2&&jumpCond.kind==="binary"&&
+       jumpCond.left.kind==="identifier"&&jumpCond.right.kind==="identifier"&&
+       last.a!==last.aux&&last.a<this.proto.numParams&&last.aux!==undefined&&last.aux<this.proto.numParams){
+      jumpCond={...jumpCond,comparisonSite:{ownerProtoId:this.proto.id,pc:last.originalPc??last.pc}};
+    }
     const expr: Expression = thenValue ? { kind: "unary", op: "not", argument: jumpCond } : jumpCond;
     this.consumed.add(last.pc);
     const usedAfterJoin = this.usedAfterPc(this.ir.cfg.blocks[join]!.startPc, thenInsn.a);

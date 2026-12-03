@@ -657,6 +657,18 @@ function isPack(expression: Expression): boolean {
  * destination after both short-circuit decisions. */
 export function recoverSharedScalarFallbacks(ast:Chunk):Chunk {
   const rewrite=(value:Expression):Expression=>{
+    // A comparison reached by both guards is one original evaluation. Keep
+    // the existing short-circuit order; do not merge independently authored
+    // equality operations, which can call an observable metamethod.
+
+    if(value.kind==="if-expr"&&!value.branches.length&&value.consequent.kind==="binary"&&value.consequent.op==="and"){
+      const a=value.consequent.right,b=value.alternate;
+      if(a.kind==="binary"&&b.kind==="binary"&&a.op==="=="&&b.op===a.op&&a.comparisonSite&&b.comparisonSite&&
+         a.comparisonSite.ownerProtoId===b.comparisonSite.ownerProtoId&&a.comparisonSite.pc===b.comparisonSite.pc&&
+         a.left.kind==="identifier"&&b.left.kind==="identifier"&&a.left.name===b.left.name&&
+         a.right.kind==="identifier"&&b.right.kind==="identifier"&&a.right.name===b.right.name)
+        return conjunction(disjunction(negateTest(value.test),value.consequent.left),b);
+    }
     if(value.kind!=="if-expr"||value.branches.length||
       value.consequent.kind!=="binary"||value.consequent.op!=="or"||
       !matchesCommonScalarFallback(value.consequent.right,value.alternate))return value;

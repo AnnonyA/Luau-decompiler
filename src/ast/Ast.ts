@@ -200,6 +200,8 @@ export interface BinaryExpression {
   op: BinaryOperator;
   left: Expression;
   right: Expression;
+  /** Native boolean materialization at a shared register comparison. */
+  comparisonSite?: { ownerProtoId:number; pc:number };
 }
 
 export interface CallExpression {
