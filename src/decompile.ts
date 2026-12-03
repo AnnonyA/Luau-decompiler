@@ -1,3 +1,4 @@
+import { recoverNativeMetatableArguments } from "./reconstruct/NativeMetatableArguments.js";
 import { recoverNativeAssertArguments } from "./reconstruct/NativeAssertArguments.js";
 import { recoverNativeBranchReturnSelect } from "./reconstruct/NativeBranchReturnSelect.js";
 import { recoverPromiseRoleNames } from "./reconstruct/PromiseRoleNames.js";
@@ -258,6 +259,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = recoverPrototypeStores(ast, reconstructionModule, decoded.module);
       ast = recoverNativeCallScopes(ast, reconstructionModule, decoded.module);
       ast = recoverNativeAssertArguments(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeMetatableArguments(ast, reconstructionModule, decoded.module);
       ast = recoverGuardedDebugAliases(ast, reconstructionModule, decoded.module);
       ast = recoverNativeBranchLocalJoin(ast, reconstructionModule, decoded.module);
       if (options.keepDeadFunctions !== false) ast = recoverNativeNilDeclarations(ast, decoded.module);
