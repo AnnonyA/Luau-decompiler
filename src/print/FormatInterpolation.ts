@@ -4,10 +4,10 @@ import type {Expression} from "../ast/Ast.js";
  * `%*` formatting in both pinned Luau compilers. Constant string arguments
  * are the exception: interpolation folds them into the format and removes
  * their arguments, which a replacement format method can observe. */
-export function scalarFormatInterpolation(expression: Expression, isRuntimeArgument: (value: Expression) => boolean): Extract<Expression, {kind: "interp"}> | undefined {
+export function scalarFormatInterpolation(expression: Expression, isRuntimeArgument: (value: Expression, scalar?: boolean) => boolean): Extract<Expression, {kind: "interp"}> | undefined {
   if (expression.kind !== "method-call" || expression.name !== "format" ||
       expression.object.kind !== "literal" || typeof expression.object.value !== "string" ||
-      expression.args.length === 0 || !expression.args.every(value => cannotFoldToString(value) || isRuntimeArgument(value))) return undefined;
+      expression.args.length === 0 || !expression.args.every((value, index) => cannotFoldToString(value) || isRuntimeArgument(value, index+1 < expression.args.length))) return undefined;
 
   const parts: Extract<Expression, {kind: "interp"}>["parts"] = [];
   const format = expression.object.value;

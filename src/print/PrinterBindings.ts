@@ -4,7 +4,7 @@ import type { Block, Expression, FunctionDeclaration, FunctionExpression, LocalD
 export type PrintedFunction = FunctionDeclaration | FunctionExpression;
 
 export interface PrinterBindings {
-  isRuntimeFormatArgument: (value: Expression) => boolean;
+  isRuntimeFormatArgument: (value: Expression, scalar?: boolean) => boolean;
   constants: ReadonlySet<LocalDeclaration>;
   captures: ReadonlyMap<PrintedFunction, ReadonlySet<string>>;
 }
@@ -16,9 +16,9 @@ export function analyzePrinterBindings(root: Block, preferConst: boolean, upvalu
   let analysis: ReturnType<typeof analyzeBindings> | undefined;
   const lexical = () => analysis ??= analyzeBindings(root);
   let runtimeArguments: Set<Expression> | undefined;
-  const isRuntimeFormatArgument = (value: Expression): boolean => {
-    if (value.kind !== "identifier") return false;
-    runtimeArguments ??= runtimeFormatArguments(lexical());
+  const isRuntimeFormatArgument = (value: Expression, scalar = false): boolean => {
+    if (value.kind !== "identifier" && value.kind !== "paren" && (value.kind !== "call" || !scalar)) return false;
+    runtimeArguments ??= runtimeFormatArguments(root, lexical());
     return runtimeArguments.has(value);
   };
   const result = { constants, captures, isRuntimeFormatArgument };
@@ -84,7 +84,7 @@ export function analyzePrinterBindings(root: Block, preferConst: boolean, upvalu
  * call through an immutable result of the global require is opaque: neither
  * the pinned compiler nor its inliner knows the imported function body.
  * A single AST node may occur in multiple lexical scopes. */
-function runtimeFormatArguments({bindings, globals, globalWrites}: ReturnType<typeof analyzeBindings>): Set<Expression> {
+function runtimeFormatArguments(root: Block, {bindings, globals, globalWrites}: ReturnType<typeof analyzeBindings>): Set<Expression> {
   const runtime = new Set<Expression>();
   const ambiguous = new Set<Expression>();
   const owner = new Map<Expression, LexicalBinding | null>();
@@ -99,6 +99,25 @@ function runtimeFormatArguments({bindings, globals, globalWrites}: ReturnType<ty
     for (let depth=0; depth<8 && value.kind==="paren"; depth++) value=value.expression;
     return value;
   };
+  // The pinned builtin folder has no tostring rule, even for constant inputs.
+  // Preserve the explicit scalar adjustment: a dynamically replaced global
+  // tostring may produce more than one result, even though the default does not.
+  if(globals.has("tostring")&&!globalWrites.has("tostring")){
+    const visited=new Set<object>();
+    const pending:unknown[]=[root];
+    while(pending.length){
+      const node=pending.pop();
+      if(!node||typeof node!=="object"||visited.has(node))continue;
+      visited.add(node);
+      const e=node as Expression;
+      const call=e.kind==="paren"?e.expression:e;
+      if(call.kind==="call"){
+        const f=call.callee;
+        if(f.kind==="identifier"&&f.name==="tostring"&&!owner.has(f))runtime.add(e);
+      }
+      for(const child of Object.values(node))if(child&&typeof child==="object")pending.push(child);
+    }
+  }
   const opaqueImports=new Set<LexicalBinding>();
   for (const binding of bindings) {
     const init=initializer(binding);

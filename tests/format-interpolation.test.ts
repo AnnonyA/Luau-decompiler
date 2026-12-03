@@ -70,7 +70,7 @@ const fixture = (name: string) => readFileSync(new URL(`./fixtures/format-interp
 type Manifest = {
   source: string; sourceSha256: string; inputs: Array<{path: string; sha256: string; pin: string; profile: string}>;
 };
-for (const name of ["manifest.json", "review-manifest.json"]) {
+for (const name of ["manifest.json", "review-manifest.json", "tostring-scalar-manifest.json"]) {
 const manifest = JSON.parse(fixture(name).toString()) as Manifest;
 for (const input of manifest.inputs) it(`validates ${manifest.source} at ${input.pin} ${input.profile}`, () => {
   expect(createHash("sha256").update(fixture(manifest.source)).digest("hex")).toBe(manifest.sourceSha256);
@@ -81,7 +81,12 @@ for (const input of manifest.inputs) it(`validates ${manifest.source} at ${input
   expect(result.validation).toEqual([]);
   expect(result.source).toContain("`");
   if (name === "manifest.json") expect(result.source).toContain(":format(");
-  else expect(result.source).toContain("{({ marker = 11 })}");
+  else if (name === "review-manifest.json") expect(result.source).toContain("{({ marker = 11 })}");
+  else {
+    expect(result.source).toContain("`fixed%:{tostring(");
+    expect(result.source).toContain('`pair%:{tostring(');
+    expect(result.source).toContain('"open%%:%*"):format(');
+  }
 });
 }
 
@@ -110,4 +115,18 @@ it("recovers a named member's runtime inputs without folding properties of stati
   const tableLabel=local({kind:"property",object:ident("object"),name:"Text"},["label"]).body.statements;
   expect(printLuau(chunk([...local(table,["object"]).body.statements,...tableLabel,
     ...local(method("%*",[ident("label")])).body.statements]))).toContain(":format(label)");
+});
+
+it("recovers a scalar adjusted tostring without accepting the open or shadowed call", () => {
+  const call: Expression = {kind:"call", callee:ident("tostring"), args:[ident("input")], open:true};
+  const scalar: Expression = {kind:"paren", expression:call};
+  const format = method("value %*", [scalar]);
+  expect(printLuau(local(format))).toContain('`value {tostring(input)}`');
+  expect(printLuau(local(method("value %*", [call])))).toContain(":format(tostring(input))");
+  expect(printLuau(local(method("value %* / %*", [call, scalar])))).toContain(
+    '`value {tostring(input)} / {tostring(input)}`');
+  const shadow = {kind:"local" as const,names:["tostring"],values:[ident("other")]};
+  expect(printLuau(chunk([shadow, ...local(format).body.statements]))).toContain(":format((tostring(input)))");
+  const write = {kind:"assign" as const,targets:[ident("tostring")],values:[ident("other")]};
+  expect(printLuau(chunk([write, ...local(format).body.statements]))).toContain(":format((tostring(input)))");
 });

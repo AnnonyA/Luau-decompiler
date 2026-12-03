@@ -1,0 +1,45 @@
+{
+  "source": "tostring-scalar.luau",
+  "sourceSha256": "b5c2a08eb44306002816d7463a8d99be53cb0e29912d5e10e09881f9b26a8aba",
+  "compilerRevisions": {
+    "9d": "9d7748a4f324213a18cb8283fa2a77c330225fa0"
+  },
+  "inputs": [
+    {
+      "path": "tostring-scalar-O0g1.luauc",
+      "sha256": "5941260ca9987e920a81d75b3d48b92f5836b13307db93de6d911678c9732ff3",
+      "pin": "9d",
+      "profile": "O0g1"
+    },
+    {
+      "path": "tostring-scalar-O0g2.luauc",
+      "sha256": "c658091c441642e961868941c75a248518e7f48e8bc523063acb192e0f2abb04",
+      "pin": "9d",
+      "profile": "O0g2"
+    },
+    {
+      "path": "tostring-scalar-O1g1.luauc",
+      "sha256": "6b133d9b207b8ae952f11567cc35e0069217d7b93c7aef086984a324baaa1bd1",
+      "pin": "9d",
+      "profile": "O1g1"
+    },
+    {
+      "path": "tostring-scalar-O1g2.luauc",
+      "sha256": "9dd39aa6eca08a3c79925e7f718723026d7b19dffa5d5d8586ed6a063a5660ab",
+      "pin": "9d",
+      "profile": "O1g2"
+    },
+    {
+      "path": "tostring-scalar-O2g1.luauc",
+      "sha256": "c0f879ea9253d8dc61c1b001964a2999a53eff9c43ddbe3bbb9ffe59ba39cf9f",
+      "pin": "9d",
+      "profile": "O2g1"
+    },
+    {
+      "path": "tostring-scalar-O2g2.luauc",
+      "sha256": "7672d5302f397f7abc2e1f03fbdf8966bc30b8232ea452d606d80fd03194dd38",
+      "pin": "9d",
+      "profile": "O2g2"
+    }
+  ]
+}
