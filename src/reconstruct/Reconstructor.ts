@@ -2403,6 +2403,19 @@ class SourceBuilder {
         (last.a !== t || (last.opcode !== Opcode.JUMPIF && last.opcode !== Opcode.JUMPIFNOT))) {
       return undefined;
     }
+    // These two isolated arms replace the result slot before joining.
+    // Any earlier occupant belongs to the prelude, including calls and
+    // subsequent copies that must remain in order before the guard.
+    const explicitPacket = this.explicitTruthyCopy(last, thenId, elseId, join, t);
+    const isolated = (id: number) => {
+      const arm = this.ir.cfg.blocks[id];
+      return arm?.predecessors.length === 1 && arm.predecessors[0] === basic.id &&
+        arm.successors.length === 1 && arm.successors[0] === join;
+    };
+    const trueWrites = this.ir.cfg.blocks[thenId]?.instructions.filter(i => i.defs.includes(t));
+    const trueWrite = trueWrites?.[0];
+    const armsOverwrite = explicitPacket && isolated(thenId) && isolated(elseId) &&
+      trueWrites?.length === 1 && trueWrite?.opcode === Opcode.MOVE && trueWrite.b === last.a;
     const savedEnv = new Map(this.env);
     const savedOpen = new Set(this.openPacks);
     const savedConsumed = new Set(this.consumed);
@@ -2416,7 +2429,7 @@ class SourceBuilder {
     const savedDeclaredPhis = new Set(this.declaredPhis);
     // Walk the guard block itself: it may hold the value (e.g. `t = x or y`)
     // while its other statements are ordinary prelude statements.
-    const basicWalk = this.walkGuardBlock(basic, t);
+    const basicWalk = this.walkGuardBlock(basic, armsOverwrite ? undefined : t);
     if (!basicWalk) {
       this.restoreValueIf(savedEnv, savedOpen, savedConsumed, savedPending, savedPendingState, savedNames, savedScopes, savedPhiNames, savedDeclaredPhis);
       return undefined;
@@ -2469,20 +2482,8 @@ class SourceBuilder {
     // A genuine truthy arm can explicitly copy the input, then jump over a
     // separate fallback. Preserve its if-expression; a short-circuit or
     // carries the operand to the join instead. Only duplicate a lexical read.
-    let explicitTruthyArm = false;
-    if (orForm && last.opcode === Opcode.JUMPIFNOT && thenId !== join && elseId !== join &&
-        condReg.kind === "identifier" && this.isDeclaredInScope(condReg.name)) {
-      const raw = normalizationSource(this.proto);
-      const at = last.originalPc ?? last.pc;
-      const ri = firstInstructionAtOrAfter(raw.instructions, at);
-      const [start,copy,skip] = raw.instructions.slice(ri,ri+3);
-      const falseStart = this.ir.cfg.blocks[elseId]?.instructions[0];
-      const joinStart = this.ir.cfg.blocks[join]?.instructions[0];
-      explicitTruthyArm = start?.pc === at && start.opcode === Opcode.JUMPIFNOT && start.a === last.a &&
-        start.jumpTarget === (falseStart?.originalPc ?? falseStart?.pc) &&
-        copy?.opcode === Opcode.MOVE && copy.a === t && copy.b === start.a &&
-        skip?.opcode === Opcode.JUMP && skip.jumpTarget === (joinStart?.originalPc ?? joinStart?.pc);
-    }
+    const explicitTruthyArm = orForm && explicitPacket && condReg.kind === "identifier" &&
+      this.isDeclaredInScope(condReg.name);
     let expr: Expression;
     if (elseId === join && thenPath.guards.length === 0 && thenPath.value !== undefined) {
       // `JUMPIF t -> join`: the taken branch reuses the guard's value, so the
@@ -2521,6 +2522,22 @@ class SourceBuilder {
     return { statements, follow: join };
   }
 
+  private explicitTruthyCopy(
+    last: DecodedInstruction, thenId: number, elseId: number, join: number, result: number,
+  ): boolean {
+    if (last.opcode !== Opcode.JUMPIFNOT || thenId === join || elseId === join) return false;
+    const raw = normalizationSource(this.proto);
+    const at = last.originalPc ?? last.pc;
+    const ri = firstInstructionAtOrAfter(raw.instructions, at);
+    const [start, copy, skip] = raw.instructions.slice(ri, ri + 3);
+    const falseStart = this.ir.cfg.blocks[elseId]?.instructions[0];
+    const joinStart = this.ir.cfg.blocks[join]?.instructions[0];
+    return start?.pc === at && start.opcode === Opcode.JUMPIFNOT && start.a === last.a &&
+      start.jumpTarget === (falseStart?.originalPc ?? falseStart?.pc) &&
+      copy?.opcode === Opcode.MOVE && copy.a === result && copy.b === start.a &&
+      skip?.opcode === Opcode.JUMP && skip.jumpTarget === (joinStart?.originalPc ?? joinStart?.pc);
+  }
+
   /** Whether `register` is read (by a real use) at or after `pc`. */
   private usedAfterPc(pc: number, register: number): boolean {
     for (const insn of this.proto.instructions) {
@@ -2536,7 +2553,7 @@ class SourceBuilder {
 
   /** Walk a value-if guard block: keep ordinary statements, capture the last
    * define of `t` (the value on the fallthrough path). */
-  private walkGuardBlock(basic: BasicBlock, t: number): { statements: Statement[]; value?: Expression } | undefined {
+  private walkGuardBlock(basic: BasicBlock, t: number | undefined): { statements: Statement[]; value?: Expression } | undefined {
     if (basic.instructions.length > 128) return undefined;
     const pendingSnapshot = this.snapshotPendings();
     const statements: Statement[] = [];
@@ -2555,7 +2572,7 @@ class SourceBuilder {
       // This selected value would lose its declaration. A prelude read must
       // keep that evaluation at its original position, before independent
       // calls, metamethods or exceptions; ordinary reconstruction owns it.
-      if (value !== undefined && insn.uses.includes(t)) return fail();
+      if (t !== undefined && value !== undefined && insn.uses.includes(t)) return fail();
       if (target === undefined) {
         // Mirror emitStraight: a table used by a non-write instruction (e.g. a
         // call argument) must be materialized before it is read.
@@ -2569,7 +2586,7 @@ class SourceBuilder {
       // A dead definition can reuse the selection's destination register.
       // It is still an ordinary prelude evaluation; capturing it as the
       // selected value would discard its effects when both arms overwrite t.
-      if (insn.defs.includes(t) && this.useCount(t, insn.pc) > 0) {
+      if (t !== undefined && insn.defs.includes(t) && this.useCount(t, insn.pc) > 0) {
         // Removing this scalar declaration would repeat its initializer in
         // both operands of a comparison. Ordinary reconstruction retains the
         // stored value and its identity before evaluating that condition.
