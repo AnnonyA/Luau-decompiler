@@ -374,5 +374,35 @@ export function recoverNativeSharedCallTails(ast:Chunk, normalized:BytecodeModul
     });
     return changed?{...b,statements}:b;
   });
-  return sharedVarargs===ast.body?ast:{...ast,body:sharedVarargs};
+  // Both sides of the outer guard may share one effectful lane; the
+  // inner guard's other arm remains separate. Require the same native
+  // three-call packet and lexical stores, not only identical spelling.
+  const alternateLane=rewriteBlocks(sharedVarargs,b=>{
+    let changed=false;
+    const statements=b.statements.map(outer=>{
+      if(outer.kind!=="if"||outer.branches.length||outer.test.kind!=="binary"||outer.test.op!=="=="||
+        outer.consequent.statements.length!==1||outer.alternate?.statements.length!==4)return outer;
+      const [inner]=outer.consequent.statements;
+      const [init,derive,update,reset]=outer.alternate.statements;
+      if(inner?.kind!=="if"||inner.branches.length||inner.test.kind!=="binary"||inner.test.op!=="~="||
+        inner.alternate?.statements.length!==1||inner.consequent.statements.length!==4||
+        init?.kind!=="assign"||init.targets.length!==1||init.targets[0]?.kind!=="identifier"||
+        init.values.length!==1||init.values[0]?.kind!=="if-expr"||
+        derive?.kind!=="local"||derive.values.length!==1||derive.values[0]?.kind!=="method-call"||
+        update?.kind!=="if"||update.branches.length||update.alternate||update.consequent.statements.length!==1||
+        reset?.kind!=="assign"||reset.targets.length!==1||reset.targets[0]?.kind!=="identifier"||
+        reset.values.length!==1||reset.values[0]?.kind!=="literal"||reset.values[0].value!==null)return outer;
+      const other=inner.alternate.statements[0];
+      if(other?.kind!=="assign"||other.targets.length!==1||other.targets[0]?.kind!=="identifier"||
+        !references.get(other.targets[0])||references.get(other.targets[0])!==references.get(init.targets[0])||
+        other.values.length!==1||other.values[0]?.kind!=="identifier")return outer;
+      const id=derive.values[0].evaluation?.ownerProtoId;
+      if(id===undefined||!equalTail(outer.alternate.statements,inner.consequent.statements,id,false,3))return outer;
+      changed=true;
+      return {...outer,test:{kind:"binary" as const,op:"or" as const,left:inverse(outer.test),right:inner.test},
+        consequent:outer.alternate,alternate:inner.alternate};
+    });
+    return changed?{...b,statements}:b;
+  });
+  return alternateLane===ast.body?ast:{...ast,body:alternateLane};
 }
