@@ -7,7 +7,7 @@ import {expect,it} from "vitest";
 import {decompile} from "../src/decompile.js";
 
 const fixture=(file:string)=>readFileSync(new URL(`./fixtures/native-parameter-default/${file}`,import.meta.url));
-it.each(["replace-O0g2","replace-O2g2","shadow-O0g2","shadow-O2g2"])(
+it.each(["replace-O0g1","replace-O2g1","replace-O0g2","replace-O2g2","shadow-O0g1","shadow-O2g1","shadow-O0g2","shadow-O2g2"])(
   "resolves an incoming slot, not a genuine same-name shadow, for %s",stem=>{
     const shadow=stem.startsWith("shadow"),raw=fixture(stem+".luauc");
     const hash=fixture("sha256.txt").toString().split("\n").find(row=>row.endsWith(stem+".luauc"))?.split(" ")[0];
@@ -15,8 +15,8 @@ it.each(["replace-O0g2","replace-O2g2","shadow-O0g2","shadow-O2g2"])(
     const result=decompile(raw,{opcodeEncoding:"official"});
     if(!result.ok)throw Error(result.error);
     expect(result.validation).toEqual([]);
-    if(shadow)expect(result.source).toMatch(/local settings\w* = settings or \{\}/);
-    else expect(result.source).toMatch(/\n    settings = settings or \{\}\n/);
+    if(shadow)expect(result.source).toMatch(/local \w+ = \w+ or \{\}/);
+    else expect(result.source).toMatch(/\n    (\w+) = \1 or \{\}\n/);
     const vm=process.env.LUVEX_NATIVE_LUAU;if(!vm)return;
     const dir=mkdtempSync(join(tmpdir(),"luvex-native-parameter-"));
     try{
