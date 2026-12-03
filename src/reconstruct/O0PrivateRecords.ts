@@ -15,8 +15,11 @@ export function recoverO0PrivateRecords(ast:Chunk,normalized:BytecodeModule,raw:
   const top=proto;
   const {bindings}=analyzeBindings(ast.body);
   const owners=new Map(bindings.filter(b=>b.declaration.kind==="local"&&b.declaration.names.length===1).map(b=>[b.declaration,b]));
-  const localReads=new Set<object>();
-  for(const binding of bindings)for(const {node} of binding.reads)localReads.add(node);
+  const localReads=new Map<object,(typeof bindings)[number]|null>();
+  for(const binding of bindings)for(const {node} of binding.reads){
+    const prior=localReads.get(node);
+    localReads.set(node,prior===undefined||prior===binding?binding:null);
+  }
   const locations=new Map(top.instructions.map((i,n)=>[i.pc,n]));
   const rawPcBySite=new Map(normalized.prototypes[top.id]?.instructions.map(i=>[i.pc,i.originalPc??i.pc]));
   const nameOf=(f:TableField):string|undefined=>f.list?undefined:
@@ -52,7 +55,9 @@ export function recoverO0PrivateRecords(ast:Chunk,normalized:BytecodeModule,raw:
       if(c&&"value" in c&&Object.is(c.value,v.value))return pcIndex+1;
       return;
     }
-    if(v.kind!=="table"||!v.fields.length||v.fields.length>32||!matchesAllocation(v.fields,i))return;
+    if(v.kind!=="table"||v.fields.length>32)return;
+    if(!v.fields.length)return i.opcode===Opcode.NEWTABLE&&i.aux===0&&i.b===0?pcIndex+1:undefined;
+    if(!matchesAllocation(v.fields,i))return;
     return prefixAt(v.fields,pcIndex+1,reg,line,depth+1);
   }
   function prefixAt(fields:readonly TableField[],start:number,reg:number,line:number|undefined,depth=0):number|undefined {
@@ -73,6 +78,20 @@ export function recoverO0PrivateRecords(ast:Chunk,normalized:BytecodeModule,raw:
       seen.add(name);
     }
     return cursor;
+  }
+  function localField(v:Expression,idx:number,keyReg:number,tableReg:number,line:number):number|undefined {
+    const ins=top.instructions[idx];
+    if(!ins||ins.a<=keyReg||lineAt(top,ins.pc)!==line)return;
+    if(v.kind!=="property")return literalAt(v,idx,ins.a,line,0);
+    if(ins.opcode!==Opcode.GETTABLEKS||v.name!==stringAt(ins)||v.object.kind!=="identifier"||
+      ins.b>=tableReg)return;
+    const owner=localReads.get(v.object),decl=owner?.declaration;
+    if(!owner||owner.captured||owner.writes.length||decl?.kind!=="local"||
+      decl.names.length!==1||decl.definition?.prototypeId!==top.id||decl.definition.register!==ins.b)return;
+    const from=locations.get(decl.definition.pc);
+    if(from===undefined||from>=idx||!top.instructions[from]?.defs.includes(ins.b)||
+      top.instructions.slice(from+1,idx).some(i=>i.defs.includes(ins.b)))return;
+    return idx+1;
   }
   for(let offset=0;offset<input.length;offset++){
     const stmt=input[offset];
@@ -103,11 +122,20 @@ export function recoverO0PrivateRecords(ast:Chunk,normalized:BytecodeModule,raw:
       const refs=cell.reads.filter(r=>r.statement===store);
       if(keys.has(key)||refs.length!==1||refs[0]!.node!==target.table)break;
       const [field,callee,base]=top.instructions.slice(cursor,cursor+3);
-      if(field?.opcode!==Opcode.LOADK||callee?.opcode!==Opcode.GETGLOBAL||base?.opcode!==Opcode.GETGLOBAL||
-        [field.a,callee.a,base.a].some(a=>a<=init.a)||new Set([field.a,callee.a,base.a]).size!==3||
-        base.a!==callee.a+1||stringAt(field)!==key)break;
+      if(field?.opcode!==Opcode.LOADK||field.a<=init.a||stringAt(field)!==key)break;
       const location=lineAt(top,field.pc);
-      if(location===undefined||location<=initLine||[callee,base].some(i=>lineAt(top,i.pc)!==location))break;
+      if(location===undefined||location<=initLine)break;
+      if(callee?.opcode!==Opcode.GETGLOBAL||base?.opcode!==Opcode.GETGLOBAL){
+        const value=unparen(store.values[0]!);
+        const finish=localField(value,cursor+1,field.a,init.a,location);
+        const put=finish===undefined?undefined:top.instructions[finish];
+        if(finish===undefined||put?.opcode!==Opcode.SETTABLE||put.a!==callee?.a||
+          put.b!==init.a||put.c!==field.a||lineAt(top,put.pc)!==location)break;
+        cursor=finish+1; keys.add(key); fields.push({name:key,value});
+        continue;
+      }
+      if([field.a,callee.a,base.a].some(a=>a<=init.a)||new Set([field.a,callee.a,base.a]).size!==3||
+        base.a!==callee.a+1||[callee,base].some(i=>lineAt(top,i.pc)!==location))break;
       let next=cursor+3;
       const chain:string[]=[];
       for(;next<cursor+11;next++){
