@@ -22,7 +22,7 @@ export function recoverProtectedPackNames(ast:Chunk,nativeNames:ReadonlySet<stri
     const x=pending.pop(); if(!x||typeof x!=="object")continue;
     const st=x as Statement,e=x as Expression;
     if(st.kind==="function-decl"&&st.local&&st.isVararg)functions.push(st);
-    if(st.kind==="local"&&st.names.length===3&&st.values.length===1&&st.values[0]?.kind==="call")tuples.push(st);
+    if(st.kind==="local"&&(st.names.length===2||st.names.length===3)&&st.values.length===1&&st.values[0]?.kind==="call")tuples.push(st);
     if(e.kind==="call"&&e.args.length===3)calls.push(e);
     for(const [k,v] of Object.entries(x)){
       if(["types","paramTypes","returnType","varargType","genericParams"].includes(k)){
@@ -53,20 +53,22 @@ export function recoverProtectedPackNames(ast:Chunk,nativeNames:ReadonlySet<stri
        b.declaration.values.length===1)return unwrap(b.declaration.values[0]!);
     return e;
   };
-  const packs=new Set<Fn>(),wrappers=new Set<Fn>();
+  const packs=new Set<Fn>(),pairs=new Set<Fn>(),wrappers=new Set<Fn>();
   for(const fn of functions){
     const ret=fn.body.statements.at(-1);
-    if(fn.params.length!==1||ret?.kind!=="return"||ret.values.length!==3)continue;
-    const [status,length,result]=ret.values;
-    const arg=status&&owners.get(status);
-    if(!arg||arg.declaration!==fn||arg.scope!==fn.body||arg.declarationIndex!==0||arg.writes.length)continue;
-    const len=exactLocal(length!,fn),list=exactLocal(result!,fn);
+    if(fn.params.length>1||ret?.kind!=="return"||ret.values.length!==fn.params.length+2)continue;
+    if(fn.params.length===1){
+      const arg=owners.get(ret.values[0]!);
+      if(!arg||arg.declaration!==fn||arg.scope!==fn.body||arg.declarationIndex!==0||arg.writes.length)continue;
+    }
+    const len=exactLocal(ret.values.at(-2)!,fn),list=exactLocal(ret.values.at(-1)!,fn);
     if(len.kind!=="call"||!global(len.callee,"select")||!len.open||len.args.length!==2||
        len.args[0]?.kind!=="literal"||len.args[0].value!=="#"||len.args[1]?.kind!=="vararg"||
-       list.kind!=="table"||list.fields.length!==1||list.fields[0]?.name!==undefined||list.fields[0]?.key!==undefined||list.fields[0]?.value.kind!=="vararg")continue;
-    packs.add(fn);
+       list.kind!=="table"||list.fields.length!==1||list.fields[0]?.name!==undefined||
+       list.fields[0]?.key!==undefined||list.fields[0]?.value.kind!=="vararg")continue;
+    (fn.params.length===1?packs:pairs).add(fn);
   }
-  if(!packs.size)return ast;
+  if(!packs.size&&!pairs.size)return ast;
   for(const fn of functions){
     const ret=fn.body.statements.at(-1), c=ret?.kind==="return"&&ret.values.length===1?ret.values[0]:undefined;
     if(c?.kind!=="call"||!c.open||c.args.length!==1)continue;
@@ -75,12 +77,12 @@ export function recoverProtectedPackNames(ast:Chunk,nativeNames:ReadonlySet<stri
        !(global(nested.callee,"xpcall")||global(nested.callee,"pcall"))||nested.args.at(-1)?.kind!=="vararg")continue;
     wrappers.add(fn);
   }
-  if(!wrappers.size)return ast;
+  if(!wrappers.size&&!pairs.size)return ast;
   const tupleUses=new Set<LexicalBinding>();
   for(const c of calls){
     if(!global(c.callee,"unpack")||c.args[1]?.kind!=="literal"||c.args[1].value!==1)continue;
     const table=owners.get(c.args[0]!),length=owners.get(c.args[2]!);
-    if(table&&length&&table.declaration===length.declaration&&table.declarationIndex===2&&length.declarationIndex===1)
+    if(table&&length&&table.declaration===length.declaration&&((table.declarationIndex===2&&length.declarationIndex===1)||(table.declarationIndex===1&&length.declarationIndex===0)))
       tupleUses.add(length);
   }
   const ref=(r:Reference)=>r.declarationRoot?r.statement:r.node;
@@ -98,10 +100,27 @@ export function recoverProtectedPackNames(ast:Chunk,nativeNames:ReadonlySet<stri
   for(const tuple of tuples){
     const call=tuple.values[0] as Call;
     const wrapper=owners.get(unwrap(call.callee));
-    if(!wrapper||wrapper.writes.length||!wrappers.has(wrapper.declaration as Fn)||tuple.debugDeclaration||
-       tuple.types?.some(Boolean))continue;
+    if(!wrapper||wrapper.writes.length||tuple.debugDeclaration||tuple.types?.some(Boolean))continue;
     const slots=declarations.get(tuple);
-    if(!slots||slots.length!==3)continue;
+    if(!slots||slots.length!==tuple.names.length)continue;
+    if(slots.length===2){
+      // A true count-plus-payload producer and a matched downstream unpack
+      // distinguish this pair from arbitrary length-like tuple positions.
+      if(!pairs.has(wrapper.declaration as Fn))continue;
+      const length=slots.find(x=>x.declarationIndex===0),values=slots.find(x=>x.declarationIndex===1);
+      if(!length||!values||!tupleUses.has(length)||!/^(?:result|count|value)\d*$/.test(length.name)||
+         !/^list\d*$/.test(values.name)||types.has("length")||types.has("values")||
+         [length,values].some(b=>b.writes.length||nativeNames.has(b.name)||types.has(b.name)||
+            baseline.globals.has(b.name)||b.reads.some(r=>r.declarationRoot||owners.get(r.node)!==b))||trials++>=64)continue;
+      const update=(b:LexicalBinding,name:string)=>{
+        tuple.names[b.declarationIndex!]=name;
+        for(const r of b.reads)r.node.name=name;
+      };
+      update(length,"length");update(values,"values");
+      if(!equivalent()){update(length,length.name);update(values,values.name);}
+      continue;
+    }
+    if(!wrappers.has(wrapper.declaration as Fn))continue;
     for(const b of slots){
       const i=b.declarationIndex;
       if(i===undefined||b.writes.length||b.captured||nativeNames.has(b.name)||types.has(b.name)||
