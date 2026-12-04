@@ -32,7 +32,7 @@ import { eventCallbackName, nameFromMethod, nameFromProperty } from "./RobloxSem
 import { ClosureEffects } from "./ClosureEffects.js";
 import { analyzeClosureCachePriming, closureCacheKey, type CaptureIdentity } from "./ClosureCachePriming.js";
 import { groupDebugDeclarations, parallelLocalDefinitions } from "./DebugDeclarations.js";
-import { sharedGuardShape, sharedGuardRegion } from "./SharedGuards.js";
+import { sharedGuardShape, sharedGuardRegion, twoSidedGuardRegion } from "./SharedGuards.js";
 import { restoreTemplateFieldOrder } from "./TemplateFieldOrder.js";
 
 export interface FunctionIr {
@@ -2335,7 +2335,7 @@ class SourceBuilder {
     this.consumed.clear();
     for (const pc of branchConsumed) this.consumed.add(pc);
     this.pushScope();
-    const alternateStmts = this.emitRange(shared ? join : elseId, join, new Set(visited));
+    const alternateStmts = this.emitRange(shared ? shared.alternate ?? join : elseId, join, new Set(visited));
     const alternateEnv = new Map(this.env);
     this.popScope();
     // Only the split's live bindings and the join's phis survive both arms.
@@ -2487,7 +2487,7 @@ class SourceBuilder {
 
   private trySharedGuard(
     basic: BasicBlock, follow: number, stop: number | undefined, visited: ReadonlySet<number>,
-  ): {test: Expression; body: number} | undefined {
+  ): {test: Expression; body: number; alternate?: number} | undefined {
     if (this.openPacks.size || this.pendingStack.some(pending => !pending.flushed)) return undefined;
     const region = sharedGuardRegion(this.ir, basic, follow);
     if (region) {
@@ -2513,6 +2513,76 @@ class SourceBuilder {
       }
     }
     this.liveness ??= computeLiveness(this.ir.cfg);
+    const fork = twoSidedGuardRegion(this.ir, basic, follow, this.liveness);
+    if (fork) {
+      const active = this.currentLoop();
+      const parts = [...fork.guards.slice(1).map(b=>b.id),...fork.region];
+      if (!this.emitted.has(follow) && (!active || active.blocks.includes(follow)) &&
+          (this.ir.ssa.phis.get(follow) ?? []).every(phi => {
+            const name=this.existingPhiName(phi.register), binding=this.env.get(phi.register);
+            return name && !binding?.forwardRef && binding?.expression.kind==="identifier" &&
+              binding.expression.name===name && name===this.phiNames.get(`phi:${follow}:${phi.register}`);
+          }) && !parts.some(id=>id===stop || visited.has(id) || this.emitted.has(id) ||
+            (active && (!active.blocks.includes(id) || id===active.header || this.loopExit(id)!==undefined)) ||
+            this.ir.cfg.blocks[id]!.instructions.some(i=>this.consumed.has(i.pc) ||
+              i.defs.some(reg=>this.env.get(reg)?.forwardRef)))) {
+        const savedEnv=new Map(this.env), savedOpen=new Set(this.openPacks), savedConsumed=new Set(this.consumed);
+        const savedEmitted=new Set(this.emitted), savedPending=[...this.pendingStack], savedPendingState=this.snapshotPendings();
+        const savedNames={allocator:this.allocator.snapshot(),functionCount:this.reconstructionNames.functions.length};
+        const savedScopes=this.scopeStack.map(s=>new Set(s));
+        const savedPhis=new Map(this.phiNames), savedDeclared=new Set(this.declaredPhis);
+        const tests = new Map<number,Expression>([[basic.id,this.conditionFrom(basic.instructions.at(-1)!,true)]]);
+        for (const part of fork.guards.slice(1)) {
+          try {
+            if (this.emitStraight(part).length) break;
+            tests.set(part.id,this.conditionFrom(part.instructions.at(-1)!,true));
+          } finally {
+            this.restoreValueIf(savedEnv,savedOpen,savedConsumed,savedPending,savedPendingState,savedNames,
+              savedScopes,savedPhis,savedDeclared);
+            this.emitted.clear();
+            for (const id of savedEmitted) this.emitted.add(id);
+          }
+        }
+        if (tests.size===fork.guards.length) {
+          const and=(left:Expression,right:Expression):Expression=>({kind:"binary",op:"and",left,right});
+          const or=(left:Expression,right:Expression):Expression=>({kind:"binary",op:"or",left,right});
+          const not=(argument:Expression):Expression=>argument.kind==="unary"&&argument.op==="not"
+            ? argument.argument : {kind:"unary",op:"not",argument};
+          const solve=(id:number,yes:number,no:number):Expression=>{
+            if(id===yes)return lit(true);
+            if(id===no)return lit(false);
+            const test=tests.get(id)!, b=this.ir.cfg.blocks[id]!;
+            if(b.fallthrough===yes&&b.branch===no)return test;
+            if(b.branch===yes&&b.fallthrough===no)return not(test);
+            if(b.fallthrough===yes)return or(test,solve(b.branch!,yes,no));
+            if(b.branch===yes)return or(not(test),solve(b.fallthrough!,yes,no));
+            if(b.fallthrough===no)return and(not(test),solve(b.branch!,yes,no));
+            if(b.branch===no)return and(test,solve(b.fallthrough!,yes,no));
+            // Factoring a shared suffix keeps the predicate in the program
+            // once, but only if that suffix gates every route to this sink.
+            const avoiding=(n:number,hit:number,skip:number,seen=new Set<number>()):boolean=>{
+              if(n===skip)return false;
+              if(n===hit)return true;
+              if(n===yes||n===no||seen.has(n)||!tests.has(n))return false;
+              seen.add(n);
+              return this.ir.cfg.blocks[n]!.successors.some(next=>avoiding(next,hit,skip,seen));
+            };
+            for(const pivot of tests.keys()){
+              if(pivot===id||!avoiding(b.fallthrough!,pivot,no)||!avoiding(b.branch!,pivot,no))continue;
+              if(!avoiding(id,yes,pivot))return and(solve(id,pivot,no),solve(pivot,yes,no));
+              if(!avoiding(id,no,pivot))return or(solve(id,yes,pivot),solve(pivot,yes,no));
+            }
+            return makeIfExpr(test,solve(b.fallthrough!,yes,no),solve(b.branch!,yes,no));
+          };
+          const test=solve(basic.id,fork.body.id,fork.alternate.id);
+          for(const guard of fork.guards.slice(1)){
+            this.emitted.add(guard.id);
+            for(const i of guard.instructions)this.consumed.add(i.pc);
+          }
+          return {test,body:fork.body.id,alternate:fork.alternate.id};
+        }
+      }
+    }
     const shape = sharedGuardShape(this.ir, basic, follow, this.liveness);
     if (!shape || this.openPacks.size > 0 || this.pendingStack.some(pending => !pending.flushed)) return undefined;
     const {guard, body} = shape;
