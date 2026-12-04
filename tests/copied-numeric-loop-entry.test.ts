@@ -38,7 +38,16 @@ it.each([[Opcode.SUB, false], [Opcode.ADD, true]] as const)(
     const step = after.instructions.find(insn => insn.opcode === Opcode.FORNLOOP)!;
     const target = after.instructions.find(insn => insn.pc === step.jumpTarget);
     if (locals) {
-      expect(target?.originalPc).toBe(11);
+      const binding=after.locals.find(i=>i.name==="sum");
+      expect(binding?.register).toBe(3);
+      for (const origin of [5,11]) {
+        const update = after.instructions.find(i=>i.originalPc===origin);
+        expect(update?.opcode).toBe(Opcode.ADD);
+        expect(update!.pc).toBeGreaterThanOrEqual(binding!.startPc);
+        expect(update!.pc).toBeLessThan(binding!.endPc);
+      }
+      const output = nativeChildOutput(input, "print(run())");
+      if (output !== undefined) expect(output).toBe("6\n");
       return;
     }
     // A private first-trip selector is legal; merging ADD and SUB is not.

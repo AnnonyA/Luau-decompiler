@@ -1,3 +1,4 @@
+import { nativeChildOutput } from "./native-child-output.ts";
 import { expect, it } from "vitest";
 import { normalizeControlFlow } from "../src/decode/NormalizeControlFlow.ts";
 import { abc, ad, decode, Opcode, proto } from "./helpers.ts";
@@ -56,5 +57,14 @@ it.each([
   const step = insns.find(insn => (insn.originalPc ?? insn.pc) === labels.get("step") && insn.opcode === Opcode.FORNLOOP);
   expect(step).toBeDefined();
   const target = insns.find(insn => insn.pc === step?.jumpTarget);
-  expect(target?.originalPc ?? target?.pc).toBe(labels.get(expected));
+  if(mode==="different-exit"){
+    // The private selector must not share a different exhaustion arm, or
+    // let this prep affect the independent numeric loop with reused slots.
+    expect(insns.filter(i=>i.opcode===Opcode.FORNPREP)).toHaveLength(2);
+    expect(insns.find(i=>i.originalPc===labels.get("other-exhaustion"))?.d).toBe(-1);
+    const actual=nativeChildOutput(input,"print(run(0,0,0,0,false),run(0,0,0,0,true))");
+    if(actual!==undefined) expect(actual).toBe("-1\t-6\n");
+  }else{
+    expect(target?.originalPc ?? target?.pc).toBe(labels.get(expected));
+  }
 });

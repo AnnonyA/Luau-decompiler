@@ -102,7 +102,7 @@ jobs:
         env:
           LUVEX_NATIVE_LUAU: ${{ runner.temp }}/luau-build/luau
         run: |
-          npm test -- tests/copied-numeric-loop-entry.test.ts tests/invariant-numeric-entry-guard.test.ts tests/native-numeric-entry-selector.test.ts tests/shared-call-entry.test.ts tests/dual-lane-numeric-prep.test.ts
+          npm test -- tests/copied-numeric-loop-entry.test.ts tests/invariant-numeric-entry-guard.test.ts tests/native-numeric-entry-selector.test.ts tests/shared-call-entry.test.ts tests/dual-lane-numeric-prep.test.ts tests/copied-numeric-reused-register.test.ts tests/pure-shared-entry-packets.test.ts
       - name: Fetch pinned LunaUX public fixture corpus
         shell: bash
         run: |

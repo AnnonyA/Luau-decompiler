@@ -25,8 +25,17 @@ it.each(['equal', 'different operand', 'different route'] as const)(
     const p=normalizeControlFlow(original).prototypes[original.mainProtoId]!;
     const latch=p.instructions.find(i=>i.opcode===Opcode.FORNLOOP)!;
     const entry=p.instructions.find(i=>i.pc===latch.jumpTarget)!;
-    if (variant !== "different operand") {
-      expect(entry.originalPc??entry.pc).toBe(variant==='equal'?6:10);
+    if (variant === "equal") {
+      expect(entry.originalPc??entry.pc).toBe(6);
+      return;
+    }
+    if (variant === "different route") {
+      expect(p.instructions.find(i=>i.originalPc===11)?.opcode).toBe(Opcode.JUMPIF);
+      const stdout=nativeChildOutput(input,
+        'for _,flag in {false,true} do for n=0,4 do print(flag,n,run(flag,n)) end end');
+      if(stdout!==undefined) expect(stdout).toBe(
+        'false\t0\t0\nfalse\t1\t1\nfalse\t2\t3\nfalse\t3\t3\nfalse\t4\t3\n'+
+        'true\t0\t0\ntrue\t1\t1\ntrue\t2\t1\ntrue\t3\t1\ntrue\t4\t1\n');
       return;
     }
     expect(p.instructions.find(i=>i.originalPc===6)?.c).toBe(4);
