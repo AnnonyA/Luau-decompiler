@@ -4,7 +4,7 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {expect, it} from "vitest";
-import {decompile} from "../src/decompile.js";
+import {decompile,parseQueryOptions} from "../src/decompile.js";
 import {decodeBytecode} from "../src/decode/Decoder.js";
 import {nativeUpvalueTypes} from "../src/reconstruct/NativeFormalTypes.js";
 
@@ -16,7 +16,7 @@ it.each(["record","exposed","overwritten"].flatMap(fixture=>
   const name=fixture+"-"+profile+".luauc", input=read(name);
   expect(createHash("sha256").update(input).digest("hex")).toBe(
     read("sha256.txt").toString().split("\n").find(l=>l.endsWith("  "+name))?.split(" ")[0]);
-  const out=decompile(input,{opcodeEncoding:"official"});
+  const out=decompile(input,{...parseQueryOptions(new URLSearchParams()),opcodeEncoding:"official"});
   if (!out.ok) throw Error(out.error);
   expect(out.validation).toEqual([]);
   if (fixture==="record"&&!profile.startsWith("O0")) {

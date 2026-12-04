@@ -413,7 +413,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = restoreNativeFoldedNumberCaptures(ast, decoded.module, reconstructionModule);
       ast = restoreNativeFoldedOperandRoles(ast, decoded.module, reconstructionModule);
       restoreNativeLateCapturedCallee(ast, decoded.module, reconstructionModule);
-      if (options.foldSingleUseTemps !== false && !options.unfoldModuleTables)
+      if (options.foldSingleUseTemps !== false)
         restoreNativeAppendedTableClosure(ast, decoded.module, reconstructionModule);
       restoreNativeCapturedRecordWrites(ast, decoded.module, reconstructionModule);
     }
