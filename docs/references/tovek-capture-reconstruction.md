@@ -352,3 +352,12 @@ For a non-repeating root NEWCLOSURE, the renderer retains the immutable
 nil in a named lexical slot instead of dropping the original capture.
 Pairs of consecutive GETUPVAL reads also supply native ordered-operand
 evidence for `>` and `>=` without reversing the observed VM comparison.
+
+A small typed return prototype can fold every operand of its only native
+operation. Recovery for that case requires the original immutable VAL
+bindings and an exact returned opcode with its original reaching operand
+definitions. The ordered comparison proof verifies both materialized
+boolean exits, not just the spelling of the operands. If literal loads
+were reversed by the presented comparison, use their native order, with
+the corresponding comparison spelling, so exception messages still
+identify the same operand. Compound return regions are not matched.

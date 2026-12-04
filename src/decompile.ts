@@ -81,6 +81,7 @@ import {removeImpossibleLoopGuards} from "./reconstruct/ImpossibleLoopGuards.js"
 import { restoreNativeCapturedRecordWrites } from "./reconstruct/NativeCapturedRecordWrites.js";
 import { restoreNativeFoldedNumberCaptures } from "./reconstruct/NativeFoldedNumberCaptures.js";
 import { restoreNativeFoldedOperandRoles } from "./reconstruct/NativeFoldedOperandRoles.js";
+import { restoreNativeFoldedScalarLeaves } from "./reconstruct/NativeFoldedScalarLeaves.js";
 import { restoreNativeLateCapturedCallee } from "./reconstruct/NativeLateCapturedCallee.js";
 import { restoreNativeAppendedTableClosure } from "./reconstruct/NativeAppendedTableClosure.js";
 import { restoreNativeReturnArmOrder } from "./reconstruct/NativeReturnArmOrder.js";
@@ -413,6 +414,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (options.typeAnnotations !== "off") {
       ast = restoreNativeFoldedNumberCaptures(ast, decoded.module, reconstructionModule);
       ast = restoreNativeFoldedOperandRoles(ast, decoded.module, reconstructionModule);
+      restoreNativeFoldedScalarLeaves(ast, decoded.module, reconstructionModule);
       restoreNativeLateCapturedCallee(ast, decoded.module, reconstructionModule);
       restoreNativeReturnArmOrder(ast, decoded.module, reconstructionModule);
       if (options.foldSingleUseTemps !== false)
