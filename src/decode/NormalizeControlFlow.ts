@@ -1,3 +1,4 @@
+import {linkDualLaneNumericPrep} from "./DualLaneNumericPrep.js";
 import { rejoinRepeatedFirstTrip } from "./RepeatedFirstTrip.js";
 import {rejoinCopiedTableLatch} from "./CopiedTableLatch.js";
 import {shareNumericFirstEntryPackets} from "./NumericFirstEntryPackets.js";
@@ -52,7 +53,8 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const numericEntries = shareNumericFirstEntryPackets(placed);
     const numericLayout = numericEntries === placed ? placed : layoutControlFlow(numericEntries);
     const sharedFirstTrip = laidOut !== compact ? rejoinRepeatedFirstTrip(numericLayout) : numericLayout;
-    const normalized = sharedFirstTrip === numericLayout ? numericLayout : layoutControlFlow(sharedFirstTrip);
+    const latest = sharedFirstTrip === numericLayout ? numericLayout : layoutControlFlow(sharedFirstTrip);
+    const normalized = linkDualLaneNumericPrep(latest);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
