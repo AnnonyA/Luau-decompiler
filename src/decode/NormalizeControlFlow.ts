@@ -1,3 +1,4 @@
+import {shareNumericFirstEntryPackets} from "./NumericFirstEntryPackets.js";
 import { openTailsAt } from "../dataflow/OpenTails.js";
 import { successors, unconditional } from "./InstructionEdges.js";
 import { isReservedKeyword } from "../reconstruct/Naming.js";
@@ -45,7 +46,9 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const callBodies = joinCopiedNumericCallBody(restoreFirstCapturedRepeatGuard(restoreKnownRepeatBreakTest(threadFirstNumericComparison(splitLoopEntryGuards(shareLengthLoopHeader(shareLoopLengthSetup(shareCallSetupPrefix(shareLiteralCounterEntry(shareRefResetRepeat(sharePollingLoopEntry(shareInlinedLoopExitGuard(shareInitialCapturedTableCell(linked))), module.prototypes))))))))));
     const prior = restorePeeledCapturedWhileEntry(joinCopiedNumericPrepStepAdapters(callBodies), module.prototypes);
     const sharedLookups = shareRepeatedLookupGuards(prior);
-    const normalized = sharedLookups === prior ? prior : layoutControlFlow(sharedLookups);
+    const placed = sharedLookups === prior ? prior : layoutControlFlow(sharedLookups);
+    const numericEntries = shareNumericFirstEntryPackets(placed);
+    const normalized = numericEntries === placed ? placed : layoutControlFlow(numericEntries);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });

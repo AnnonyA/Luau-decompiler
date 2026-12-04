@@ -1046,6 +1046,9 @@ class SourceBuilder {
         this.env.set(register, {...binding, alias: true});
       }
     }
+    const tail = this.loopTails.get(loop);
+    const completion = tail && this.sharedLoopCompletionBlocks(loop, tail.entry, tail.follow);
+    const previouslyEmitted = completion && new Set([...completion].filter(id => this.emitted.has(id)));
     this.emittingLoops.push(loop);
     const entryEnv = new Map(this.env);
     let statements: Statement[];
@@ -1077,8 +1080,15 @@ class SourceBuilder {
     } finally {
       this.emittingLoops.pop();
     }
-    const tail = this.loopTails.get(loop);
     if (tail) {
+      // A bypass can have emitted a common completion block inside the
+      // loop body, where it also clears runTail. Native exhaustion still
+      // owns that block on its disjoint path. Reopen the bounded tail
+      // region instead of treating those previously emitted writes as done.
+      for (const id of completion ?? []) {
+        if (previouslyEmitted?.has(id) || !this.emitted.delete(id)) continue;
+        for (const op of this.ir.cfg.blocks[id]!.instructions) this.consumed.delete(op.pc);
+      }
       const previousExhaustion = this.iteratorExhaustion;
       const latch = this.ir.cfg.blocks[loop.latch]?.instructions.at(-1);
       this.iteratorExhaustion = loop.kind === "generic-for" && latch?.opcode === Opcode.FORGLOOP
@@ -1098,6 +1108,22 @@ class SourceBuilder {
       }
     }
     return [...declarations, ...statements];
+  }
+
+  private sharedLoopCompletionBlocks(loop: NaturalLoop, entry: number, follow: number): Set<number> | undefined {
+    const checked = new Map<number, "visiting" | "done">();
+    const visit = (id: number): boolean => {
+      if (id === follow) return true;
+      if (checked.has(id)) return checked.get(id) === "done";
+      if (checked.size >= 24 || loop.blocks.includes(id)) return false;
+      const block = this.ir.cfg.blocks[id];
+      if (!block || block.unreachable) return false;
+      checked.set(id, "visiting");
+      if (block.successors.length === 0 || !block.successors.every(visit)) return false;
+      checked.set(id, "done");
+      return true;
+    };
+    return visit(entry) ? new Set(checked.keys()) : undefined;
   }
 
   /** Lowest cell closed on a path that can reach the continuation. Natural
@@ -2427,6 +2453,10 @@ class SourceBuilder {
       if (binding?.name && (binding.forwardRef || name === binding.name))
         statements.push(...this.snapshotRegisterAliases(phi.register, binding.name));
     }
+    // A register can be dead at the join and still own the local read by
+    // a different, live register. That old copy has no phi of its own.
+    // Freeze it outside both arms before either can reuse the owner.
+    statements.push(...this.snapshotBranchOwnerAliases(basic.id, thenId, elseId, join));
     let test = this.conditionFrom(last, true);
     const shared = this.trySharedGuard(basic, join);
     if (shared) test = shared.test;
@@ -5489,8 +5519,57 @@ class SourceBuilder {
 
   // -------------------------------------------------------- tables details
 
+  private snapshotBranchOwnerAliases(split:number, first:number, second:number, join:number): Statement[] {
+    const owners=new Map<string,number>(), aliases=new Map<string,Set<number>>();
+    for(const [r,b] of this.env){
+      if(!b.name||b.forwardRef||b.expression.kind!=="identifier"||b.expression.name!==b.name)continue;
+      if(!b.alias){
+        if(!owners.has(b.name))owners.set(b.name,r);
+        else owners.set(b.name,-1); // ambiguous owner; let normal emits handle it
+      } else {
+        const set=aliases.get(b.name)??new Set<number>();
+        set.add(r);aliases.set(b.name,set);
+      }
+    }
+    if(!aliases.size)return [];
+    this.liveness??=computeLiveness(this.ir.cfg);
+    const live=this.liveness.liveIn[join];
+    if(!live)return [];
+    const needs=new Map<number,{name:string;slots:Set<number>}>();
+    for(const [name,slots] of aliases){
+      const register=owners.get(name);
+      if(register===undefined||register<0||live.has(register)||!this.isDeclaredInScope(name))continue;
+      const kept=new Set([...slots].filter(r=>live.has(r)));
+      if(kept.size)needs.set(register,{name,slots:kept});
+    }
+    if(!needs.size)return [];
+    const seen=new Set<number>(), work=[first,second], writes=new Set<number>();
+    for(let n=0;n<work.length;n++){
+      const id=work[n]!;
+      if(id===join||id===split||seen.has(id))continue;
+      if(seen.size>=64)return [];
+      seen.add(id);
+      const arm=this.ir.cfg.blocks[id];
+      if(!arm||arm.unreachable)continue;
+      for(const op of arm.instructions)for(const dest of op.defs){
+        if(!needs.has(dest))continue;
+        // An ordinary scratch definition gets a new local. The hazard is
+        // an inner phi reusing the old owner on just one outer arm.
+        const value=this.ir.ssa.defAt.get(`${id}:${op.pc}:${dest}`);
+        if(value!==undefined&&this.phiInputs.get(value)?.length)writes.add(dest);
+      }
+      work.push(...arm.successors);
+    }
+    const out:Statement[]=[];
+    for(const r of writes){
+      const {name,slots}=needs.get(r)!;
+      out.push(...this.snapshotRegisterAliases(r,name,slots));
+    }
+    return out;
+  }
+
   /** Register copies retain the old value when an SSA binding is assigned. */
-  private snapshotRegisterAliases(register: number, name: string): Statement[] {
+  private snapshotRegisterAliases(register: number, name: string, selected?: ReadonlySet<number>): Statement[] {
     const reads = (value: unknown): boolean => {
       if (!value || typeof value !== "object") return false;
       const node = value as {kind?: string; name?: string};
@@ -5499,7 +5578,7 @@ class SourceBuilder {
       return Object.values(value).some(reads);
     };
     const aliases = [...this.env].filter(([slot, binding]) => slot !== register &&
-      !binding.forwardRef && reads(binding.expression));
+      (!selected||selected.has(slot)) && !binding.forwardRef && reads(binding.expression));
     if (!aliases.length) return [];
     const snapshot = this.allocator.reserve("snapshot");
     this.declareInScope(snapshot);
