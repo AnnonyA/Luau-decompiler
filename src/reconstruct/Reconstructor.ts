@@ -2519,6 +2519,7 @@ class SourceBuilder {
       const parts = [...fork.guards.slice(1).map(b=>b.id),...fork.region];
       if (!this.emitted.has(follow) && (!active || active.blocks.includes(follow)) &&
           (this.ir.ssa.phis.get(follow) ?? []).every(phi => {
+            if (active?.latch===follow && fork.carriedIteratorRegisters.has(phi.register)) return true;
             const name=this.existingPhiName(phi.register), binding=this.env.get(phi.register);
             return name && !binding?.forwardRef && binding?.expression.kind==="identifier" &&
               binding.expression.name===name && name===this.phiNames.get(`phi:${follow}:${phi.register}`);

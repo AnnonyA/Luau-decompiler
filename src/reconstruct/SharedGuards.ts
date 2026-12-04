@@ -128,7 +128,7 @@ export function sharedGuardRegion(
 /** Recognize two distinct single-entry arms behind a bounded decision
  * graph. Stop guard discovery exactly at the two work entries. */
 export function twoSidedGuardRegion(ir: FunctionIr, root: BasicBlock, join: number, liveness: Liveness):
-  {guards: BasicBlock[]; body: BasicBlock; alternate: BasicBlock; region: Set<number>} | undefined {
+  {guards: BasicBlock[]; body: BasicBlock; alternate: BasicBlock; region: Set<number>; carriedIteratorRegisters: Set<number>} | undefined {
   const {blocks} = ir.cfg;
   const phis = (id: number) => ir.ssa.phis.get(id) ?? [];
   const incoming = (id: number) => blocks[id]!.predecessors.filter(p => !blocks[p]!.unreachable);
@@ -188,8 +188,27 @@ export function twoSidedGuardRegion(ir: FunctionIr, root: BasicBlock, join: numb
     const left=collect(a),right=collect(b);
     if(!left || !right || left.size+right.size<4 || [...left].some(id=>right.has(id)))continue;
     const region=new Set([...left,...right]);
-    if(incoming(join).some(p=>!region.has(p)))continue;
+    const carriedIteratorRegisters = new Set<number>();
+    if(incoming(join).some(p=>!region.has(p))){
+      const loop = ir.loops.find(loop => loop.latch === join && loop.kind === "generic-for" &&
+        loop.blocks.includes(root.id));
+      const iterator = blocks[join]!.instructions.at(-1);
+      if (!loop || iterator?.opcode !== Opcode.FORGLOOP) continue;
+      const regionPredecessors = incoming(join).filter(p=>region.has(p));
+      if (phis(join).some(phi => {
+        const fromWork = phi.operands.filter(op => region.has(op.pred));
+        const value = ir.ssa.values[fromWork[0]?.value ?? -1];
+        if (phi.register !== iterator.a + 2 || !value || value.block!==join || value.pc!==iterator.pc ||
+            fromWork.length!==regionPredecessors.length ||
+            fromWork.some(op=>op.value!==value.id || !regionPredecessors.includes(op.pred))) return true;
+        if ([...states.keys(),...region].some(id=>blocks[id]!.instructions
+          .some(i=>i.defs.includes(phi.register))))return true;
+        carriedIteratorRegisters.add(phi.register);
+        return false;
+      })) continue;
+    }
     const [yes,no]=left.size>=right.size?[a,b]:[b,a];
-    return {guards:[...states.keys()].map(id=>blocks[id]!),body:blocks[yes]!,alternate:blocks[no]!,region};
+    return {guards:[...states.keys()].map(id=>blocks[id]!),body:blocks[yes]!,alternate:blocks[no]!,region,
+      carriedIteratorRegisters};
   }
 }
