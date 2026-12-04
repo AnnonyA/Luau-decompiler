@@ -368,3 +368,10 @@ same ordered REF cell and VAL scalar argument, matching local seed,
 actual close, and the native iterator's nil state and control. The
 temporary cell must be used exclusively by that closure. Factories with
 observable work or a non-nil iterator state are never substituted.
+
+An optimized child can read named fields through captured packed records
+even when compiling a freshly written constructor expression would fold
+those field reads. If every actual upvalue is a verified immutable VAL
+capture of an exact literal template and is used only by corresponding
+native key reads, lexical aliases retain those captures without rebuilding
+or writing to the tables. Escapes and dynamic keys are left alone.

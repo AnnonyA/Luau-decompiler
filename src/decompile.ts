@@ -79,6 +79,7 @@ import {recoverNamedScalarExport} from "./reconstruct/NamedScalarExport.js";
 import {recoverCallArgumentScratch} from "./reconstruct/CallArgumentScratch.js";
 import {removeImpossibleLoopGuards} from "./reconstruct/ImpossibleLoopGuards.js";
 import { restoreNativeCapturedRecordWrites } from "./reconstruct/NativeCapturedRecordWrites.js";
+import { restoreNativeCapturedTemplateReads } from "./reconstruct/NativeCapturedTemplateReads.js";
 import { restoreNativeFoldedNumberCaptures } from "./reconstruct/NativeFoldedNumberCaptures.js";
 import { restoreNativeFoldedOperandRoles } from "./reconstruct/NativeFoldedOperandRoles.js";
 import { restoreNativeFoldedScalarLeaves } from "./reconstruct/NativeFoldedScalarLeaves.js";
@@ -422,6 +423,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       if (options.foldSingleUseTemps !== false)
         restoreNativeAppendedTableClosure(ast, decoded.module, reconstructionModule);
       restoreNativeCapturedRecordWrites(ast, decoded.module, reconstructionModule);
+      restoreNativeCapturedTemplateReads(ast, decoded.module, reconstructionModule);
     }
     const validation = validateAst(ast);
     for (const failure of validation) {
