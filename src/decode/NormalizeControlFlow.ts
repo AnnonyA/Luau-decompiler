@@ -4554,6 +4554,19 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
     // predecessor's straight instructions rather than a separate block.
     const heads = new Set(rewritten.flatMap(insn => insn.opcode === Opcode.JUMPBACK &&
       insn.jumpTarget !== undefined ? [insn.jumpTarget] : []));
+    // A first-trip selector can enter a copied prefix on one arm and the
+    // actual polled loop header on the other. Keep the witnessed JUMPBACK
+    // untouched. Only discard the selector when both full prefixes have
+    // the same ordered effects and rejoin the same real continuations.
+    if (!proto.feedback.length && heads.size) for (const [at, selector] of rewritten.entries()) {
+      if (selector.opcode !== Opcode.JUMPIF && selector.opcode !== Opcode.JUMPIFNOT) continue;
+      const raw = original[at]!, next = original[at + 1]?.pc;
+      if (raw.opcode !== selector.opcode || raw.a !== selector.a || next === undefined ||
+          raw.jumpTarget === undefined || pinned.has(selector.pc) || shortWindowPcs.has(selector.pc)) continue;
+      const fall = threadWithoutPoll(next), taken = threadWithoutPoll(raw.jumpTarget);
+      if (fall === taken || fall !== thread(next) || taken !== selector.jumpTarget || heads.has(fall) === heads.has(taken)) continue;
+      if (equivalentEntries(fall, taken, undefined, true)) redirectEntry(selector.pc, heads.has(fall) ? fall : taken);
+    }
     const comparisonPrefix = (start: number): number[] | undefined => {
       const index = indexOf.get(start);
       if (index === undefined) return undefined;
