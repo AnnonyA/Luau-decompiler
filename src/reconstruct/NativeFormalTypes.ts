@@ -176,7 +176,7 @@ export function annotateNativeFormals(ast: Chunk, module: BytecodeModule, raw = 
 /** Preserve native type tags for captured locals and omit inferred
  * annotations that contradict an explicit any tag. Match writer provenance in raw (not laid-out)
  * bytecode; a name can be shadowed and a register can have many lifetimes. */
-export function preserveNativeCapturedLocals(ast: Chunk, module: BytecodeModule): void {
+export function preserveNativeCapturedLocals(ast: Chunk, module: BytecodeModule, normalized = module): void {
   const ranges = new Map<number, Map<number,NativeLocalType[]>>();
   for (const p of module.prototypes) {
     const locals = nativeTypes(p,module.typesVersion)?.locals;
@@ -200,6 +200,20 @@ export function preserveNativeCapturedLocals(ast: Chunk, module: BytecodeModule)
     if(found) found.add(binding.declarationIndex);
     else captured.set(binding.declaration,new Set([binding.declarationIndex]));
   }
+  const callResultOwner = (value: LocalDeclaration['values'][number] | undefined) => {
+    if (value?.kind !== 'call' && value?.kind !== 'method-call') return;
+    const site = value.evaluation;
+    if (!site || value.open) return;
+    const laidOut = normalized.prototypes[site.ownerProtoId]?.instructions.find(i => i.pc === site.pc);
+    const origin = laidOut && module.prototypes[site.ownerProtoId]?.instructions
+      .find(i => i.pc === (laidOut.originalPc ?? laidOut.pc));
+    if (laidOut?.opcode !== Opcode.CALL || origin?.opcode !== Opcode.CALL ||
+        origin.c !== 2 || laidOut.c !== 2 || origin.a !== laidOut.a) return;
+    const live = ranges.get(site.ownerProtoId)?.get(origin.a)?.filter(range =>
+      range.start <= origin.pc && origin.pc + origin.width < range.end);
+    if (live?.length !== 1) return;
+    return {prototypeId:site.ownerProtoId, register:origin.a, pc:origin.pc};
+  };
   function visit(value: unknown): void {
     if (!value || typeof value !== 'object') return;
     const node = value as LocalDeclaration;
@@ -209,7 +223,11 @@ export function preserveNativeCapturedLocals(ast: Chunk, module: BytecodeModule)
         const definition = node.slotDefinitions?.[i] ?? (node.names.length===1 ? node.definition : undefined);
         const value = node.names.length === node.values.length ? node.values[i] : undefined;
         const site = value?.kind === 'table' ? value.nativeTableSite : undefined;
-        const owner = definition ?? (site ? {prototypeId:site.ownerProtoId,register:site.register,pc:site.pc} : undefined);
+        // Re-materializing a named initializer can leave only its call
+        // provenance. A fixed scalar result still identifies the native
+        // writer; a variadic or parallel result cannot be mapped this way.
+        const owner = definition ?? (site ? {prototypeId:site.ownerProtoId,register:site.register,pc:site.pc} : undefined)
+          ?? (captured.get(node)?.has(i) ? callResultOwner(value) : undefined);
         if (!owner) continue;
         const matches = ranges.get(owner.prototypeId)?.get(owner.register)
           ?.filter(range=>range.start<=owner.pc && owner.pc<range.end);

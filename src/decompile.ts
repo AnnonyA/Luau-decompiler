@@ -402,7 +402,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     const printOptions: PrintOptions = {indent: options.indent ?? 4, unicodeStrings: options.unicodeStrings,
       upvalueComments: options.upvalueComments, functionLineComments: options.functionLineComments, preferConst: options.preferConst,
       interpolatedStrings: options.interpolatedStrings};
-    if (options.typeAnnotations !== "off") preserveNativeCapturedLocals(ast, decoded.module);
+    if (options.typeAnnotations !== "off") preserveNativeCapturedLocals(ast, decoded.module, reconstructionModule);
     const printedSource = printLuau(ast, printOptions);
     const source = factories.requiresOptimization2 ? `--!optimize 2\n${printedSource}` : printedSource;
     // Opt-in metadata comments are deliberate. Still verify the same AST with
