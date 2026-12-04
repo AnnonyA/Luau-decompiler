@@ -31,13 +31,13 @@ function candidate(opts:{version?:number;secondRead?:boolean;grow?:boolean;wrong
   const out=recoverLegacyConcatHandoffs(original,native);
   return out;
 }
-it("stages the callee then the same scalar concat while preserving fixed arity",()=>{
-  const out=candidate();
+it.each([4,5,14])("stages the same scalar concat and fixed arity on bytecode v%s",version=>{
+  const out=candidate({version});
   expect(validateAst(out)).toEqual([]);
   expect(printLuau(out)).toContain('local consume = write\n            local text');
   expect(printLuau(out)).toContain('consume("label", text)');
 });
-it.each([{version:6},{wrongOrder:true},{secondRead:true},{grow:false}])("does not stage an unproved legacy handoff: %o",options=>{
+it.each([{version:3},{wrongOrder:true},{secondRead:true},{grow:false}])("does not stage an unproved legacy handoff: %o",options=>{
   expect(printLuau(candidate(options))).not.toContain("local consume");
 });
 
@@ -68,7 +68,7 @@ print(table.concat(calls,"|"))
 `);
       return execFileSync(process.env.LUVEX_NATIVE_LUAU!,["-O2",test],{encoding:"utf8",timeout:5000});
     };
-    const before=run(printLuau(candidate({version:6})));
+    const before=run(printLuau(candidate({version:3})));
     expect(before).toContain("lookup|concat|old:label:");
     expect(run(printLuau(candidate()))).toBe(before);
   } finally {rmSync(dir,{recursive:true,force:true});}

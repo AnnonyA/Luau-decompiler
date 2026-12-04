@@ -3,12 +3,12 @@ import {block, ident, type Block, type Chunk, type Expression, type Statement} f
 import {Opcode} from "../decode/Opcode.js";
 import type {BytecodeModule} from "../decode/Prototype.js";
 
-/** Keep a native scalar concatenation's call handoff distinct when an old
+/** Keep a native scalar concatenation's call handoff distinct when the native
  * compiler staged it separately in a string-growth loop. This avoids inducing
  * extra overlap between large argument temporaries on modern recompilation.
  * Never change the concat tree, the callee capture, or argument arity. */
 export function recoverLegacyConcatHandoffs(ast: Chunk, module: BytecodeModule): Chunk {
-  if (module.version !== 4 && module.version !== 5) return ast;
+  if (module.version < 4) return ast;
   const lexical = analyzeBindings(ast.body);
   const owners = new Map<Expression,LexicalBinding>();
   const names = new Set([...lexical.globals,...lexical.bindings.map(b=>b.name)]);
