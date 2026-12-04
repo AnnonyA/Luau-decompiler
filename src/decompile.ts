@@ -1,3 +1,4 @@
+import { restoreNativeClosureTuples } from "./reconstruct/NativeClosureTuples.js";
 import {reuseFreshClosureFactories} from "./reconstruct/NativeFreshClosureFactories.js";
 import { recoverDeclaredContractFormalNames } from "./reconstruct/DeclaredContractFormalNames.js";
 import { recoverMetamethodRoleNames } from "./reconstruct/MetamethodRoleNames.js";
@@ -394,7 +395,10 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (preserveCasing) ast = recoverArrayConsumerNames(ast, debugNames);
     if (!options.typeAnnotations || options.typeAnnotations === "useful") ast = reconcileWrittenLocalTypes(ast);
     if (options.ifExpressions !== false) ast = recoverTerminalFallbackLadders(ast);
-    if (options.recoverInlinedFunctions !== false) reuseFreshClosureFactories(ast,reconstructionModule);
+    if (options.recoverInlinedFunctions !== false) {
+      reuseFreshClosureFactories(ast,reconstructionModule);
+      restoreNativeClosureTuples(ast,reconstructionModule);
+    }
     ast = recoverNativeRootLifetimes(ast, reconstructionModule, decoded.module);
     if (options.typeAnnotations !== "off") {
       ast = restoreNativeFoldedNumberCaptures(ast, decoded.module, reconstructionModule);
