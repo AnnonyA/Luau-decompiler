@@ -16,6 +16,7 @@ interface NativeLocalType {
 interface NativeTypes {
   formals: Uint8Array;
   hasLiveTypeRecords: boolean;
+  upvalues?: Uint8Array;
   locals?: NativeLocalType[];
 }
 
@@ -40,6 +41,7 @@ function nativeTypes(proto: Prototype, version: number): NativeTypes|undefined {
       (upvals && upvals !== proto.numUpvalues) ||
       cursor + size + upvals + locals * 4 > bytes.length) return;
   const formals = bytes.subarray(cursor,cursor+size);
+  const upvalues = bytes.subarray(cursor+size,cursor+size+upvals);
   cursor += size + upvals;
   const ranges: NativeLocalType[] = [];
   for (let i=0;i<locals;i++) {
@@ -49,7 +51,11 @@ function nativeTypes(proto: Prototype, version: number): NativeTypes|undefined {
     ranges.push({tag,register:reg,start,end:start+length});
   }
   if (cursor !== bytes.length) return;
-  return {formals,hasLiveTypeRecords:upvals+locals>0,locals:ranges};
+  return {formals,hasLiveTypeRecords:upvals+locals>0,upvalues,locals:ranges};
+}
+
+export function nativeUpvalueTypes(proto: Prototype, version: number): Uint8Array | undefined {
+  return nativeTypes(proto, version)?.upvalues;
 }
 
 /** Function type payloads describe formal slots, not source alias spellings,

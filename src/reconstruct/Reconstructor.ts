@@ -33,6 +33,7 @@ import { ClosureEffects } from "./ClosureEffects.js";
 import { analyzeClosureCachePriming, closureCacheKey, type CaptureIdentity } from "./ClosureCachePriming.js";
 import { groupDebugDeclarations, parallelLocalDefinitions } from "./DebugDeclarations.js";
 import { sharedGuardShape } from "./SharedGuards.js";
+import { nativeUpvalueTypes } from "./NativeFormalTypes.js";
 import { restoreTemplateFieldOrder } from "./TemplateFieldOrder.js";
 
 export interface FunctionIr {
@@ -4738,7 +4739,10 @@ class SourceBuilder {
     let hasFreshSnapshot = false;
     const freshStatements: Statement[] = [];
     const mergedLocals = new Set(this.phiNames.values());
-    for (const cap of captures) {
+    const scalarCaptureTypes = this.proto === this.mainProto && insn.opcode === Opcode.NEWCLOSURE &&
+      captures.some(item => item.capture?.type === CaptureType.REF && item.capture.source !== insn.a)
+      ? nativeUpvalueTypes(normalizationSource(child), this.module.typesVersion) : undefined;
+    for (const [captureIndex, cap] of captures.entries()) {
       const source = cap.capture?.source ?? -1;
       const pending = this.pendingOf(source);
       if (pending && !pending.flushed) {
@@ -4769,7 +4773,13 @@ class SourceBuilder {
         const freshSnapshot = !hasFreshSnapshot && binding && (cacheMiss ||
           (!runtimeValue && repeated && insn.opcode === Opcode.NEWCLOSURE &&
           (Boolean(chunkLoop && binding.name && this.scopeStack[0]?.has(binding.name) && !binding.forwardRef && !mergedLocals.has(binding.name)) || binding.expression.kind === "literal" || !binding.pinned || !binding.name || !this.isDeclaredInScope(binding.name))));
-        if (binding && !valueSnapshots.has(source) && (freshSnapshot ||
+        // Preserve a proven scalar CAPTURE VAL as a lexical constant when
+        // another original reference cell already prevents sharing. Unlike
+        // the freshness snapshot this declaration must not turn into REF.
+        const lexicalNumericCapture = binding?.expression.kind === "literal" &&
+          typeof binding.expression.value === "number" && Number.isFinite(binding.expression.value) &&
+          !chunkLoop && scalarCaptureTypes?.[captureIndex] === 2;
+        if (binding && !valueSnapshots.has(source) && (freshSnapshot || lexicalNumericCapture ||
             (binding.expression.kind !== "literal" &&
             (!binding.pinned || binding.forwardRef || (binding.name && mergedLocals.has(binding.name)))))) {
           const name = this.allocator.reserve((runtimeValue ? nameHint(binding.expression) : undefined) ?? "captured");
