@@ -1,3 +1,5 @@
+import {shareNestedRepeatEntryPackets} from "./NestedRepeatEntryPackets.js";
+import {shareFirstRepeatTruthLanes} from "./FirstRepeatTruthLanes.js";
 import {stagePrivateLoopEntryPackets} from "./PrivateLoopEntryPackets.js";
 import {collapseCorrelatedMoveArms} from "./CorrelatedMoveArms.js";
 import {shareCopiedCallResultGuards} from "./SharedCallResultGuard.js";
@@ -74,7 +76,17 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const fixedEntries = stagedEntries===moveArmLayout?moveArmLayout:layoutControlFlow(stagedEntries);
     const lateLookup = joinCopiedNumericCallBody(fixedEntries,true);
     const lookupLayout=lateLookup===fixedEntries?fixedEntries:layoutControlFlow(lateLookup);
-    const normalized = linkDualLaneNumericPrep(lookupLayout);
+    const guardFacts=new WeakMap<Prototype,Map<number,Facts>>();
+    const sharedRepeat = shareFirstRepeatTruthLanes(lookupLayout,(p,pc,r)=>{
+      let facts=guardFacts.get(p);
+      if(!facts){facts=constantsAt(p,undefined,true);guardFacts.set(p,facts);}
+      const value=facts.get(pc)?.get(r);
+      return value===undefined?undefined:truthy(value);
+    });
+    const repeatLayout = sharedRepeat===lookupLayout?lookupLayout:layoutControlFlow(sharedRepeat);
+    const nestedRepeat=shareNestedRepeatEntryPackets(repeatLayout);
+    const nestedRepeatLayout=nestedRepeat===repeatLayout?repeatLayout:layoutControlFlow(nestedRepeat);
+    const normalized = linkDualLaneNumericPrep(nestedRepeatLayout);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
