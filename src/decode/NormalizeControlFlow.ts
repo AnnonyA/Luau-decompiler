@@ -63,7 +63,9 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const closureLayout = joinedClosures === restoredEntries ? restoredEntries : layoutControlFlow(joinedClosures);
     const openList = joinCopiedOpenListProducers(closureLayout);
     const listLayout = openList === closureLayout ? closureLayout : layoutControlFlow(openList);
-    const normalized = linkDualLaneNumericPrep(listLayout);
+    const lateLookup = joinCopiedNumericCallBody(listLayout,true);
+    const lookupLayout=lateLookup===listLayout?listLayout:layoutControlFlow(lateLookup);
+    const normalized = linkDualLaneNumericPrep(lookupLayout);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });

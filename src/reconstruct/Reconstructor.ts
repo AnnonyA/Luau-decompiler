@@ -3685,6 +3685,7 @@ class SourceBuilder {
   }
 
   private readonly openRecordLanes = new Map<number, ReadonlySet<number> | undefined>();
+  private readonly openVarargRecordSinks = new Set<number>();
 
   /** Scalar selections can appear both in record keys and in the initial
    * array values. When all stores address a private fresh table, preserve
@@ -3714,7 +3715,8 @@ class SourceBuilder {
         op.operands.every(x=>x.pred>=0&&scalar(x.value,strings,next));
     };
     const blocks=new Set<number>(),stores=new Set<number>(), pending=[originId];
-    let sink:number|undefined, instructions=0;
+    const recordWrites: Array<{block:number;pc:number;scalar:boolean}> = [];
+    let sink:number|undefined, instructions=0, backwards=false, varargSink:DecodedInstruction|undefined;
     while(pending.length){
       const id=pending.pop()!;
       if(blocks.has(id))continue;
@@ -3729,36 +3731,73 @@ class SourceBuilder {
         if(++instructions>85)return;
         if(i.opcode===Opcode.SETLIST&&i.a===reg){
           const producer=b.instructions[n-1];
-          if(i.c!==0||i.aux!==1||i.b<=reg||producer?.call?.resultCount!=="multret"||
-             producer.a<i.b||sink!==undefined&&sink!==id)return;
-          const after=b.instructions.slice(n+1).find(x=>x.uses.includes(reg)||x.defs.includes(reg));
-          if (!after || after.defs.includes(reg) || [Opcode.SETTABLE,Opcode.SETTABLEKS,Opcode.SETTABLEN,
-            Opcode.SETUDATAKS,Opcode.SETLIST].includes(after.opcode)) return;
+          const vararg=producer?.opcode===Opcode.GETVARARGS&&producer.b===0;
+          if(i.c!==0||i.aux!==1||i.b<=reg||!vararg&&producer?.call?.resultCount!=="multret"||
+             !producer||producer.a<i.b||sink!==undefined&&sink!==id)return;
+          if(vararg){
+            // A dynamic key can throw. Require the write immediately
+            // before the inert vararg producer; otherwise sinking it into
+            // the literal could move its failure past intervening work.
+            if(producer.a!==i.b||b.instructions[n-2]?.opcode!==Opcode.SETTABLE)return;
+            varargSink=i;
+          }else{
+            const after=b.instructions.slice(n+1).find(x=>x.uses.includes(reg)||x.defs.includes(reg));
+            if (!after || after.defs.includes(reg) || [Opcode.SETTABLE,Opcode.SETTABLEKS,Opcode.SETTABLEN,
+              Opcode.SETUDATAKS,Opcode.SETLIST].includes(after.opcode)) return;
+          }
           sink=id; foundSink=true; break;
         }
         if(i.defs.includes(reg)||i.call?.argumentCount==="multret"&&i.a<reg||
            i.call?.resultCount==="multret"&&i.a<=reg||i.opcode===Opcode.GETVARARGS&&i.b===0&&i.a<=reg||
            i.opcode===Opcode.SETLIST&&i.c===0&&i.b<=reg) return;
         if(!i.uses.includes(reg))continue;
-        if(i.opcode!==Opcode.SETTABLE||i.b!==reg||i.a===reg||i.c===reg||
-           !scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.a}`),false)||
-           !scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.c}`),true))return;
+        if(i.opcode!==Opcode.SETTABLE||i.b!==reg||i.a===reg||i.c===reg)return;
+        recordWrites.push({block:id,pc:i.pc,scalar:scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.a}`),false)&&
+          scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.c}`),true)});
         stores.add(id);
       }
       if(foundSink)continue;
-      if(!b.successors.length||b.successors.some(to=>cfg.blocks[to]!.startPc<=b.startPc))return;
+      if(!b.successors.length)return;
+      backwards ||= b.successors.some(to=>cfg.blocks[to]!.startPc<=b.startPc);
       if(b.successors.length===2&&
         ![Opcode.JUMPIF,Opcode.JUMPIFNOT].includes(b.instructions.at(-1)!.opcode))return;
       pending.push(...b.successors);
     }
-    if(sink===undefined||stores.size<2||!this.ir.postDominators.postDominates(sink,originId))return;
+    if(sink===undefined||!this.ir.postDominators.postDominates(sink,originId))return;
+    // Some mixed constructors compute a key along different branches,
+    // then write exactly one shared field before appending varargs. The
+    // private table is not needed by any branch while computing that key.
+    const privateVararg=varargSink!==undefined&&recordWrites.length===1&&recordWrites[0]!.block===sink&&
+      recordWrites[0]!.pc===varargSink.pc-2;
+    if(!privateVararg&&(backwards||varargSink||stores.size<2||recordWrites.some(write=>!write.scalar)))return;
+    if(privateVararg&&backwards){
+      // A shuffled edge may go back in PC order without forming a loop.
+      // Before moving a private allocation, verify the actual strict DAG
+      // that ends at SETLIST; never elide a repeated construction.
+      const incoming=new Map([...blocks].map(id=>[id,0]));
+      for(const id of blocks)if(id!==sink)
+        for(const dest of cfg.blocks[id]!.successors)incoming.set(dest,(incoming.get(dest)??0)+1);
+      const ready=[...incoming].flatMap(([id,n])=>n===0?[id]:[]);
+      let visited=0;
+      while(ready.length){
+        const id=ready.pop()!;visited++;
+        if(id===sink)continue;
+        for(const dest of cfg.blocks[id]!.successors){
+          const n=incoming.get(dest)!-1;
+          if(n===0)ready.push(dest);
+          incoming.set(dest,n);
+        }
+      }
+      if(visited!==blocks.size)return;
+    }
     for(const id of blocks){
       const b=cfg.blocks[id]!;
       if(id!==originId&&b.predecessors.some(from=>!cfg.blocks[from]!.unreachable&&!blocks.has(from)))return;
-      if(!this.ir.dominators.dominates(id,sink)&&
+      if(!privateVararg&&!this.ir.dominators.dominates(id,sink)&&
           (stores.has(id)||b.instructions.some(i=>![Opcode.LOADN,Opcode.LOADK,Opcode.LOADKX,Opcode.LOADB,
             Opcode.LOADNIL,Opcode.MOVE,Opcode.NOP,Opcode.JUMP].includes(i.opcode))))return;
     }
+    if(privateVararg)this.openVarargRecordSinks.add(varargSink!.pc);
     blocks.delete(sink);
     this.openRecordLanes.set(table.startPc,blocks);
     return blocks;
@@ -4430,6 +4469,7 @@ class SourceBuilder {
               this.addField(pendingTable, field);
             }
           }
+          if(this.openVarargRecordSinks.has(insn.pc))statements.push(...this.flushPending(pendingTable));
           return { statements };
         }
         if (insn.c !== 0) {

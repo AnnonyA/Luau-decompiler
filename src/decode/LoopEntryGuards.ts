@@ -95,7 +95,7 @@ export function splitLoopEntryGuards(proto: Prototype): Prototype {
 /** A peeled first numeric iteration can start in two byte-for-byte copies of
  * a straight fixed-result body. Join only the exact native latch branch, so
  * the preheader and subsequent iterations enter the same observable body. */
-export function joinCopiedNumericCallBody(proto:Prototype):Prototype {
+export function joinCopiedNumericCallBody(proto:Prototype, lookupOnly=false):Prototype {
   const insns=proto.instructions;
   if(proto.locals.length || proto.feedback.length ||
      !insns.some((i,at)=>i.opcode===Opcode.FORNPREP &&
@@ -108,6 +108,7 @@ export function joinCopiedNumericCallBody(proto:Prototype):Prototype {
   const covered=(pc:number)=>protect.some(([start,end])=>start<=pc&&pc<=end);
   const setup=new Set([Opcode.GETGLOBAL,Opcode.GETIMPORT,Opcode.MOVE,Opcode.LOADN,Opcode.LOADNIL,
     Opcode.LOADB,Opcode.LOADK,Opcode.LOADKX,Opcode.NOP]);
+  const reads=new Set([Opcode.GETTABLE,Opcode.GETTABLEKS,Opcode.GETTABLEN,Opcode.LENGTH]);
   const through=(id:number|undefined):number|undefined=>{
     const seen=new Set<number>();
     while(id!==undefined&&seen.size<8&&!seen.has(id)){
@@ -123,13 +124,16 @@ export function joinCopiedNumericCallBody(proto:Prototype):Prototype {
     if(!b||b.successors.length!==1)return;
     const a=b.instructions.at(-1)?.opcode===Opcode.JUMP?b.instructions.slice(0,-1):b.instructions;
     if(a.length<2||a.length>12||a.some(i=>covered(i.pc)||i.jumpTarget!==undefined))return;
+    const lookup=a.some(i=>reads.has(i.opcode))&&a.every(i=>reads.has(i.opcode)||setup.has(i.opcode));
+    if(lookup)return {b,body:a,tail:through(b.successors[0]),method:false,lookup:true};
+    if(lookupOnly)return;
     const call=a.at(-1)!;
     if((call.opcode!==Opcode.CALL&&call.opcode!==Opcode.CALLFB)||call.b<2||call.c===0)return;
     const namecall=a.at(-2)!;
     const method=call.opcode===Opcode.CALL && namecall.opcode===Opcode.NAMECALL &&
       namecall.a===call.a && call.c===2 && a.slice(0,-2).every(i=>setup.has(i.opcode));
     if(!method && (call.c!==1||!a.slice(0,-1).every(i=>setup.has(i.opcode))))return;
-    return {b,body:a,tail:through(b.successors[0]),method};
+    return {b,body:a,tail:through(b.successors[0]),method,lookup:false};
   };
   const origins=new Map(insns.map(i=>[i.pc,i.originalPc??i.pc]));
   let words:Uint32Array|undefined;
@@ -148,17 +152,37 @@ export function joinCopiedNumericCallBody(proto:Prototype):Prototype {
     // can consume the value before returning to the latch. Both lanes
     // still execute the same lookup/call and have the same continuation.
     // Do not bypass any of the continuation or the native loop poll.
+    const lookup=x.lookup&&y.lookup;
     const latchFor = (latch:typeof cfg.blocks[number]) => {
-      const step=latch.instructions[0], selected=through(latch.branch);
-      if(latch.unreachable||latch.instructions.length!==1||step?.opcode!==Opcode.FORNLOOP||
+      const step=latch.instructions.at(-1), selected=through(latch.branch);
+      if(latch.unreachable||!lookup&&latch.instructions.length!==1||step?.opcode!==Opcode.FORNLOOP||
          step.a!==prep.a||through(latch.fallthrough)!==skip||
          (selected!==x.b.id&&selected!==y.b.id))return undefined;
       return selected;
     };
-    if(x.method && y.method && cfg.blocks.length>512)continue;
-    const matches=x.method && y.method ? cfg.blocks.flatMap(b=>{
-      const lane=latchFor(b);return lane===undefined?[]:[lane];
-    }) : [latchFor(cfg.blocks[x.tail]!)];
+    let matches:Array<number|undefined>;
+    if(lookup){
+      // A table access may run a metamethod. Match the whole ordered
+      // prefix exactly; only thread the inert first guard. A real latch
+      // must be reachable from their one shared continuation, without
+      // traversing the numeric exit or an unrelated preparation.
+      if(cfg.blocks.length>512)continue;
+      matches=[];
+      const todo=[x.tail],seen=new Set<number>();
+      while(todo.length){
+        const id=todo.pop()!;
+        if(id===skip||seen.has(id))continue;
+        seen.add(id);
+        if(seen.size>128){matches=[];break;}
+        const block=cfg.blocks[id]!,selected=latchFor(block);
+        if(selected!==undefined){matches.push(selected);continue;}
+        if(block.id===pre.id||block.instructions.some(i=>i.opcode===Opcode.FORNPREP&&i.a===prep.a))continue;
+        todo.push(...block.successors);
+      }
+    }else if(x.method&&y.method){
+      if(cfg.blocks.length>512)continue;
+      matches=cfg.blocks.flatMap(b=>{const lane=latchFor(b);return lane===undefined?[]:[lane];});
+    }else matches=[latchFor(cfg.blocks[x.tail]!)];
     if(matches.length!==1 || matches[0]===undefined)continue;
     const selected=matches[0];
     const offset=cfg.blocks[selected]!.startPc-test.pc-1;
