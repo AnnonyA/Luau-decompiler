@@ -1,3 +1,4 @@
+import {joinCopiedOpenListProducers} from "./JoinedOpenListProducers.js";
 import {joinCopiedReferenceClosures} from "./JoinedReferenceClosure.js";
 import {rejoinPureSharedEntryPackets} from "./PureSharedEntryPackets.js";
 import {linkDualLaneNumericPrep} from "./DualLaneNumericPrep.js";
@@ -60,7 +61,9 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const restoredEntries = sharedEntries===latest ? sharedEntries : layoutControlFlow(sharedEntries);
     const joinedClosures = joinCopiedReferenceClosures(restoredEntries, module.prototypes);
     const closureLayout = joinedClosures === restoredEntries ? restoredEntries : layoutControlFlow(joinedClosures);
-    const normalized = linkDualLaneNumericPrep(closureLayout);
+    const openList = joinCopiedOpenListProducers(closureLayout);
+    const listLayout = openList === closureLayout ? closureLayout : layoutControlFlow(openList);
+    const normalized = linkDualLaneNumericPrep(listLayout);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });

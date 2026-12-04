@@ -21,6 +21,15 @@ it.each(fixtures)("recovers only the proved fresh two-closure factory ($fixture 
   const enabled=fixture==="params"||fixture==="named";
   expect(/^local \w+, \w+ = controls\(/m.test(result.source)).toBe(enabled);
   expect(disabled.source).not.toMatch(/^local \w+, \w+ = controls\(/m);
+  if(fixture === "params") {
+    const nativeNames = /^local inc, clear = controls\(2, 3\)$/m;
+    // G2 contains the two result scopes immediately after the cell closes.
+    // The G1 image is the same optimized shape but carries no binding names.
+    expect(nativeNames.test(result.source)).toBe(profile.startsWith("O2g2"));
+    const camel = decompile(bytes,{opcodeEncoding:"official",nameCasing:"camelCase"});
+    if(!camel.ok)throw Error("fixture failed to decode in camelCase");
+    expect(camel.source).not.toMatch(nativeNames);
+  }
   const vm=process.env.LUVEX_NATIVE_LUAU, compiler=process.env.LUVEX_NATIVE_ROSETTA;
   if(!vm&&!compiler)return;
   const dir=mkdtempSync(join(tmpdir(),"luvex-closure-tuples-"));
