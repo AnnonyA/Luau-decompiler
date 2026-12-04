@@ -187,6 +187,8 @@ export interface Literal {
   value: null | boolean | number | string | bigint;
   /** Literal encoded in the AUX slot of a native equality instruction. */
   nativeNumberTestSite?: {ownerProtoId:number; pc:number};
+  /** Exact scalar register definition feeding a native ordered comparison. */
+  nativeNumericThresholdSite?: {ownerProtoId:number; pc:number; register:number; loadPc:number};
 }
 
 export interface VarargExpression {

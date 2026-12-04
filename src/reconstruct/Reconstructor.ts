@@ -6483,6 +6483,23 @@ class SourceBuilder {
 
   // -------------------------------------------------------------- conditions
 
+  private foldedThresholdCandidate?: boolean;
+
+  private supportsFoldedThresholds():boolean {
+    if (this.foldedThresholdCandidate!==undefined) return this.foldedThresholdCandidate;
+    if (!this.proto.upvalueNames.length) return this.foldedThresholdCandidate=false;
+    const raw=normalizationSource(this.proto);
+    const tags=nativeUpvalueTypes(raw,this.module.typesVersion);
+    const possible=new Set<number>();
+    tags?.forEach((tag,index)=>{if (tag===2&&raw.upvalueNames[index]) possible.add(index);});
+    if (!possible.size) return this.foldedThresholdCandidate=false;
+    for (const i of raw.instructions) {
+      if (i.opcode===Opcode.GETUPVAL||i.opcode===Opcode.SETUPVAL) possible.delete(i.b);
+      if (i.capture?.type===CaptureType.UPVAL) possible.delete(i.capture.source);
+    }
+    return this.foldedThresholdCandidate=possible.size>0;
+  }
+
   private conditionFrom(insn: DecodedInstruction, invert: boolean): Expression {
     let test: Expression;
     switch (insn.opcode) {
@@ -6501,12 +6518,25 @@ class SourceBuilder {
       case Opcode.JUMPIFNOTLE:
         const relation = compareOp(insn.opcode);
         const reversed = this.nativeRelationReadsReversed(insn);
+        const ordered = relation === "<" || relation === "<=";
+        const operand = (register:number): Expression => {
+          const expression = this.readRegister(register,insn);
+          if (!ordered||expression.kind!=="literal"||
+              typeof expression.value!=="number"||!Number.isFinite(expression.value)||!this.supportsFoldedThresholds()) return expression;
+          const value=this.closureEffects.root(this.closureEffects.valueAt(insn,register));
+          const definition=value===undefined?undefined:this.ir.ssa.values[value];
+          const origin=definition?.instruction;
+          if (!origin||origin.a!==register||definition.block!==this.ir.cfg.blockOfPc.get(insn.pc)||
+              (origin.opcode!==Opcode.LOADN&&origin.opcode!==Opcode.LOADK&&origin.opcode!==Opcode.LOADKX)) return expression;
+          return {...expression,nativeNumericThresholdSite:{ownerProtoId:this.proto.id,pc:insn.originalPc??insn.pc,
+            register,loadPc:origin.originalPc??origin.pc}};
+        };
         test = {
           kind: "binary",
           op: reversed ? (relation === "<" ? ">" : ">=") : relation,
           ...(reversed ? {nativeReadOrder:true} : {}),
-          left: this.readRegister(reversed ? insn.aux! : insn.a, insn),
-          right: this.readRegister(reversed ? insn.a : (insn.aux ?? 0), insn),
+          left: operand(reversed ? insn.aux! : insn.a),
+          right: operand(reversed ? insn.a : (insn.aux ?? 0)),
         };
         if (
           insn.opcode === Opcode.JUMPIFNOTEQ ||

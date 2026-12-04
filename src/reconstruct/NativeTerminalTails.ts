@@ -46,7 +46,7 @@ export function recoverNativeTerminalTails(ast:Chunk):void {
     for(const r of [...b.reads,...b.writes])references.set(r.node,b);
   }
   const skip=new Set(["definition","slotDefinitions","debugDeclaration","comparisonSite","nativeReturn",
-    "nativeTableSite","templateKeys","nativeSourceLine","types"]);
+    "nativeTableSite","templateKeys","nativeSourceLine","types","nativeNumberTestSite","nativeNumericThresholdSite"]);
   const noShape=new Set(["function-decl","function-expr","numeric-for","generic-for","while","repeat","do","break","continue"]);
   const key=(stmts:Statement[])=>{
     const owned=new Map<LexicalBinding,number>(); let invalid=false,count=0;

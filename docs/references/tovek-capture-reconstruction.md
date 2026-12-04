@@ -338,3 +338,11 @@ CALL/GETVARARGS producer occupies exactly the final argument slot; that
 producer and its arity remain unchanged. The renderer does not equate
 dynamic properties with an import or invent associations for different
 roles or identical source constants.
+
+An ordered, register-to-register numeric comparison can likewise recover
+an optimized captured threshold. Its scalar carries the original
+comparison PC, input register, and the proven same-block LOADN/LOADK
+definition. Name recovery requires the independently established unused
+numeric capture. It never flips an ordering operator or treats its
+negation as the opposite relation, so unordered NaN inputs remain
+distinct from a conventional boundary.

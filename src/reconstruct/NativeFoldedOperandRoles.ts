@@ -174,6 +174,21 @@ export function restoreNativeFoldedOperandRoles(ast:Chunk, raw:BytecodeModule, n
             typeof e.right.value==="number" && Object.is(scalarAt(child,insn),e.right.value)) {
           registerUse(e.right,"parameter:"+insn.a);
         }
+      } else if (e.kind==="binary" && ["<","<=",">",">="].includes(e.op)) {
+        const operand=e.left.kind==="literal"?e.left:e.right.kind==="literal"?e.right:undefined;
+        if (operand?.kind==="literal"&&typeof operand.value==="number"&&e.left.kind!==e.right.kind) {
+          const proof=operand.nativeNumericThresholdSite;
+          if (proof?.ownerProtoId===child.id) {
+            const i=rawIndex(child,proof.pc), l=rawIndex(child,proof.loadPc);
+            const compare=i===undefined?undefined:child.instructions[i], load=l===undefined?undefined:child.instructions[l];
+            if (compare && (compare.opcode===Opcode.JUMPIFLT||compare.opcode===Opcode.JUMPIFLE||
+                compare.opcode===Opcode.JUMPIFNOTLT||compare.opcode===Opcode.JUMPIFNOTLE) &&
+                compare.uses.includes(proof.register) && load?.a===proof.register&&load.pc<compare.pc&&
+                Object.is(scalarAt(child,load),operand.value)) {
+              registerUse(operand,"ordered-number-comparison");
+            }
+          }
+        }
       } else if (e.kind==="call" && e.evaluation?.ownerProtoId===child.id && e.args.length>0 && e.args.length<=24) {
         const at=(pc:number|undefined)=>{
           const rawPc=pc===undefined?undefined:originalPc(child.id,pc);
