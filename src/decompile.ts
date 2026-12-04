@@ -1,3 +1,4 @@
+import {restoreNativeWrappedIteratorFactories} from "./reconstruct/NativeWrappedIteratorFactories.js";
 import { restoreNativeGuardWriteClosure } from "./reconstruct/NativeGuardWriteClosure.js";
 import { restoreNativeTableClosureFactories } from "./reconstruct/NativeTableClosureFactories.js";
 import { restoreNativeClosureTuples } from "./reconstruct/NativeClosureTuples.js";
@@ -427,6 +428,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       restoreNativeCapturedTemplateReads(ast, decoded.module, reconstructionModule);
       if (options.recoverInlinedFunctions !== false && options.ifExpressions !== false)
         restoreNativeGuardWriteClosure(ast, decoded.module, reconstructionModule);
+      if (options.recoverInlinedFunctions !== false) restoreNativeWrappedIteratorFactories(ast, decoded.module, reconstructionModule);
     }
     const validation = validateAst(ast);
     for (const failure of validation) {
