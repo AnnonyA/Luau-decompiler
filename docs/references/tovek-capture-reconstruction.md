@@ -286,3 +286,21 @@ forward REF cells may claim their matching future prototype name. Actual globals
 remain reserved, other prototypes' suffixes remain protected, and speculative
 rollback retains the inventory. This does not claim to recover absent debug names
 or resolve every collision between multiple genuine same-named prototypes.
+
+## Optimized scalar operands with surviving capture evidence
+
+The pinned Tovek capture classification above establishes the lifetime
+distinction. The matching [Luau compiler at 9d7748a](https://github.com/luau-lang/luau/blob/9d7748a4f324213a18cb8283fa2a77c330225fa0/Compiler/src/Compiler.cpp)
+and the stock Rosetta 6 compiler show why names, an immutable defining
+instruction, and actual capture slots are all necessary: a local's numeric
+read can be folded into a comparison or a call operand while its typed
+capture remains. A number alone never proves its source name.
+
+LUVEX independently matches the original capture packet to a unique live
+root binding, then limits substitution to a native equality operand on
+the same resolved formal or to a single-argument native call with an
+exact scalar operand definition. Mixed roles and equal-valued capture
+candidates are left intact. A nested closure needs an uninterrupted
+packet of materialized numeric values from which its own VAL slots are
+drawn. The tests execute the reconstructed closures and compare typed
+signatures where the input supplies the complete proof.

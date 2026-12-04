@@ -6534,17 +6534,21 @@ class SourceBuilder {
         }
         break;
       case Opcode.JUMPXEQKN:
-      case Opcode.JUMPXEQKS:
+      case Opcode.JUMPXEQKS: {
+        const right = this.constantExpr((insn.aux ?? 0) & 0xffffff);
         test = {
           kind: "binary",
           op: "==",
           left: this.readRegister(insn.a, insn),
-          right: this.constantExpr((insn.aux ?? 0) & 0xffffff),
+          right: insn.opcode === Opcode.JUMPXEQKN && right.kind === "literal"
+            ? { ...right, nativeNumberTestSite:{ownerProtoId:this.proto.id,pc:insn.originalPc??insn.pc} }
+            : right,
         };
         if (((insn.aux ?? 0) >>> 31) !== 0) {
           invert = !invert;
         }
         break;
+      }
       default:
         test = this.readRegister(insn.a, insn);
     }

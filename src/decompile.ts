@@ -80,6 +80,7 @@ import {recoverCallArgumentScratch} from "./reconstruct/CallArgumentScratch.js";
 import {removeImpossibleLoopGuards} from "./reconstruct/ImpossibleLoopGuards.js";
 import { restoreNativeCapturedRecordWrites } from "./reconstruct/NativeCapturedRecordWrites.js";
 import { restoreNativeFoldedNumberCaptures } from "./reconstruct/NativeFoldedNumberCaptures.js";
+import { restoreNativeFoldedOperandRoles } from "./reconstruct/NativeFoldedOperandRoles.js";
 import { annotateNativeFormals, preserveNativeCapturedLocals } from "./reconstruct/NativeFormalTypes.js";
 import { restoreDebugShadowNames } from "./reconstruct/DebugShadowNames.js";
 import { recoverEqualitySearchContracts } from "./reconstruct/EqualitySearchContracts.js";
@@ -408,6 +409,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     ast = recoverNativeRootLifetimes(ast, reconstructionModule, decoded.module);
     if (options.typeAnnotations !== "off") {
       ast = restoreNativeFoldedNumberCaptures(ast, decoded.module, reconstructionModule);
+      ast = restoreNativeFoldedOperandRoles(ast, decoded.module, reconstructionModule);
       restoreNativeCapturedRecordWrites(ast, decoded.module, reconstructionModule);
     }
     const validation = validateAst(ast);

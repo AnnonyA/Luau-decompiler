@@ -185,6 +185,8 @@ export interface Identifier {
 export interface Literal {
   kind: "literal";
   value: null | boolean | number | string | bigint;
+  /** Literal encoded in the AUX slot of a native equality instruction. */
+  nativeNumberTestSite?: {ownerProtoId:number; pc:number};
 }
 
 export interface VarargExpression {
