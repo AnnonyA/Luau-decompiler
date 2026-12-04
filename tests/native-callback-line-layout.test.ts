@@ -146,3 +146,89 @@ it.each([false,true])("keeps the first physical callback row when the prefix can
     }finally{rmSync(dir,{recursive:true,force:true});}
   }
 });
+
+it("fits nested layout without consuming the newline of a literal value",async()=>{
+  const {block,chunk,ident,lit}=await import("../src/ast/Ast.js");
+  const {printLuau}=await import("../src/print/LuauPrinter.js");
+  const value={kind:"function-expr" as const,params:[],isVararg:false,body:block([{kind:"return",values:[lit("line one\nline two")]}])};
+  const checked=(line:number)=>({
+    kind:"local" as const,names:["ok"+line,"err"+line],values:[{
+      kind:"call" as const,callee:ident("pcall"),open:false,nativeSourceLine:line,
+      evaluation:{ownerProtoId:0,pc:line+1,operandPcs:[]},
+      args:[{
+        kind:"function-expr" as const,params:[],isVararg:false,line,
+        nativeLastBodyLine:line,nativeSingleLineBody:true as const,creationSite:{ownerProtoId:0,pc:line},
+        body:block([{kind:"expression-stmt",expression:{kind:"call",callee:ident("error"),args:[lit("line")],open:false}}]),
+      }],
+    }],
+  });
+  const tree=chunk([
+    {kind:"local",names:["bundle"],values:[{kind:"table",fields:[{value},{value:{...value}}]}]},
+    checked(6),checked(7),checked(9),
+    {kind:"expression-stmt",expression:{kind:"call",callee:ident("print"),open:false,args:[
+      {kind:"call",callee:{kind:"index",table:ident("bundle"),key:lit(2)},args:[],open:false},
+      ident("err6"),ident("err7"),ident("err9"),
+    ]}},
+  ]);
+  const actual=printLuau(tree,{nativeLinePrefix:2});
+  expect(actual.split("\n").flatMap((row,i)=>/local ok\d+, err/.test(row)?[i+3]:[])).toEqual([6,7,9]);
+  expect(actual.match(/"line one\\nline two"/g)).toHaveLength(2);
+  const vm=process.env.LUVEX_NATIVE_LUAU;
+  if(vm){
+    const dir=mkdtempSync(join(tmpdir(),"luvex-nested-layout-"));
+    try{
+      const path=join(dir,"test.luau");
+      writeFileSync(path,"assert(loadstring("+JSON.stringify("\n\n"+actual)+', "@prog"))()\n');
+      const out=execFileSync(vm,[path],{encoding:"utf8"});
+      expect(out).toBe("line one\nline two\tprog:6: line\tprog:7: line\tprog:9: line\n");
+    }finally{rmSync(dir,{recursive:true,force:true});}
+  }
+});
+
+it.each([false,true])("aligns a native multiline callback through a proved lexical wrapper (%s)",async shadowed=>{
+  const {block,chunk,ident,lit}=await import("../src/ast/Ast.js");
+  const {printLuau}=await import("../src/print/LuauPrinter.js");
+  const forward={kind:"function-decl" as const,local:true,name:"protect",params:["tag","callback"],isVararg:true,
+    creationSite:{ownerProtoId:0,pc:1},body:block([
+      {kind:"local",names:["result"],values:[{kind:"table",fields:[{value:{
+        kind:"call",callee:ident("pcall"),args:[ident("callback"),{kind:"vararg"}],open:true,
+        evaluation:{ownerProtoId:1,pc:8,operandPcs:[1,2,3]},
+      }}]}]},
+      {kind:"expression-stmt",expression:{kind:"call",callee:ident("print"),args:[
+        ident("tag"),{kind:"index",table:ident("result"),key:lit(2)},
+      ],open:false}},
+    ])};
+  const call=(n:number)=>({kind:"expression-stmt" as const,expression:{
+    kind:"call" as const,callee:ident("protect"),open:false,nativeSourceLine:n,
+    evaluation:{ownerProtoId:0,pc:n+1,operandPcs:[0,1,n]},
+    args:[lit("tag"+n),{kind:"function-expr" as const,params:[],isVararg:false,line:n,
+      nativeLastBodyLine:n+1,creationSite:{ownerProtoId:0,pc:n},
+      body:block([{kind:"return",values:[{kind:"property",object:lit(null),name:"missing"}]}]),
+    }],
+  }});
+  const ast=chunk([
+    ...(shadowed?[{kind:"local" as const,names:["pcall"],values:[ident("pcall")]}]:[]),
+    forward,call(22),
+    {kind:"local",names:["gap"],values:[lit("keep safe")]},
+    call(25),call(28),
+  ]);
+  const actual=printLuau(ast,{nativeLinePrefix:2});
+  if(shadowed){
+    expect(actual).toBe(printLuau(ast));
+    return;
+  }
+  // The local can share the next header without moving the preceding
+  // callback's body or changing the value of its quoted marker.
+  expect(actual.split("\n").flatMap((row,i)=>/protect\("tag\d+", function\(/.test(row)?[i+3]:[])).toEqual([22,25,28]);
+  expect(actual).toContain('"keep safe"');
+  const vm=process.env.LUVEX_NATIVE_LUAU;
+  if(vm){
+    const dir=mkdtempSync(join(tmpdir(),"luvex-protected-forwarder-"));
+    try{
+      const path=join(dir,"test.luau");
+      writeFileSync(path,"assert(loadstring("+JSON.stringify("\n\n"+actual)+', "@prog"))()\n');
+      const out=execFileSync(vm,[path],{encoding:"utf8"});
+      expect([...out.matchAll(/prog:(\d+):/g)].map(m=>Number(m[1]))).toEqual([23,26,29]);
+    }finally{rmSync(dir,{recursive:true,force:true});}
+  }
+});
