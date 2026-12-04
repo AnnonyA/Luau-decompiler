@@ -1,0 +1,32 @@
+m894363	table: 0x#1
+m894363	table: 0x#1
+g1	a21
+g1b	2 a31
+g2	b31
+g2b	3 b41
+g3	c41
+g3b	4 c51
+g4	d51
+g4b	5 d61
+r0	1
+r1	3
+r2	inf
+p.inc	51
+p.get	51
+p.later	102
+p2.inc	51
+g1	a41
+g1b	4 a51
+g2	b51
+g2b	5 b61
+g3	c61
+g3b	6 c71
+g4	d71
+g4b	7 d81
+r0	3
+r1	5
+r2	inf
+p.inc	103
+p.get	103
+p.later	206
+p2.inc	52

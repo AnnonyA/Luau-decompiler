@@ -19,6 +19,8 @@ it('updates the final open cell on its private successful edge before leaving th
     expect(createHash('sha256').update(read(file!)).digest('hex')).toBe(hash);
   }
   expect(rebuilt('isolated-prefix')).toMatch(/\b(\w+) \+= 1000\s+break\b/);
+  expect(rebuilt('immediate-infinite-prefix')).toMatch(/\b(\w+) \+= \(1\/0\)\s+break\b/);
+  expect(rebuilt('dead-high-scratch-prefix')).toMatch(/\b(\w+) \+= \(1\/0\)\s+break\b/);
   expect(rebuilt('observed-prefix')).toContain('"finish"');
 });
 
@@ -26,10 +28,19 @@ it.skipIf(!process.env.LUVEX_NATIVE_LUAU)('retains earlier cells and does not ab
   const dir=mkdtempSync(join(tmpdir(),'luvex-native-ref-repeat-exit-prefix-'));
   try {
     const path=join(dir,'rebuilt.luau');
-    for(const name of ['isolated-prefix','observed-prefix']){
+    for(const name of ['isolated-prefix','immediate-infinite-prefix','dead-high-scratch-prefix','observed-prefix']){
       writeFileSync(path,rebuilt(name));
       const out=execFileSync(process.env.LUVEX_NATIVE_LUAU!,['-O2',path],{timeout:10000});
-      expect(out).toEqual(read(name+'.stdout'));
+      // Rosetta indexes distinct native table identities rather than raw
+      // addresses, which change across Luau processes.
+      if(name==='dead-high-scratch-prefix'){
+        const indices=new Map<string,number>();
+        const stable=out.toString().replace(/table: 0x[0-9a-f]+/gi,address=>{
+          if(!indices.has(address))indices.set(address,indices.size+1);
+          return 'table: 0x#'+indices.get(address);
+        });
+        expect(stable).toBe(read(name+'.stdout').toString());
+      }else expect(out).toEqual(read(name+'.stdout'));
     }
   } finally {rmSync(dir,{recursive:true,force:true});}
 });

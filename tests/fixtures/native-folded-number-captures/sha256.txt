@@ -1,0 +1,7 @@
+d0a1e56a7fdfebd98fa0c4f71bf42aee2ee8ecc8cca3814eb489855d9005ed07  ambiguous-O1g2+t1+y1.luauc
+d0a1e56a7fdfebd98fa0c4f71bf42aee2ee8ecc8cca3814eb489855d9005ed07  ambiguous-O2g2+t1+y1.luauc
+45437370dda70117cca6a81db94f1dfc7ea8bebdaac7b19f8decfa4b2f88ecf8  entry-O1g1+t1+y1.luauc
+6cb0e6c11274b85fc3eef68b4962051b358db49adcae955d153e18af23217cf7  entry-O1g2+t1+y1.luauc
+6cb0e6c11274b85fc3eef68b4962051b358db49adcae955d153e18af23217cf7  entry-O2g2+t1+y1.luauc
+a0e423e455e5df5316fc65006833e9049e547ef33db6bc67eff1b41e1efa5852  no-capture-O1g2+t1+y1.luauc
+a0e423e455e5df5316fc65006833e9049e547ef33db6bc67eff1b41e1efa5852  no-capture-O2g2+t1+y1.luauc

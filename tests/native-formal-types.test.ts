@@ -45,6 +45,16 @@ it('keeps inferred local presentation only when it does not contradict the prove
   expect(ordinary.source).toMatch(/^local Players: Players = game:GetService\("Players"\)/m);
 });
 
+it('keeps the any tag of a captured service without debug local names',()=>{
+  const read = (profile:string)=>readFileSync(new URL(`./fixtures/native-local-capture-types/local-${profile}.luauc`,import.meta.url));
+  const typed = decompile(read('O0g1+t1+y1')), ordinary = decompile(read('O0g1'));
+  if(!typed.ok || !ordinary.ok) throw new Error('fixtures decode');
+  expect(typed.source).toMatch(/^local Players = game:GetService\("Players"\)/m);
+  // Same spelling, inner scope, but its userdata tag is not any.
+  expect(typed.source).toMatch(/^ +local Players: Players = game:GetService\("Players"\)/m);
+  expect(ordinary.source).toMatch(/^local Players: Players = game:GetService\("Players"\)/m);
+});
+
 it('uses native table-allocation provenance only for the tagged captured slot',()=>{
   const read = (profile:string)=>readFileSync(new URL(`./fixtures/native-captured-table-types/table-${profile}.luauc`,import.meta.url));
   const typed = decompile(read('O0g2+t1+y1')), ordinary = decompile(read('O0g2'));
@@ -78,3 +88,44 @@ it('validates raw live ranges but resolves closure PCs in the normalized layout'
     expect(fn.paramTypes).toEqual(rangeEnd===16?undefined:['string']);
   }
 });
+
+it('keeps the native type on slot zero when stripped names suggest colon syntax',()=>{
+  const file = (profile:string)=>readFileSync(new URL(`./fixtures/native-typed-receiver/${profile}.luauc`,import.meta.url));
+  const g1 = decompile(file('O0g1+t1+y1')), g2 = decompile(file('O0g2+t1+y1'));
+  const off = decompile(file('O0g1+t1+y1'),{typeAnnotations:'off'});
+  if (!g1.ok || !g2.ok || !off.ok) throw new Error('fixtures decode');
+  expect(g1.source).toMatch(/function \w+\.Wrap\(self: userdata\)/);
+  expect(g1.source).toMatch(/return self:Ping\(\)/);
+  expect(g1.source).toMatch(/function \w+:Keep\(\w+: number\)/);
+  expect(g2.source).toContain('function Methods.Wrap(handle: userdata)');
+  expect(off.source).not.toContain('self: userdata');
+});
+
+it.each(['scalar capture','parallel results','no capture','expired range'] as const)(
+  'requires an exact captured scalar call writer when the declaration was rematerialized (%s)', async variant => {
+    const {writeBytecode,abc}=await import('../src/decode/BytecodeWriter.ts');
+    const {decodeBytecode}=await import('../src/decode/Decoder.ts');
+    const {normalizeControlFlow}=await import('../src/decode/NormalizeControlFlow.ts');
+    const {Opcode}=await import('../src/decode/Opcode.ts');
+    const {chunk,block,ident}=await import('../src/ast/Ast.ts');
+    const {preserveNativeCapturedLocals}=await import('../src/reconstruct/NativeFormalTypes.ts');
+    const {module:raw}=decodeBytecode(writeBytecode({
+      maxStackSize:3,numParams:1,numUpvalues:0,
+      typeInfo:Uint8Array.from([0,0,1,15,0,12,variant==='expired range'?1:2]),
+      instructions:[...Array(12).fill(abc(Opcode.NOP,0,0)),
+        abc(Opcode.CALL,0,1,variant==='parallel results'?3:2),abc(Opcode.RETURN,0,2)],
+    },{version:6,typesVersion:3}));
+    const normal=normalizeControlFlow(raw), owner=normal.prototypes[normal.mainProtoId]!;
+    const call=owner.instructions.find(i=>i.opcode===Opcode.CALL)!;
+    expect(call.originalPc??call.pc).toBe(12);
+    const local={kind:'local' as const,names:['value'],types:['TweenInfo'],
+      values:[{kind:'call' as const,callee:ident('factory'),args:[],open:false,
+        evaluation:{ownerProtoId:owner.id,pc:call.pc,operandPcs:[]}}]};
+    const use={kind:'return' as const,values:[ident('value')]};
+    const root=chunk([local,variant==='no capture'?use:{
+      kind:'function-decl',local:true,name:'reader',params:[],isVararg:false,body:block([use]),
+    }]);
+    preserveNativeCapturedLocals(root,raw,normal);
+    expect(local.types[0]).toBe(variant==='scalar capture'?undefined:'TweenInfo');
+  },
+);

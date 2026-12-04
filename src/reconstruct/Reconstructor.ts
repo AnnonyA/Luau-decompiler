@@ -33,6 +33,7 @@ import { ClosureEffects } from "./ClosureEffects.js";
 import { analyzeClosureCachePriming, closureCacheKey, type CaptureIdentity } from "./ClosureCachePriming.js";
 import { groupDebugDeclarations, parallelLocalDefinitions } from "./DebugDeclarations.js";
 import { sharedGuardShape } from "./SharedGuards.js";
+import { nativeUpvalueTypes } from "./NativeFormalTypes.js";
 import { restoreTemplateFieldOrder } from "./TemplateFieldOrder.js";
 
 export interface FunctionIr {
@@ -184,7 +185,14 @@ export function reconstructFunction(
   parentContext?: ChildContext,
 ): ReconstructedFunction {
   const allocator = parentContext ? new NameAllocator(parentContext.allocator) : moduleNameAllocator(module);
-  const names = new ReconstructionNames(analyzeClosureCachePriming(module));
+  const seen = new Set<number>(), reusable = new Set<number>();
+  for (const owner of module.prototypes) for (const instruction of owner.instructions) {
+    const id = instruction.opcode===Opcode.NEWCLOSURE ? owner.childProtoIds[instruction.d] : undefined;
+    if (id===undefined) continue;
+    if (seen.has(id)) reusable.add(id);
+    else seen.add(id);
+  }
+  const names = new ReconstructionNames(analyzeClosureCachePriming(module), reusable);
   const result = buildFunction(module, proto, allocator, parentContext?.captures ?? new Map(), names);
   names.finish();
   return result;
@@ -193,7 +201,8 @@ export function reconstructFunction(
 /** Cleanup still consumes chunk-wide spelling hints. Keep a suffix hint only
  * when every function that produced that spelling agrees on its origin. */
 class ReconstructionNames {
-  constructor(readonly closureCachePrimes: ReadonlyMap<string, readonly CaptureIdentity[]>) {}
+  constructor(readonly closureCachePrimes: ReadonlyMap<string, readonly CaptureIdentity[]>,
+    readonly reusableCaptureProtos: ReadonlySet<number>) {}
   readonly closureIdentityDiagnostics: Diagnostic[] = [];
   private readonly identityNotes = new Set<string>();
   identityDiagnostic(code: string, prototypeId: number, pc: number, message: string): void {
@@ -1046,6 +1055,9 @@ class SourceBuilder {
         this.env.set(register, {...binding, alias: true});
       }
     }
+    const tail = this.loopTails.get(loop);
+    const completion = tail && this.sharedLoopCompletionBlocks(loop, tail.entry, tail.follow);
+    const previouslyEmitted = completion && new Set([...completion].filter(id => this.emitted.has(id)));
     this.emittingLoops.push(loop);
     const entryEnv = new Map(this.env);
     let statements: Statement[];
@@ -1077,8 +1089,15 @@ class SourceBuilder {
     } finally {
       this.emittingLoops.pop();
     }
-    const tail = this.loopTails.get(loop);
     if (tail) {
+      // A bypass can have emitted a common completion block inside the
+      // loop body, where it also clears runTail. Native exhaustion still
+      // owns that block on its disjoint path. Reopen the bounded tail
+      // region instead of treating those previously emitted writes as done.
+      for (const id of completion ?? []) {
+        if (previouslyEmitted?.has(id) || !this.emitted.delete(id)) continue;
+        for (const op of this.ir.cfg.blocks[id]!.instructions) this.consumed.delete(op.pc);
+      }
       const previousExhaustion = this.iteratorExhaustion;
       const latch = this.ir.cfg.blocks[loop.latch]?.instructions.at(-1);
       this.iteratorExhaustion = loop.kind === "generic-for" && latch?.opcode === Opcode.FORGLOOP
@@ -1098,6 +1117,22 @@ class SourceBuilder {
       }
     }
     return [...declarations, ...statements];
+  }
+
+  private sharedLoopCompletionBlocks(loop: NaturalLoop, entry: number, follow: number): Set<number> | undefined {
+    const checked = new Map<number, "visiting" | "done">();
+    const visit = (id: number): boolean => {
+      if (id === follow) return true;
+      if (checked.has(id)) return checked.get(id) === "done";
+      if (checked.size >= 24 || loop.blocks.includes(id)) return false;
+      const block = this.ir.cfg.blocks[id];
+      if (!block || block.unreachable) return false;
+      checked.set(id, "visiting");
+      if (block.successors.length === 0 || !block.successors.every(visit)) return false;
+      checked.set(id, "done");
+      return true;
+    };
+    return visit(entry) ? new Set(checked.keys()) : undefined;
   }
 
   /** Lowest cell closed on a path that can reach the continuation. Natural
@@ -1444,22 +1479,28 @@ class SourceBuilder {
     }
     const tail = cfg.blocks[follow]!;
     const ops = tail.instructions.filter(i => i.opcode !== Opcode.NOP);
-    const [constant, add] = ops;
-    if (!constant || !add || this.consumed.has(constant.pc) || this.consumed.has(add.pc) ||
-        (constant.opcode !== Opcode.LOADK && constant.opcode !== Opcode.LOADN) ||
-        add.opcode !== Opcode.ADD || add.a !== add.b || add.c !== constant.a || add.a === constant.a) return;
+    const immediate = ops[0]?.opcode === Opcode.ADDK;
+    const constant = immediate ? undefined : ops[0];
+    const add = ops[immediate ? 0 : 1];
+    if (!add || this.consumed.has(add.pc) || add.a !== add.b ||
+        (!immediate && (!constant || this.consumed.has(constant.pc) ||
+          ![Opcode.LOADK, Opcode.LOADKX, Opcode.LOADN].includes(constant.opcode) ||
+          add.opcode !== Opcode.ADD || add.c !== constant.a || add.a === constant.a))) return;
     const register = add.a, binding = this.env.get(register);
     if (!binding?.name || !binding.pinned || binding.alias || !binding.forwardRef ||
         !this.scopeStack.at(-1)!.has(binding.name) ||
         !header.instructions.some(i => i.capture?.type === CaptureType.REF && i.capture.source === register)) return;
-    const bool = ops[2]?.opcode === Opcode.LOADB ? ops[2] : undefined;
-    const closeAt = bool ? 3 : 2, close = ops[closeAt];
+    const afterAdd = immediate ? 1 : 2;
+    const next = ops[afterAdd];
+    const bool = next?.opcode === Opcode.LOADB || next?.opcode === Opcode.LOADK &&
+      this.proto.constants[next.d]?.kind === "boolean" ? next : undefined;
+    const closeAt = afterAdd + (bool ? 1 : 0), close = ops[closeAt];
     if (close?.opcode !== Opcode.CLOSEUPVALS || close.a !== register || this.consumed.has(close.pc) ||
-        (bool && (bool.c !== 0 || bool.a === constant.a || bool.a === register || this.consumed.has(bool.pc))) ||
+        (bool && (bool.opcode === Opcode.LOADB && bool.c !== 0 || bool.a === constant?.a || bool.a === register || this.consumed.has(bool.pc))) ||
         loop.backEdges.some(({from}) => !cfg.blocks[from]?.instructions.some(i =>
           i.opcode === Opcode.CLOSEUPVALS && i.a === register))) return;
     for (const [slot, item] of this.env) {
-      if (slot !== register && (slot >= register || slot === constant.a || slot === bool?.a) && item.forwardRef) return;
+      if (slot !== register && (slot >= register || slot === constant?.a || slot === bool?.a) && item.forwardRef) return;
     }
     // Require an actual unread kill in the same block, not approximated
     // liveness across a branch or an open CALL/vararg pack.
@@ -1471,12 +1512,57 @@ class SourceBuilder {
       }
       return false;
     };
-    if (!unreadKill(register) || !unreadKill(constant.a) || (bool && !unreadKill(bool.a))) return;
-    const value = constant.opcode === Opcode.LOADN ? lit(constant.d) : this.constantExpr(constant.constantIndex ?? constant.d);
-    if (value.kind !== "literal" || typeof value.value !== "number" || !Number.isFinite(value.value)) return;
-    for (const op of [constant, add, ...(bool ? [bool] : []), close]) this.consumed.add(op.pc);
+    if (!unreadKill(register) ||
+        (constant && !unreadKill(constant.a) && !this.unreadExitScratch(constant.a, tail, close.pc, constant.pc)) ||
+        (bool && !unreadKill(bool.a))) return;
+    const value = immediate ? this.constantExpr(add.c) : constant?.opcode === Opcode.LOADN ? lit(constant.d)
+      : constant ? this.constantExpr(constant.constantIndex ?? constant.d) : undefined;
+    // Finite values and signed infinities have an exact source spelling.
+    // A NaN's payload and sign may be observable by an ADD metamethod.
+    if (value?.kind !== "literal" || typeof value.value !== "number" || Number.isNaN(value.value)) return;
+    for (const op of [...(constant ? [constant] : []), add, ...(bool ? [bool] : []), close]) this.consumed.add(op.pc);
     return {kind: "assign", targets:[ident(binding.name)],
       values:[{kind: "binary", op: "+", left: ident(binding.name), right: value}]};
+  }
+
+  /** A constant scratch can simply die rather than receive a convenient
+   * overwrite. Follow each native path and reject a value consumed by an
+   * explicit read, capture or unknown open span. This never moves a live
+   * source binding or changes the captured cell itself. */
+  private unreadExitScratch(register: number, start: BasicBlock, after: number, loadedAt: number): boolean {
+    const cfg = this.ir.cfg;
+    const home = cfg.blockOfPc.get(loadedAt);
+    if (home === undefined || this.referenceCaptureCanReach(register, loadedAt) &&
+        !this.noOpenCellsAtPrep(home, loadedAt, register)) return false;
+    const pending = [{id: start.id, after}];
+    const seen = new Set<string>();
+    let fuel = 2400;
+    while (pending.length) {
+      const {id, after} = pending.pop()!;
+      const key = `${id}:${after}`;
+      if (seen.has(key)) continue;
+      if (seen.size >= 96) return false;
+      seen.add(key);
+      const b = cfg.blocks[id]!;
+      if (b.unreachable) continue;
+      let killed = false;
+      for (const op of b.instructions) {
+        if (op.pc <= after) continue;
+        if (--fuel < 0 || op.uses.includes(register) ||
+            op.capture && op.capture.type !== CaptureType.UPVAL && op.capture.source === register) return false;
+        const openBase = op.call?.argumentCount === "multret" ? op.a+1 :
+          op.opcode === Opcode.RETURN && op.b === 0 ? op.a :
+          op.opcode === Opcode.SETLIST && op.c === 0 ? op.b : undefined;
+        if (openBase !== undefined && register >= openBase) {
+          const top = (this.openTails ??= openTailsAt(this.proto.instructions)).get(op.pc);
+          if (top === undefined || register < top) return false;
+        }
+        if (op.defs.includes(register) && op.call?.resultCount !== "multret" &&
+            !(op.opcode === Opcode.GETVARARGS && op.b === 0)) { killed=true; break; }
+      }
+      if (!killed) pending.push(...b.successors.map(id=>({id,after:-1})));
+    }
+    return true;
   }
 
   private emitRepeat(loop: NaturalLoop, header: BasicBlock, visited: Set<number>): Statement {
@@ -1816,7 +1902,7 @@ class SourceBuilder {
     return locals.length===1&&locals[0]!.startPc===bodyPc&&locals[0]!.endPc===step.pc;
   }
 
-  private noOpenCellsAtPrep(home: number, pc: number, cutoff: number): boolean {
+  private noOpenCellsAtPrep(home: number, pc: number, cutoff: number, exact = false): boolean {
     const cfg=this.ir.cfg, todo=[{id:home,end:pc,closed:Infinity}], seen=new Set<string>();
     let budget=1400;
     while (todo.length) {
@@ -1837,7 +1923,7 @@ class SourceBuilder {
         if (--budget<0) return false;
         if (i.opcode===Opcode.CLOSEUPVALS) closed=Math.min(closed,i.a);
         if (closed<=cutoff) break;
-        if (i.capture?.type===CaptureType.REF && i.capture.source>=cutoff && i.capture.source<closed) return false;
+        if (i.capture?.type===CaptureType.REF && (exact ? i.capture.source===cutoff : i.capture.source>=cutoff) && i.capture.source<closed) return false;
       }
       if (closed>cutoff) for (const id of b.predecessors) todo.push({id,end:Infinity,closed});
     }
@@ -1984,11 +2070,69 @@ class SourceBuilder {
       ? {nativeIteratorNames: names.map((_,i)=>labels.get(base+3+i))} : {}) };
   }
 
+  private readonly completingNestedLoops = new Map<NaturalLoop, number | undefined>();
+
+  /** The function-return edge is not a repeat's normal exit. If exactly
+   * one edge remains inside an enclosing iterator and advances its latch,
+   * that edge completes the inner loop; keep each true return in its arm. */
+  private completingNestedLoopFollow(loop: NaturalLoop): number | undefined {
+    if (this.completingNestedLoops.has(loop)) return this.completingNestedLoops.get(loop);
+    this.completingNestedLoops.set(loop, undefined);
+    if (loop.kind !== "while" && loop.kind !== "repeat") return;
+    const cfg = this.ir.cfg;
+    const terminal = (id: number): boolean => {
+      const b = cfg.blocks[id];
+      const last = b?.instructions.at(-1);
+      return !!b && !b.unreachable && !b.successors.length && last?.opcode === Opcode.RETURN && last.b === 1 &&
+        b.instructions.slice(0,-1).every(i => i.opcode === Opcode.CLOSEUPVALS || i.opcode === Opcode.NOP);
+    };
+    const plain = (id: number): number => {
+      const seen = new Set<number>();
+      while (!seen.has(id) && seen.size<8) {
+        seen.add(id);
+        const b = cfg.blocks[id];
+        if (!b || b.successors.length!==1 || !b.instructions.every(i =>
+          i.opcode===Opcode.NOP || i.opcode===Opcode.JUMP)) return id;
+        id=b.successors[0]!;
+      }
+      return -1;
+    };
+    const reported = this.ir.structure.loopFollowByLoop.get(loop);
+    if (reported === undefined || !terminal(plain(reported))) return;
+    const inner = new Set(loop.blocks);
+    const parents = this.ir.loops.filter(x =>
+      (x.kind === "numeric-for" || x.kind === "generic-for") &&
+      x.blocks.length > inner.size && loop.blocks.every(id => x.blocks.includes(id)))
+      .sort((a,b) => a.blocks.length - b.blocks.length);
+    const parent = parents[0];
+    if (!parent || parents[1]?.blocks.length === parent.blocks.length) return;
+    const outer = new Set(parent.blocks);
+    const exits = new Set(loop.blocks.flatMap(id => cfg.blocks[id]!.successors
+      .filter(to => !inner.has(to)).map(plain)));
+    const continuing = [...exits].filter(id => !terminal(id));
+    if (exits.size < 2 || !exits.has(plain(reported)) || continuing.length !== 1) return;
+    const [follow] = continuing;
+    if (follow === undefined || !outer.has(follow) || inner.has(follow) || follow === parent.header) return;
+    const seen = new Set<number>(), pending = [follow];
+    while (pending.length && seen.size < 64) {
+      const id = pending.pop()!;
+      if (id === parent.latch) {
+        this.completingNestedLoops.set(loop, follow);
+        return follow;
+      }
+      if (seen.has(id) || !outer.has(id) || inner.has(id) || id === parent.header) continue;
+      seen.add(id);
+      pending.push(...cfg.blocks[id]!.successors);
+    }
+  }
+
   private loopFollow(loop: NaturalLoop): number | undefined {
     const capturedRepeat=this.earlyReturnRepeatShape(loop);
     if(capturedRepeat)return capturedRepeat.follow;
     const terminal = this.terminalGenericFollow(loop);
     if (terminal !== undefined) return terminal;
+    const completingNested = this.completingNestedLoopFollow(loop);
+    if (completingNested !== undefined) return completingNested;
     const structured = this.ir.structure.loopFollowByLoop.get(loop);
     if (structured !== undefined) {
       return structured;
@@ -2318,6 +2462,10 @@ class SourceBuilder {
       if (binding?.name && (binding.forwardRef || name === binding.name))
         statements.push(...this.snapshotRegisterAliases(phi.register, binding.name));
     }
+    // A register can be dead at the join and still own the local read by
+    // a different, live register. That old copy has no phi of its own.
+    // Freeze it outside both arms before either can reuse the owner.
+    statements.push(...this.snapshotBranchOwnerAliases(basic.id, thenId, elseId, join));
     let test = this.conditionFrom(last, true);
     const shared = this.trySharedGuard(basic, join);
     if (shared) test = shared.test;
@@ -4034,7 +4182,7 @@ class SourceBuilder {
       case Opcode.SETUPVAL:
         statements.push({
           kind: "assign",
-          targets: [ident(this.upvalueName(insn.b))],
+          targets: [this.upvalueUse(ident(this.upvalueName(insn.b)), insn.b)],
           values: [this.readRegister(insn.a, insn)],
         });
         break;
@@ -4599,7 +4747,11 @@ class SourceBuilder {
     let hasFreshSnapshot = false;
     const freshStatements: Statement[] = [];
     const mergedLocals = new Set(this.phiNames.values());
-    for (const cap of captures) {
+    const stableRootClosure = this.proto === this.mainProto && insn.opcode === Opcode.NEWCLOSURE;
+    const scalarCaptureTypes = stableRootClosure
+      ? nativeUpvalueTypes(normalizationSource(child), this.module.typesVersion) : undefined;
+    const sharesReferenceCell = captures.some(item => item.capture?.type === CaptureType.REF && item.capture.source !== insn.a);
+    for (const [captureIndex, cap] of captures.entries()) {
       const source = cap.capture?.source ?? -1;
       const pending = this.pendingOf(source);
       if (pending && !pending.flushed) {
@@ -4630,7 +4782,19 @@ class SourceBuilder {
         const freshSnapshot = !hasFreshSnapshot && binding && (cacheMiss ||
           (!runtimeValue && repeated && insn.opcode === Opcode.NEWCLOSURE &&
           (Boolean(chunkLoop && binding.name && this.scopeStack[0]?.has(binding.name) && !binding.forwardRef && !mergedLocals.has(binding.name)) || binding.expression.kind === "literal" || !binding.pinned || !binding.name || !this.isDeclaredInScope(binding.name))));
-        if (binding && !valueSnapshots.has(source) && (freshSnapshot ||
+        // Preserve a proven scalar CAPTURE VAL as a lexical constant when
+        // another original reference cell already prevents sharing. Unlike
+        // the freshness snapshot this declaration must not turn into REF.
+        const lexicalNumericCapture = binding?.expression.kind === "literal" &&
+          typeof binding.expression.value === "number" && Number.isFinite(binding.expression.value) &&
+          !chunkLoop && sharesReferenceCell && scalarCaptureTypes?.[captureIndex] === 2;
+        // A stripped O0 LOADNIL can remain a genuine captured lexical
+        // slot. Substituting a literal loses that slot even though runtime
+        // equality is unchanged. Only preserve the native read case.
+        const lexicalNilCapture = binding?.expression.kind === "literal" && binding.expression.value === null &&
+          !chunkLoop && scalarCaptureTypes?.[captureIndex] === 15 &&
+          child.instructions.some(op=>op.opcode===Opcode.GETUPVAL&&op.b===captureIndex);
+        if (binding && !valueSnapshots.has(source) && (freshSnapshot || lexicalNumericCapture || lexicalNilCapture ||
             (binding.expression.kind !== "literal" &&
             (!binding.pinned || binding.forwardRef || (binding.name && mergedLocals.has(binding.name)))))) {
           const name = this.allocator.reserve((runtimeValue ? nameHint(binding.expression) : undefined) ?? "captured");
@@ -4959,15 +5123,16 @@ class SourceBuilder {
     return depth > 0 && root.kind === "identifier" && this.isDeclaredInScope(root.name);
   }
 
+  private upvalueUse(e: Expression, slot: number): Expression {
+    return e.kind==="identifier"&&this.reconstructionNames.reusableCaptureProtos.has(this.proto.id)
+      ? {...e,nativeUpvalueSlot:{prototypeId:this.proto.id,slot}} : e;
+  }
+
   private upvalueExpr(index: number): Expression {
     const binding = this.captures.get(index);
-    if (binding?.mutable && binding.name) {
-      return ident(binding.name);
-    }
-    if (binding?.expression) {
-      return binding.expression;
-    }
-    return ident(this.upvalueName(index));
+    const e = binding?.mutable && binding.name ? ident(binding.name) :
+      binding?.expression ?? ident(this.upvalueName(index));
+    return this.upvalueUse(e, index);
   }
 
   private upvalueName(index: number): string {
@@ -5380,8 +5545,57 @@ class SourceBuilder {
 
   // -------------------------------------------------------- tables details
 
+  private snapshotBranchOwnerAliases(split:number, first:number, second:number, join:number): Statement[] {
+    const owners=new Map<string,number>(), aliases=new Map<string,Set<number>>();
+    for(const [r,b] of this.env){
+      if(!b.name||b.forwardRef||b.expression.kind!=="identifier"||b.expression.name!==b.name)continue;
+      if(!b.alias){
+        if(!owners.has(b.name))owners.set(b.name,r);
+        else owners.set(b.name,-1); // ambiguous owner; let normal emits handle it
+      } else {
+        const set=aliases.get(b.name)??new Set<number>();
+        set.add(r);aliases.set(b.name,set);
+      }
+    }
+    if(!aliases.size)return [];
+    this.liveness??=computeLiveness(this.ir.cfg);
+    const live=this.liveness.liveIn[join];
+    if(!live)return [];
+    const needs=new Map<number,{name:string;slots:Set<number>}>();
+    for(const [name,slots] of aliases){
+      const register=owners.get(name);
+      if(register===undefined||register<0||live.has(register)||!this.isDeclaredInScope(name))continue;
+      const kept=new Set([...slots].filter(r=>live.has(r)));
+      if(kept.size)needs.set(register,{name,slots:kept});
+    }
+    if(!needs.size)return [];
+    const seen=new Set<number>(), work=[first,second], writes=new Set<number>();
+    for(let n=0;n<work.length;n++){
+      const id=work[n]!;
+      if(id===join||id===split||seen.has(id))continue;
+      if(seen.size>=64)return [];
+      seen.add(id);
+      const arm=this.ir.cfg.blocks[id];
+      if(!arm||arm.unreachable)continue;
+      for(const op of arm.instructions)for(const dest of op.defs){
+        if(!needs.has(dest))continue;
+        // An ordinary scratch definition gets a new local. The hazard is
+        // an inner phi reusing the old owner on just one outer arm.
+        const value=this.ir.ssa.defAt.get(`${id}:${op.pc}:${dest}`);
+        if(value!==undefined&&this.phiInputs.get(value)?.length)writes.add(dest);
+      }
+      work.push(...arm.successors);
+    }
+    const out:Statement[]=[];
+    for(const r of writes){
+      const {name,slots}=needs.get(r)!;
+      out.push(...this.snapshotRegisterAliases(r,name,slots));
+    }
+    return out;
+  }
+
   /** Register copies retain the old value when an SSA binding is assigned. */
-  private snapshotRegisterAliases(register: number, name: string): Statement[] {
+  private snapshotRegisterAliases(register: number, name: string, selected?: ReadonlySet<number>): Statement[] {
     const reads = (value: unknown): boolean => {
       if (!value || typeof value !== "object") return false;
       const node = value as {kind?: string; name?: string};
@@ -5390,7 +5604,7 @@ class SourceBuilder {
       return Object.values(value).some(reads);
     };
     const aliases = [...this.env].filter(([slot, binding]) => slot !== register &&
-      !binding.forwardRef && reads(binding.expression));
+      (!selected||selected.has(slot)) && !binding.forwardRef && reads(binding.expression));
     if (!aliases.length) return [];
     const snapshot = this.allocator.reserve("snapshot");
     this.declareInScope(snapshot);
@@ -5575,7 +5789,8 @@ class SourceBuilder {
       this.readAsDeclaredLocal(register, insn);
     const preserveLookupOrder = this.comparisonLookupOrderNeedsSnapshot(register, insn) ||
       this.captureLookupOrderNeedsSnapshot(register, insn) ||
-      this.lookupAfterMaterializedGuardNeedsSnapshot(register, insn);
+      this.lookupAfterMaterializedGuardNeedsSnapshot(register, insn) ||
+      this.callBeforeForwardedRefRead(register, insn);
     const pin =
       preserveLookupOrder ||
       forceLocal ||
@@ -5594,7 +5809,7 @@ class SourceBuilder {
         expression.kind === "identifier" &&
         expression.name === preferred &&
         !forceLocal &&
-        !(insn.opcode === Opcode.MOVE && this.env.get(insn.b)?.forwardRef) &&
+        !this.moveReadsOpenCell(insn) &&
         !debug &&
         phi === undefined &&
         !refCaptured &&
@@ -5693,6 +5908,26 @@ class SourceBuilder {
     return false;
   }
 
+  /** A MOVE from an open REF cell is frozen if it is forwarded by another
+   * MOVE. That local is emitted immediately: a pending call may mutate the
+   * cell, so its result must be materialized before the snapshot. */
+  private callBeforeForwardedRefRead(register: number, definition: DecodedInstruction): boolean {
+    if (definition.call?.resultCount !== 1) return false;
+    const home = this.ir.cfg.blockOfPc.get(definition.pc);
+    if (home === undefined) return false;
+    const code = this.ir.cfg.blocks[home]!.instructions;
+    const first = firstInstructionAtOrAfter(code, definition.pc + 1);
+    for (let i = first; i < code.length && i < first + 16; i++) {
+      const copy = code[i]!;
+      if (isFastCall(copy.opcode)) continue;
+      if (copy.uses.includes(register) || copy.defs.includes(register) || copy.call) return false;
+      if (copy.a === copy.b || !this.moveReadsOpenCell(copy)) continue;
+      const forward = code[i + 1];
+      if (forward?.opcode === Opcode.MOVE && forward.b === copy.a && forward.a !== copy.a) return true;
+    }
+    return false;
+  }
+
   /** Don't sink a fixed-result call into a condition after the VM's
    * later lookup of the containing call's callee. A later call in this
    * same block already materializes the first call and may be a valid
@@ -5730,7 +5965,7 @@ class SourceBuilder {
     const right = code[at-2], left = code[at-1], prefix = code[at-3];
     const lookup = (x: DecodedInstruction | undefined, result: number): boolean => !!x && x.a===result &&
       (x.opcode===Opcode.GETIMPORT || x.opcode===Opcode.GETGLOBAL || x.opcode===Opcode.GETTABLEKS ||
-       x.opcode===Opcode.GETTABLEN || x.opcode===Opcode.GETTABLE);
+       x.opcode===Opcode.GETTABLEN || x.opcode===Opcode.GETTABLE || x.opcode===Opcode.GETUPVAL);
     if (lookup(right,insn.aux) && lookup(left,insn.a)) return !left!.uses.includes(insn.aux);
     // O0 lowers an import to a root read and a property read. Those two
     // instructions are also consecutive and write/consume the same slot.
@@ -5790,9 +6025,22 @@ class SourceBuilder {
     return false;
   }
 
+  /** A merged register value may lose its assignable REF marker even
+   * though callbacks on a reaching path still own the lexical cell. Take
+   * copies at the native read, but don't grant the register write ownership. */
+  private moveReadsOpenCell(insn: DecodedInstruction): boolean {
+    if (insn.opcode !== Opcode.MOVE) return false;
+    const b = this.env.get(insn.b);
+    if (b?.forwardRef) return true;
+    if (!b?.pinned || b.alias || !b.name || !this.refCells.has(b.name) ||
+        !this.isDeclaredInScope(b.name)) return false;
+    const home = this.ir.cfg.blockOfPc.get(insn.pc);
+    return home !== undefined && !this.noOpenCellsAtPrep(home, insn.pc, insn.b, true);
+  }
+
   /** Keep evaluation before statements that cannot become part of its consumer. */
   private crossesStatementBeforeUse(register: number, definition: DecodedInstruction, expression?: Expression): boolean {
-    const copiedCell = (definition.opcode === Opcode.MOVE && this.env.get(definition.b)?.forwardRef) ||
+    const copiedCell = this.moveReadsOpenCell(definition) ||
       (definition.opcode === Opcode.GETUPVAL && this.captures.get(definition.b)?.mutable);
     const dependencies = new Set<string>();
     const deferredEffect = effectOf(definition);
@@ -6251,6 +6499,23 @@ class SourceBuilder {
 
   // -------------------------------------------------------------- conditions
 
+  private foldedThresholdCandidate?: boolean;
+
+  private supportsFoldedThresholds():boolean {
+    if (this.foldedThresholdCandidate!==undefined) return this.foldedThresholdCandidate;
+    if (!this.proto.upvalueNames.length) return this.foldedThresholdCandidate=false;
+    const raw=normalizationSource(this.proto);
+    const tags=nativeUpvalueTypes(raw,this.module.typesVersion);
+    const possible=new Set<number>();
+    tags?.forEach((tag,index)=>{if (tag===2&&raw.upvalueNames[index]) possible.add(index);});
+    if (!possible.size) return this.foldedThresholdCandidate=false;
+    for (const i of raw.instructions) {
+      if (i.opcode===Opcode.GETUPVAL||i.opcode===Opcode.SETUPVAL) possible.delete(i.b);
+      if (i.capture?.type===CaptureType.UPVAL) possible.delete(i.capture.source);
+    }
+    return this.foldedThresholdCandidate=possible.size>0;
+  }
+
   private conditionFrom(insn: DecodedInstruction, invert: boolean): Expression {
     let test: Expression;
     switch (insn.opcode) {
@@ -6269,12 +6534,25 @@ class SourceBuilder {
       case Opcode.JUMPIFNOTLE:
         const relation = compareOp(insn.opcode);
         const reversed = this.nativeRelationReadsReversed(insn);
+        const ordered = relation === "<" || relation === "<=";
+        const operand = (register:number): Expression => {
+          const expression = this.readRegister(register,insn);
+          if (!ordered||expression.kind!=="literal"||
+              typeof expression.value!=="number"||!Number.isFinite(expression.value)||!this.supportsFoldedThresholds()) return expression;
+          const value=this.closureEffects.root(this.closureEffects.valueAt(insn,register));
+          const definition=value===undefined?undefined:this.ir.ssa.values[value];
+          const origin=definition?.instruction;
+          if (!origin||origin.a!==register||definition.block!==this.ir.cfg.blockOfPc.get(insn.pc)||
+              (origin.opcode!==Opcode.LOADN&&origin.opcode!==Opcode.LOADK&&origin.opcode!==Opcode.LOADKX)) return expression;
+          return {...expression,nativeNumericThresholdSite:{ownerProtoId:this.proto.id,pc:insn.originalPc??insn.pc,
+            register,loadPc:origin.originalPc??origin.pc}};
+        };
         test = {
           kind: "binary",
           op: reversed ? (relation === "<" ? ">" : ">=") : relation,
           ...(reversed ? {nativeReadOrder:true} : {}),
-          left: this.readRegister(reversed ? insn.aux! : insn.a, insn),
-          right: this.readRegister(reversed ? insn.a : (insn.aux ?? 0), insn),
+          left: operand(reversed ? insn.aux! : insn.a),
+          right: operand(reversed ? insn.a : (insn.aux ?? 0)),
         };
         if (
           insn.opcode === Opcode.JUMPIFNOTEQ ||
@@ -6302,17 +6580,21 @@ class SourceBuilder {
         }
         break;
       case Opcode.JUMPXEQKN:
-      case Opcode.JUMPXEQKS:
+      case Opcode.JUMPXEQKS: {
+        const right = this.constantExpr((insn.aux ?? 0) & 0xffffff);
         test = {
           kind: "binary",
           op: "==",
           left: this.readRegister(insn.a, insn),
-          right: this.constantExpr((insn.aux ?? 0) & 0xffffff),
+          right: insn.opcode === Opcode.JUMPXEQKN && right.kind === "literal"
+            ? { ...right, nativeNumberTestSite:{ownerProtoId:this.proto.id,pc:insn.originalPc??insn.pc} }
+            : right,
         };
         if (((insn.aux ?? 0) >>> 31) !== 0) {
           invert = !invert;
         }
         break;
+      }
       default:
         test = this.readRegister(insn.a, insn);
     }

@@ -53,3 +53,30 @@ it.each(["same", "different cell", "different length source", "interrupt"] as co
     expect(output === p).toBe(variant !== "same");
   },
 );
+
+it.each(["same", "different cell", "different factor", "interrupt"] as const)(
+  "restarts materialized REF arithmetic without sharing the old cell (%s)", variant => {
+    const packet = (factor: number) => [
+      ad(Opcode.LOADK, 1, 0), abc(Opcode.ADD, 0, 0, 1),
+      ad(Opcode.LOADK, 4, factor), abc(Opcode.MUL, 1, 0, 4),
+    ];
+    const { module } = decode(proto({
+      numParams: 4,
+      children: [proto({numUpvalues: 1, instructions: [abc(Opcode.GETUPVAL, 0, 0), abc(Opcode.RETURN, 0, 2)]})],
+      constants: [{kind: "number", value: 1}, {kind: "number", value: 2}, {kind: "number", value: 3}],
+      instructions: [
+        ad(Opcode.LOADN, 0, 0), ...packet(1),
+        abc(Opcode.LENGTH, 3, 2), ad(Opcode.NEWCLOSURE, 6, 0), abc(Opcode.CAPTURE, CaptureType.REF, 1),
+        ad(Opcode.JUMPIF, 3, 6), abc(Opcode.CLOSEUPVALS, variant === "different cell" ? 2 : 1),
+        ...packet(variant === "different factor" ? 2 : 1),
+        ad(variant === "interrupt" ? Opcode.JUMPBACK : Opcode.JUMP, 0, -10),
+        abc(Opcode.CLOSEUPVALS, 1), ret(),
+      ],
+    }));
+    const p = module.prototypes[module.mainProtoId]!;
+    const output = shareRefResetRepeat(p, module.prototypes);
+    expect(output.instructions.find(i => i.pc === 9)?.opcode).toBe(Opcode.CLOSEUPVALS);
+    expect(output.instructions.find(i => i.pc === 10)?.jumpTarget).toBe(variant === "same" ? 1 : undefined);
+    expect(output === p).toBe(variant !== "same");
+  },
+);

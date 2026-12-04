@@ -1,3 +1,10 @@
+import {restoreNativeSharedClosureFactories} from "./reconstruct/NativeSharedClosureFactories.js";
+import {restoreNativeGuardedRecursiveCalls} from "./reconstruct/NativeGuardedRecursiveCalls.js";
+import {restoreNativeCallbackResultPackets} from "./reconstruct/NativeCallbackResultPackets.js";
+import {restoreNativeWrappedIteratorFactories} from "./reconstruct/NativeWrappedIteratorFactories.js";
+import { restoreNativeGuardWriteClosure } from "./reconstruct/NativeGuardWriteClosure.js";
+import { restoreNativeTableClosureFactories } from "./reconstruct/NativeTableClosureFactories.js";
+import { restoreNativeClosureTuples } from "./reconstruct/NativeClosureTuples.js";
 import {reuseFreshClosureFactories} from "./reconstruct/NativeFreshClosureFactories.js";
 import { recoverDeclaredContractFormalNames } from "./reconstruct/DeclaredContractFormalNames.js";
 import { recoverMetamethodRoleNames } from "./reconstruct/MetamethodRoleNames.js";
@@ -18,6 +25,7 @@ import { recoverNativeExportFieldDeclaration } from "./reconstruct/NativeExportF
 import { recoverNativeClosureCallRecords } from "./reconstruct/NativeClosureCallRecords.js";
 import { recoverNativeScopedFlagNames } from "./reconstruct/NativeScopedFlagNames.js";
 import { recoverNativeStableGuardLadders } from "./reconstruct/NativeStableGuardLadders.js";
+import { recoverNativeTerminalTails } from "./reconstruct/NativeTerminalTails.js";
 import {recoverTerminalFallbackLadders} from "./reconstruct/TerminalFallbackLadders.js";
 import { recoverNativeSharedCallTails } from "./reconstruct/NativeSharedCallTails.js";
 import { recoverNativePrivateTemplateRecords } from "./reconstruct/NativePrivateTemplateRecords.js";
@@ -75,6 +83,15 @@ import {recoverNativeRecordCallPrefix} from "./reconstruct/NativeRecordCallPrefi
 import {recoverNamedScalarExport} from "./reconstruct/NamedScalarExport.js";
 import {recoverCallArgumentScratch} from "./reconstruct/CallArgumentScratch.js";
 import {removeImpossibleLoopGuards} from "./reconstruct/ImpossibleLoopGuards.js";
+import { restoreNativeCapturedRecordWrites } from "./reconstruct/NativeCapturedRecordWrites.js";
+import { restoreNativeCapturedTemplateReads } from "./reconstruct/NativeCapturedTemplateReads.js";
+import { restoreNativeFoldedNumberCaptures } from "./reconstruct/NativeFoldedNumberCaptures.js";
+import { restoreNativeFoldedOperandRoles } from "./reconstruct/NativeFoldedOperandRoles.js";
+import { restoreNativeFoldedScalarLeaves } from "./reconstruct/NativeFoldedScalarLeaves.js";
+import { restoreNativeLateCapturedCallee } from "./reconstruct/NativeLateCapturedCallee.js";
+import { restoreNativeAppendedTableClosure } from "./reconstruct/NativeAppendedTableClosure.js";
+import { restoreNativeReturnArmOrder } from "./reconstruct/NativeReturnArmOrder.js";
+import { restoreNativeRefValIteratorFactory } from "./reconstruct/NativeRefValIteratorFactory.js";
 import { annotateNativeFormals, preserveNativeCapturedLocals } from "./reconstruct/NativeFormalTypes.js";
 import { restoreDebugShadowNames } from "./reconstruct/DebugShadowNames.js";
 import { recoverEqualitySearchContracts } from "./reconstruct/EqualitySearchContracts.js";
@@ -393,9 +410,34 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (preserveCasing) ast = recoverDeclaredContractFormalNames(ast, reconstructionModule, decoded.module, debugNames);
     if (preserveCasing) ast = recoverArrayConsumerNames(ast, debugNames);
     if (!options.typeAnnotations || options.typeAnnotations === "useful") ast = reconcileWrittenLocalTypes(ast);
-    if (options.ifExpressions !== false) ast = recoverTerminalFallbackLadders(ast);
-    if (options.recoverInlinedFunctions !== false) reuseFreshClosureFactories(ast,reconstructionModule);
+    if (options.ifExpressions !== false) {
+      ast = recoverTerminalFallbackLadders(ast);
+      recoverNativeTerminalTails(ast);
+    }
+    if (options.recoverInlinedFunctions !== false) {
+      reuseFreshClosureFactories(ast,reconstructionModule);
+      restoreNativeClosureTuples(ast,reconstructionModule);
+      restoreNativeTableClosureFactories(ast,reconstructionModule);
+      restoreNativeRefValIteratorFactory(ast,decoded.module,reconstructionModule);
+    }
     ast = recoverNativeRootLifetimes(ast, reconstructionModule, decoded.module);
+    if (options.typeAnnotations !== "off") {
+      ast = restoreNativeFoldedNumberCaptures(ast, decoded.module, reconstructionModule);
+      ast = restoreNativeFoldedOperandRoles(ast, decoded.module, reconstructionModule);
+      restoreNativeFoldedScalarLeaves(ast, decoded.module, reconstructionModule);
+      restoreNativeLateCapturedCallee(ast, decoded.module, reconstructionModule);
+      restoreNativeReturnArmOrder(ast, decoded.module, reconstructionModule);
+      if (options.foldSingleUseTemps !== false)
+        restoreNativeAppendedTableClosure(ast, decoded.module, reconstructionModule);
+      restoreNativeCapturedRecordWrites(ast, decoded.module, reconstructionModule);
+      restoreNativeCapturedTemplateReads(ast, decoded.module, reconstructionModule);
+      if (options.recoverInlinedFunctions !== false && options.ifExpressions !== false)
+        restoreNativeGuardWriteClosure(ast, decoded.module, reconstructionModule);
+      if (options.recoverInlinedFunctions !== false) restoreNativeWrappedIteratorFactories(ast, decoded.module, reconstructionModule);
+      if (options.recoverInlinedFunctions !== false) restoreNativeCallbackResultPackets(ast, decoded.module, reconstructionModule);
+      if (options.recoverInlinedFunctions !== false) restoreNativeGuardedRecursiveCalls(ast, decoded.module, reconstructionModule);
+      if (options.recoverInlinedFunctions !== false) restoreNativeSharedClosureFactories(ast, decoded.module, reconstructionModule);
+    }
     const validation = validateAst(ast);
     for (const failure of validation) {
       diagnostics.error(failure.code, failure.message);
@@ -404,7 +446,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     const printOptions: PrintOptions = {nativeLinePrefix:options.nativeLinePrefix,indent: options.indent ?? 4, unicodeStrings: options.unicodeStrings,
       upvalueComments: options.upvalueComments, functionLineComments: options.functionLineComments, preferConst: options.preferConst,
       interpolatedStrings: options.interpolatedStrings};
-    if (options.typeAnnotations !== "off") preserveNativeCapturedLocals(ast, decoded.module);
+    if (options.typeAnnotations !== "off") preserveNativeCapturedLocals(ast, decoded.module, reconstructionModule);
     const printedSource = printLuau(ast, printOptions);
     const source = factories.requiresOptimization2 ? `--!optimize 2\n${printedSource}` : printedSource;
     // Opt-in metadata comments are deliberate. Still verify the same AST with
