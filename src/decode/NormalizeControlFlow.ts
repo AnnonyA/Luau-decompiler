@@ -2587,7 +2587,7 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
          x.opcode!==Opcode.JUMPIFEQ && x.opcode!==Opcode.JUMPIFNOTEQ &&
          x.opcode!==Opcode.JUMPIFLT && x.opcode!==Opcode.JUMPIFNOTLT &&
          x.opcode!==Opcode.JUMPIFLE && x.opcode!==Opcode.JUMPIFNOTLE &&
-         x.opcode!==Opcode.JUMPXEQKN) ||
+         x.opcode!==Opcode.JUMPXEQKN && x.opcode!==Opcode.JUMPXEQKS) ||
         x.opcode!==y.opcode || x.a!==y.a || x.aux!==y.aux) return false;
     const xYes=skip(index.get(x.jumpTarget!)),yYes=skip(index.get(y.jumpTarget!));
     const xNo=skip(left+1),yNo=skip(right+1);
