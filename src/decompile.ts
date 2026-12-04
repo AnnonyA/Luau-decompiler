@@ -20,6 +20,7 @@ import { recoverNativeExportFieldDeclaration } from "./reconstruct/NativeExportF
 import { recoverNativeClosureCallRecords } from "./reconstruct/NativeClosureCallRecords.js";
 import { recoverNativeScopedFlagNames } from "./reconstruct/NativeScopedFlagNames.js";
 import { recoverNativeStableGuardLadders } from "./reconstruct/NativeStableGuardLadders.js";
+import { recoverNativeTerminalTails } from "./reconstruct/NativeTerminalTails.js";
 import {recoverTerminalFallbackLadders} from "./reconstruct/TerminalFallbackLadders.js";
 import { recoverNativeSharedCallTails } from "./reconstruct/NativeSharedCallTails.js";
 import { recoverNativePrivateTemplateRecords } from "./reconstruct/NativePrivateTemplateRecords.js";
@@ -395,7 +396,10 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (preserveCasing) ast = recoverDeclaredContractFormalNames(ast, reconstructionModule, decoded.module, debugNames);
     if (preserveCasing) ast = recoverArrayConsumerNames(ast, debugNames);
     if (!options.typeAnnotations || options.typeAnnotations === "useful") ast = reconcileWrittenLocalTypes(ast);
-    if (options.ifExpressions !== false) ast = recoverTerminalFallbackLadders(ast);
+    if (options.ifExpressions !== false) {
+      ast = recoverTerminalFallbackLadders(ast);
+      recoverNativeTerminalTails(ast);
+    }
     if (options.recoverInlinedFunctions !== false) {
       reuseFreshClosureFactories(ast,reconstructionModule);
       restoreNativeClosureTuples(ast,reconstructionModule);
