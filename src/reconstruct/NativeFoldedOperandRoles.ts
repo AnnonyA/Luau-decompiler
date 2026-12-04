@@ -5,17 +5,19 @@ import type {DecodedInstruction} from "../decode/DecodedInstruction.js";
 import type {BytecodeModule, Prototype} from "../decode/Prototype.js";
 import {nativeUpvalueTypes} from "./NativeFormalTypes.js";
 
-function numberAt(proto:Prototype, insn:DecodedInstruction|undefined):number|undefined {
+type Scalar=number|string;
+function scalarAt(proto:Prototype, insn:DecodedInstruction|undefined):Scalar|undefined {
   if (insn?.opcode === Opcode.LOADN) return insn.d;
   if (insn?.opcode !== Opcode.LOADK && insn?.opcode !== Opcode.LOADKX && insn?.opcode !== Opcode.JUMPXEQKN) return;
   const value = proto.constants[insn.constantIndex ?? -1];
+  if (value?.kind==="string") return value.value;
   return value?.kind === "number" && Number.isFinite(value.value) ? value.value : undefined;
 }
 type Fn = FunctionDeclaration|FunctionExpression;
 type Site = {proto:Prototype; closure:DecodedInstruction; index:number; child:Prototype};
-type RootNumber = {name:string; value:number; startPc:number; endPc:number; register:number; position:number};
+type RootScalar = {name:string; value:Scalar; startPc:number; endPc:number; register:number; position:number};
 
-/** Replace only native-proven use sites of optimized, immutable numeric captures.
+/** Replace only native-proven use sites of optimized, immutable scalar captures.
  * The source name, value and register come from independent original metadata;
  * equality and scalar-argument roles come from the original instruction stream. */
 export function restoreNativeFoldedOperandRoles(ast:Chunk, raw:BytecodeModule, normalized:BytecodeModule):Chunk {
@@ -29,7 +31,7 @@ export function restoreNativeFoldedOperandRoles(ast:Chunk, raw:BytecodeModule, n
     const types=nativeUpvalueTypes(proto,raw.typesVersion);
     if (!types || types.length!==proto.numUpvalues) continue;
     const unused=new Set<number>();
-    for (let i=0;i<types.length;i++) if (types[i]===2 && rootedNames.has(proto.upvalueNames[i]!)) unused.add(i);
+    for (let i=0;i<types.length;i++) if ((types[i]===2||types[i]===3) && rootedNames.has(proto.upvalueNames[i]!)) unused.add(i);
     if (!unused.size) continue;
     for (const i of proto.instructions) {
       if (i.opcode===Opcode.GETUPVAL || i.opcode===Opcode.SETUPVAL) unused.delete(i.b);
@@ -77,22 +79,23 @@ export function restoreNativeFoldedOperandRoles(ast:Chunk, raw:BytecodeModule, n
     const found=scopeByName.get(scope.name);
     if (found) found.push(scope); else scopeByName.set(scope.name,[scope]);
   }
-  const numbers=new Map<string,RootNumber>();
+  const scalars=new Map<string,RootScalar>();
   for (const b of bindings) {
     if (b.scope!==root || names.get(b.name)!==1 || b.writes.length || b.declaration.kind!=="local" ||
         b.declarationIndex===undefined) continue;
     const decl=b.declaration, at=b.declarationIndex, position=positions.get(decl);
     if (position===undefined || decl.names.length!==decl.values.length) continue;
     const init=decl.values[at], def=decl.slotDefinitions?.[at]??(decl.names.length===1?decl.definition:undefined);
-    if (init?.kind!=="literal" || typeof init.value!=="number" || def?.prototypeId!==main.id || def.debugName!==b.name) continue;
+    if (init?.kind!=="literal" || (typeof init.value!=="number"&&typeof init.value!=="string") ||
+        def?.prototypeId!==main.id || def.debugName!==b.name) continue;
     const writerIndex=rawIndex(main,def.pc), writer=writerIndex===undefined?undefined:main.instructions[writerIndex];
-    if (!writer || writer.a!==def.register || !Object.is(numberAt(main,writer),init.value)) continue;
+    if (!writer || writer.a!==def.register || !Object.is(scalarAt(main,writer),init.value)) continue;
     const scopes=(scopeByName.get(b.name)??[]).filter(s=>s.register===writer.a&&s.startPc===writer.pc+writer.width);
     if (scopes.length!==1) continue;
     const {startPc,endPc,register}=scopes[0]!;
-    numbers.set(b.name,{name:b.name,value:init.value,startPc,endPc,register,position});
+    scalars.set(b.name,{name:b.name,value:init.value,startPc,endPc,register,position});
   }
-  if (!numbers.size) return ast;
+  if (!scalars.size) return ast;
   const finalWrites=new Map<number,DecodedInstruction[]>();
   for (const writer of main.instructions) {
     const written=writer.defs.length?writer.defs:writer.capture?.type===CaptureType.REF?[writer.capture.source]:[];
@@ -101,22 +104,33 @@ export function restoreNativeFoldedOperandRoles(ast:Chunk, raw:BytecodeModule, n
       if (list) list.push(writer); else finalWrites.set(reg,[writer]);
     }
   }
-  type Folded = {n:RootNumber; slot:number};
+  type Folded = {n:RootScalar; slot:number};
   const replacements=new Map<object,object>();
+  const externalPath=(node:Expression):string[]|undefined=>{
+    const path:string[]=[];
+    let cursor=node;
+    for (let depth=0;depth<7;depth++) {
+      if (cursor.kind==="paren") {cursor=cursor.expression;continue;}
+      if (cursor.kind==="property") {path.unshift(cursor.name);cursor=cursor.object;continue;}
+      if (cursor.kind!=="identifier"||referenceIds.has(cursor)) return;
+      return [cursor.name,...path];
+    }
+  };
+  const scalarKey=(value:Scalar)=>typeof value==="string"?"s:"+value:"n:"+(Object.is(value,-0)?"-0":String(value));
   const apply=(fn:Fn, state:Site, topPc:number, topPosition:number)=>{
     const {proto,closure,index,child}=state;
     const slots=foldedSlots.get(child.id);
-    if (!slots) return;
+    const typeTags=slots&&nativeUpvalueTypes(child,raw.typesVersion);
+    if (!slots||!typeTags) return;
     const captures=proto.instructions.slice(index+1,index+1+child.numUpvalues);
     if (captures.length!==child.numUpvalues || captures.some(c=>c.opcode!==Opcode.CAPTURE)) return;
     const byValue=new Map<string,Folded[]>();
-    const key=(n:number)=>Object.is(n,-0)?"-0":String(n);
     const packet=new Map<number,DecodedInstruction>();
     let packetStart=closure.pc;
     if (proto!==main) {
       for (let j=index-1;j>=0&&index-j<=8;j--) {
         const i=proto.instructions[j]!;
-        if (numberAt(proto,i)===undefined || i.defs.length!==1 || packet.has(i.a)) break;
+        if (scalarAt(proto,i)===undefined || i.defs.length!==1 || packet.has(i.a)) break;
         packet.set(i.a,i);
         packetStart=i.pc;
       }
@@ -124,11 +138,11 @@ export function restoreNativeFoldedOperandRoles(ast:Chunk, raw:BytecodeModule, n
           i.jumpTarget>packetStart && i.jumpTarget<=closure.pc)) return;
     }
     for (const slot of slots) {
-      const cap=captures[slot]?.capture, n=numbers.get(child.upvalueNames[slot]!);
-      if (!n || cap?.type!==CaptureType.VAL || n.position>=topPosition || n.startPc>topPc || topPc>=n.endPc ||
+      const cap=captures[slot]?.capture, n=scalars.get(child.upvalueNames[slot]!);
+      if (!n || (typeof n.value==="string"?3:2)!==typeTags[slot] || cap?.type!==CaptureType.VAL || n.position>=topPosition || n.startPc>topPc || topPc>=n.endPc ||
           finalWrites.get(n.register)?.some(i=>i.pc>=n.startPc&&i.pc<n.endPc)) continue;
-      if (proto===main ? cap.source!==n.register : !Object.is(numberAt(proto,packet.get(cap.source)),n.value)) continue;
-      const value=key(n.value), list=byValue.get(value), folded={n,slot};
+      if (proto===main ? cap.source!==n.register : !Object.is(scalarAt(proto,packet.get(cap.source)),n.value)) continue;
+      const value=scalarKey(n.value), list=byValue.get(value), folded={n,slot};
       if (list) list.push(folded); else byValue.set(value,[folded]);
     }
     if (!byValue.size) return;
@@ -138,6 +152,13 @@ export function restoreNativeFoldedOperandRoles(ast:Chunk, raw:BytecodeModule, n
     for (const [id,binding] of bindings.entries())
       if (binding.declaration===fn && binding.declarationIndex!==undefined)
         parameterBindings.set(binding.declarationIndex,id);
+    const registerUse=(operand:Extract<Expression,{kind:"literal"}>,role:string)=>{
+      if (typeof operand.value!=="number"&&typeof operand.value!=="string") return;
+      const matches=byValue.get(scalarKey(operand.value));
+      if (matches?.length!==1) return;
+      const slot=matches[0]!.slot, previous=uses.get(slot), use={operand,role};
+      if (previous) previous.push(use); else uses.set(slot,[use]);
+    };
     const stack:unknown[]=[fn.body];
     let budget=48000;
     while (stack.length) {
@@ -146,33 +167,44 @@ export function restoreNativeFoldedOperandRoles(ast:Chunk, raw:BytecodeModule, n
       if (!node||typeof node!=="object") continue;
       const e=node as Expression;
       if (e.kind==="function-expr"||(node as Fn).kind==="function-decl") continue;
-      let operand:Expression|undefined, role:string|undefined;
       if (e.kind==="binary" && (e.op==="=="||e.op==="~=") && e.right.kind==="literal" && e.right.nativeNumberTestSite?.ownerProtoId===child.id) {
         const i=rawIndex(child,e.right.nativeNumberTestSite.pc), insn=i===undefined?undefined:child.instructions[i];
         if (insn?.opcode===Opcode.JUMPXEQKN && insn.a<child.numParams && e.left.kind==="identifier" &&
             parameterBindings.has(insn.a) && referenceIds.get(e.left)===parameterBindings.get(insn.a) &&
-            typeof e.right.value==="number" &&
-            Object.is(numberAt(child,insn),e.right.value)) {
-          operand=e.right;
-          role="parameter:"+insn.a;
+            typeof e.right.value==="number" && Object.is(scalarAt(child,insn),e.right.value)) {
+          registerUse(e.right,"parameter:"+insn.a);
         }
-      } else if (e.kind==="call" && e.evaluation?.ownerProtoId===child.id && e.args.length===1 &&
-                 e.callee.kind==="identifier" && referenceIds.has(e.callee)) {
-        const arg=e.args[0]!, p=e.evaluation.operandPcs[1];
-        const lp=p===undefined?undefined:originalPc(child.id,p), cp=originalPc(child.id,e.evaluation.pc);
-        const li=lp===undefined?undefined:rawIndex(child,lp), ci=cp===undefined?undefined:rawIndex(child,cp);
-        const load=li===undefined?undefined:child.instructions[li], call=ci===undefined?undefined:child.instructions[ci];
-        if (load && call?.opcode===Opcode.CALL && call.call?.argumentCount===1 && load.a===call.a+1 &&
-            arg.kind==="literal" && typeof arg.value==="number" && Object.is(numberAt(child,load),arg.value)) {
-          operand=arg;
-          role="scalar-call:"+referenceIds.get(e.callee);
-        }
-      }
-      if (operand?.kind==="literal" && typeof operand.value==="number" && role) {
-        const matches=byValue.get(key(operand.value));
-        if (matches?.length===1) {
-          const slot=matches[0]!.slot, previous=uses.get(slot), use={operand,role};
-          if (previous) previous.push(use); else uses.set(slot,[use]);
+      } else if (e.kind==="call" && e.evaluation?.ownerProtoId===child.id && e.args.length>0 && e.args.length<=24) {
+        const at=(pc:number|undefined)=>{
+          const rawPc=pc===undefined?undefined:originalPc(child.id,pc);
+          const i=rawPc===undefined?undefined:rawIndex(child,rawPc);
+          return i===undefined?undefined:child.instructions[i];
+        };
+        const call=at(e.evaluation.pc);
+        if (call?.opcode===Opcode.CALL && call.call &&
+            (call.call.argumentCount===e.args.length||call.call.argumentCount==="multret")) {
+          const calleeId=e.callee.kind==="identifier"?referenceIds.get(e.callee):undefined;
+          const base=at(e.evaluation.operandPcs[0]);
+          const encodedPath=base?.opcode===Opcode.GETIMPORT?child.constants[base.constantIndex??-1]:undefined;
+          const imported=encodedPath?.kind==="import"?externalPath(e.callee):undefined;
+          const matches=encodedPath?.kind==="import"&&imported?.length===encodedPath.path.length&&
+            imported.every((part,i)=>part===encodedPath.path[i]);
+          const identity=calleeId!==undefined?"binding:"+calleeId:matches?"import:"+JSON.stringify(imported):undefined;
+          const dynamic=call.call.argumentCount==="multret";
+          const tail=dynamic?at(e.evaluation.operandPcs[e.args.length]):undefined;
+          const hasProvedTail=tail!==undefined&&tail.a===call.a+e.args.length &&
+            (tail.opcode===Opcode.GETVARARGS&&tail.b===0 || tail.opcode===Opcode.CALL&&tail.c===0);
+          if (identity!==undefined&&(!dynamic||hasProvedTail)) for (const [index,arg] of e.args.entries()) {
+            // The fixed prefix precedes a separately proved dynamic producer.
+            // Never rewrite the final actual expression of that dynamic tail.
+            if (dynamic&&index===e.args.length-1) continue;
+            if (arg.kind!=="literal"||typeof arg.value!=="string"&&typeof arg.value!=="number"||
+                typeof arg.value==="number"&&(calleeId===undefined||e.args.length!==1||call.call.argumentCount!==1)) continue;
+            const load=at(e.evaluation.operandPcs[index+1]);
+            if (load&&(load.opcode===Opcode.LOADK||load.opcode===Opcode.LOADKX||load.opcode===Opcode.LOADN)&&
+                load.a===call.a+index+1&&load.pc<call.pc&&Object.is(scalarAt(child,load),arg.value))
+              registerUse(arg,"scalar-call:"+identity+":"+index);
+          }
         }
       }
       for (const child of Object.values(node)) stack.push(child);

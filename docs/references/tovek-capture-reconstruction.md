@@ -329,3 +329,12 @@ terminal children of the same native guard, the earlier child has no
 captures, and the later child retains typed captures. The renderer then
 keeps both arms explicitly scoped, without moving or duplicating their
 arguments, callbacks, assignments, or return expressions.
+
+Folded string arguments use the same independent root capture proof. A
+string argument is reconstructed only at its native LOADK/LOADKX operand
+definition for a proved fixed position of a lexical or native import call.
+An open result packet may follow the fixed prefix only when the raw
+CALL/GETVARARGS producer occupies exactly the final argument slot; that
+producer and its arity remain unchanged. The renderer does not equate
+dynamic properties with an import or invent associations for different
+roles or identical source constants.
