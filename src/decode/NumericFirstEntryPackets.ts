@@ -1,0 +1,193 @@
+import {buildControlFlowGraph} from "../cfg/ControlFlowGraph.js";
+import {computeDominators} from "../cfg/Dominators.js";
+import {findNaturalLoops,type NaturalLoop} from "../cfg/NaturalLoops.js";
+import {decodeCodeStream,type DecodedInstruction} from "./DecodedInstruction.js";
+import {successors} from "./InstructionEdges.js";
+import {CaptureType,encodeAd,isFastCall,Opcode} from "./Opcode.js";
+import type {Prototype} from "./Prototype.js";
+
+/** A numeric loop's first trip can have a copied register setup before the
+ * same lookup/arithmetic as the normal step. Keep the real native latch;
+ * route only the first body entrance through its proved common packet. */
+export function shareNumericFirstEntryPackets(proto:Prototype):Prototype {
+  const ops=proto.instructions;
+  if(proto.locals.length||proto.feedback.length||ops.length>4096)return proto;
+  const latches=ops.filter(i=>i.opcode===Opcode.FORNLOOP);
+  if(!latches.length)return proto;
+  const preps=ops.flatMap((prep,n)=>{
+    const step=ops[n-1];
+    if(prep.opcode!==Opcode.FORNPREP||!step||step.a!==prep.a+1)return [];
+    const k=step.constantIndex===undefined?undefined:proto.constants[step.constantIndex];
+    const signed=step.opcode===Opcode.LOADN?step.d:step.opcode===Opcode.LOADK&&k?.kind==="number"?k.value:undefined;
+    return signed!==undefined&&Number.isFinite(signed)&&(signed<0||signed===1)?[{prep,step,signed}]:[];
+  });
+  if(!preps.length)return proto;
+  const index=new Map(ops.map((i,n)=>[i.pc,n]));
+  const get=(pc:number|undefined)=>pc===undefined?undefined:ops[index.get(pc)??-1];
+  const next=(i:DecodedInstruction)=>ops[index.get(i.pc)!+1]?.pc;
+  const pinned=new Set<number>(),targets=new Set<number>();
+  const refs=new Set(ops.flatMap(i=>i.capture?.type===CaptureType.REF?[i.capture.source]:[]));
+  for(const i of ops){
+    if(i.jumpTarget===undefined)continue;
+    targets.add(i.jumpTarget);
+    if(!isFastCall(i.opcode)&&i.opcode!==Opcode.FINCONSTRUCT&&!(i.opcode===Opcode.LOADB&&i.c!==0))continue;
+    for(let pc=i.pc+1;pc<i.jumpTarget;pc++)pinned.add(pc);
+  }
+  const through=(pc:number|undefined)=>{
+    for(let i=0;i<8;i++){
+      const op=get(pc);
+      if(!op||pinned.has(op.pc))return undefined;
+      if(op.opcode===Opcode.JUMP)pc=op.jumpTarget;
+      else if(op.opcode===Opcode.NOP)pc=next(op);
+      else return op.pc;
+    }
+    return undefined;
+  };
+  const base=Array.from({length:proto.maxStackSize},(_,n)=>"r"+n);
+  const sameSnapshot=(a:string[],b:string[],slots:Iterable<number>)=>{
+    for(const r of slots)if(a[r]!==b[r])return false;
+    return true;
+  };
+  const noRead=(from:number,slot:number,correlate:boolean)=>{
+    const todo:Array<[number,Map<number,boolean>]>=[[from,new Map()]],seen=new Set<string>();
+    for(let k=0;k<todo.length;k++){
+      const [pc,known]=todo[k]!;
+      const key=pc+":"+[...known].sort(([a],[b])=>a-b).map(([r,v])=>r+":"+Number(v)).join(",");
+      if(seen.has(key))continue;
+      if(seen.size>=180)return false;
+      seen.add(key);
+      const i=get(pc);
+      if(!i||i.uses.includes(slot)||i.opcode===Opcode.FASTCALL||i.opcode===Opcode.FASTPCALL)return false;
+      const openConsumer=(i.call?.argumentCount==="multret"||i.opcode===Opcode.RETURN&&i.b===0)&&slot>=i.a||
+        i.opcode===Opcode.SETLIST&&i.c===0&&slot>=i.b;
+      if(openConsumer){
+        const prev=ops[index.get(i.pc)!-1];
+        if(targets.has(i.pc)||!prev||next(prev)!==pc||slot<prev.a||
+          !(prev.call?.resultCount==="multret"||prev.opcode===Opcode.GETVARARGS&&prev.b===0))return false;
+      }
+      if(i.defs.includes(slot)&&i.jumpTarget===undefined&&i.call?.resultCount!=="multret"&&
+         !(i.opcode===Opcode.GETVARARGS&&i.b===0))continue;
+      const follow=next(i);
+      if(correlate&&!refs.has(i.a)&&(i.opcode===Opcode.JUMPIF||i.opcode===Opcode.JUMPIFNOT)&&i.jumpTarget!==undefined&&follow!==undefined){
+        for(const [d,t] of [[i.jumpTarget,i.opcode===Opcode.JUMPIF],[follow,i.opcode===Opcode.JUMPIFNOT]] as const){
+          if(known.has(i.a)&&known.get(i.a)!==t)continue;
+          todo.push([d,new Map([...known,[i.a,t]])]);
+        }
+        continue;
+      }
+      const stable=new Map(known);
+      for(const r of i.defs)stable.delete(r);
+      if(i.call?.resultCount==="multret"||i.opcode===Opcode.GETVARARGS&&i.b===0){
+        for(const r of stable.keys())if(r>=i.a)stable.delete(r);
+      }
+      for(const d of successors(i,follow))todo.push([d,stable]);
+      if(isFastCall(i.opcode)&&i.jumpTarget!==undefined)todo.push([i.jumpTarget,new Map()]);
+    }
+    return true;
+  };
+  type Event={key:string;state:string[]};
+  type Snap={state:string[];event:Event|undefined};
+  const address=(i:DecodedInstruction)=>i.constantIndex===undefined?'':':'+i.constantIndex;
+  type Captured = {counter:number;close:DecodedInstruction};
+  const search=(origin:number,facts:Map<string,boolean>,captured:Captured|undefined)=>{
+    const state=base.slice(), states=new Map<number,Snap>();
+    let at:number|undefined=origin,event:Event|undefined;
+    for(let steps=0;steps<23&&at!==undefined;steps++){
+      const i=get(at);
+      if(!i||states.has(at)||pinned.has(at))break;
+      states.set(at,{state:state.slice(),event});
+      let following=next(i);
+      if(i.opcode===Opcode.JUMP)following=i.jumpTarget;
+      else if(i.opcode===Opcode.NOP){}
+      else if(i.opcode===Opcode.MOVE)state[i.a]=state[i.b]!;
+      else if(i.opcode===Opcode.LOADN)state[i.a]='n'+i.d;
+      else if(i.opcode===Opcode.LOADK){
+        const k=i.constantIndex===undefined?undefined:proto.constants[i.constantIndex];
+        state[i.a]=k?.kind==="number"&&Number.isFinite(k.value)&&!Object.is(k.value,-0)?'n'+k.value:'k'+i.constantIndex;
+      }else if(i.opcode===Opcode.JUMPIF||i.opcode===Opcode.JUMPIFNOT){
+        const v=state[i.a]!;
+        const truth=v.startsWith('n')?true:facts.get(v);
+        if(truth===undefined)return base.includes(v)?{states,split:v}:{states};
+        if((i.opcode===Opcode.JUMPIF)===truth)following=i.jumpTarget;
+      }else if(!event&&(captured ? i.opcode===Opcode.MUL && i.b===captured.counter && state[i.b]===base[captured.counter] &&
+        state[i.c]?.startsWith("n") : i.opcode===Opcode.GETTABLE||i.opcode===Opcode.GETTABLEKS)){
+        event={key:[i.opcode,...i.uses.map(r=>state[r])].join(":")+address(i),state:state.slice()};
+        // A lookup metamethod can mutate an already open
+        // cell. An old copy must not be confused with a later read of it.
+        if(!captured)for(const slot of refs)state[slot]="after:"+state[slot];
+        state[i.a]="result";
+      }else break; // never cross a VM poll, allocation, closure, or call
+      at=following;
+    }
+    return {states};
+  };
+  const prove=(a:number,b:number,captured?:Captured)=>{
+    const todo:Array<Map<string,boolean>>=[new Map()];
+    for(let k=0;k<todo.length;k++){
+      if(k>=7)return false;
+      const f=todo[k]!,left=search(a,f,captured),right=search(b,f,captured);
+      // If both reached a common address, the remaining packet is identical
+      // native code, not another guessed source-equivalent branch.
+      const common=[...left.states.keys()].find(pc=>right.states.has(pc)&&left.states.get(pc)?.event&&right.states.get(pc)?.event);
+      if(common===undefined){
+        const s=left.split??right.split;
+        if(!s||f.has(s))return false;
+        todo.push(new Map([...f,[s,true]]),new Map([...f,[s,false]]));continue;
+      }
+      const l=left.states.get(common)!,r=right.states.get(common)!;
+      if(captured){
+        // The first numeric product is captured from the same fresh
+        // physical cell; the actual loop step must detach it on each trip.
+        const closure=get(common);
+        if(closure?.opcode!==Opcode.NEWCLOSURE)return false;
+        const owner=index.get(common)!+1;
+        let seenCell=false;
+        for(let j=owner;j<ops.length&&ops[j]!.opcode===Opcode.CAPTURE;j++){
+          const c=ops[j]!.capture;
+          if(c?.type===CaptureType.REF&&c.source>=captured.close.a&&l.state[c.source]==="result"&&r.state[c.source]==="result")
+            seenCell=true;
+        }
+        if(!seenCell)return false;
+      }
+      if(l.event!.key!==r.event!.key||!sameSnapshot(l.event!.state,r.event!.state,refs))return false;
+      for(let j=0;j<base.length;j++){
+        if(l.state[j]!==r.state[j]&&(refs.has(j)||!noRead(common,j,!!captured)))return false;
+      }
+    }
+    return true;
+  };
+  const cfg=buildControlFlowGraph(proto);
+  let dom:ReturnType<typeof computeDominators>|undefined, loops:NaturalLoop[]|undefined;
+  for(const {prep,step,signed} of preps){
+    if(cfg.blockOfPc.get(step.pc)!==cfg.blockOfPc.get(prep.pc))continue;
+    const cold=next(prep), exit=through(prep.jumpTarget), opener=get(cold);
+    if(cold===undefined||exit===undefined||!opener||opener.width!==1||pinned.has(cold)||targets.has(cold))continue;
+    const id=cfg.blockOfPc.get(cold), block=id===undefined?undefined:cfg.blocks[id];
+    if(!block||block.startPc!==cold||block.predecessors.length!==1||block.predecessors[0]!==cfg.blockOfPc.get(prep.pc))continue;
+    const matching=latches.filter(i=>i.a===prep.a&&through(next(i))===exit);
+    if(matching.length!==1)continue;
+    const latch=matching[0]!, hot=latch.jumpTarget;
+    if(hot===undefined||hot===cold||hot===exit||!get(hot)||pinned.has(hot))continue;
+    const hotBlock=cfg.blockOfPc.get(hot), latchBlock=cfg.blockOfPc.get(latch.pc);
+    if(hotBlock===undefined||latchBlock===undefined||hotBlock===latchBlock)continue;
+    dom??=computeDominators(cfg);
+    if(dom.dominates(hotBlock,latchBlock))continue;
+    let captured:Captured|undefined;
+    if(signed>0){
+      const close=ops[index.get(latch.pc)!-1];
+      const prepBlock=cfg.blockOfPc.get(prep.pc);
+      if(close?.opcode!==Opcode.CLOSEUPVALS||cfg.blockOfPc.get(close.pc)!==latchBlock||prepBlock===undefined)continue;
+      loops??=findNaturalLoops(cfg,dom);
+      if(!loops.some(l=>l.kind==="generic-for"&&l.blocks.includes(prepBlock)&&l.blocks.includes(hotBlock)&&l.blocks.includes(latchBlock)))continue;
+      captured={counter:prep.a+2,close};
+    }
+    if(!prove(cold,hot,captured))continue;
+    const delta=hot-cold-1;
+    if(delta<-32768||delta>32767)continue;
+    const code=proto.code.slice();code[cold]=encodeAd(Opcode.JUMP,0,delta);
+    const instructions=decodeCodeStream(code,proto.constants.length);
+    for(const [i,op] of instructions.entries())op.originalPc=ops[i]!.originalPc??ops[i]!.pc;
+    return {...proto,code,instructions};
+  }
+  return proto;
+}

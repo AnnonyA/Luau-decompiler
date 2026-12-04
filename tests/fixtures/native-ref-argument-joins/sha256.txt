@@ -1,0 +1,2 @@
+d86668b8c8412a56fd925eb4d7208c4eb8f235a800c0072142d08f49dbb4bfc7  closed-cell.luauc
+ece8194405034a2337d97fa383bff26d3b032acc252ab3fa3bc72096ed056219  evaluation-order.luauc
