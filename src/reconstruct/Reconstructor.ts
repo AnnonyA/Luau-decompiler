@@ -4528,6 +4528,11 @@ class SourceBuilder {
         break;
       case Opcode.CONCAT: {
         let expr: Expression = this.readRegister(insn.c, insn);
+        // The compiler flattens an unparenthesized right-side concat into
+        // this packet. The terminal input of a distinct CONCAT has already
+        // produced its value, and must remain a separate ordered operation.
+        if (insn.b < insn.c && expr.kind === "binary" && expr.op === "..")
+          expr = { kind: "paren", expression: expr };
         for (let register = insn.c - 1; register >= insn.b; register--) {
           expr = { kind: "binary", op: "..", left: this.readRegister(register, insn), right: expr };
         }
