@@ -1,0 +1,84 @@
+name: Rosetta 6 matching lookup Matrix
+
+on:
+  push:
+    branches: [bench/rosetta6-matching-lookup-loop-guards]
+
+permissions:
+  contents: read
+
+env:
+  ENGINE_REV: b3e649b4002f371c2b1e90e8d67ea06f4d975853
+  ENGINE_TREE: 0d0279210e2291b2cc62029265455ee813aae59b
+  ROSETTA_REV: cfbdabca80a74b7742aa39bd62483c5b6075c5ac
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout measured LUVEX engine
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ENGINE_REV }}
+          path: engine
+          persist-credentials: false
+      - name: Checkout pinned stock Rosetta
+        uses: actions/checkout@v4
+        with:
+          repository: Scrensayol/rosetta
+          ref: ${{ env.ROSETTA_REV }}
+          path: rosetta
+          persist-credentials: false
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: engine/package-lock.json
+      - name: Build LUVEX
+        working-directory: engine
+        run: npm ci && npm run build
+      - name: Use pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.0'
+      - name: Build benchmark and official Matrix compiler pins
+        working-directory: rosetta
+        run: |
+          cargo build --release --locked
+          ./compilers/build.sh 0.3.8+luau545 0.8.0+luau609 0.9.0+luau624 0.12.3+luau663 0.17.0+luau701
+      - name: Measure complete stock Matrix
+        working-directory: rosetta
+        shell: bash
+        env:
+          RAYON_NUM_THREADS: '9'
+        run: |
+          set -euo pipefail
+          export ANNONYA_DIR="$GITHUB_WORKSPACE/engine"
+          out="$GITHUB_WORKSPACE/results"
+          mkdir -p "$out"
+          test "$(git -C "$ANNONYA_DIR" rev-parse HEAD)" = "$ENGINE_REV"
+          test "$(git -C "$ANNONYA_DIR" rev-parse HEAD^{tree})" = "$ENGINE_TREE"
+          test "$(git rev-parse HEAD)" = "$ROSETTA_REV"
+          printf '%s  %s\n' 61602d3f2728a41fa760f86de4e311ccf53d3c820d23395b9c6f64862e0a7551 adapters/annonya.sh | sha256sum -c -
+          {
+            printf 'Rosetta %s\nEngine %s\nEngine tree %s\n' "$ROSETTA_REV" "$ENGINE_REV" "$ENGINE_TREE"
+            sha256sum adapters/annonya.sh target/release/rosetta compilers/bin/luauc-*
+          } >"$out/provenance.txt"
+          rc=0
+          target/release/rosetta bench --tier matrix --decompiler 'luvex=./adapters/annonya.sh {}' \
+            --version "luvex=$ENGINE_REV" --gallery --out "$out" >"$out/bench.log" 2>&1 || rc=$?
+          cat "$out/bench.log"
+          printf '%s\n' "$rc" >"$out/bench.exit"
+          [[ "$rc" == 0 || "$rc" == 2 ]]
+          (cd "$out"; sha256sum luvex-matrix.json >report.sha256)
+          jq -e --arg engine "$ENGINE_REV" '.decompiler.version==$engine and .suite.name=="rosetta-6" and .suite.tier=="matrix" and .suite.hash=="251c7ebc53c8ca04" and .score.passed==.totals.pass' "$out/luvex-matrix.json"
+      - name: Preserve raw Matrix reports and provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rosetta6-matching-lookup-matrix
+          path: results/
+          retention-days: 30
+          if-no-files-found: warn
