@@ -38,7 +38,7 @@ export interface PrintOptions {
 export function printLuau(ast: Chunk, options: PrintOptions = {}): string {
   const bindings = analyzePrinterBindings(ast.body, options.preferConst ?? false, options.upvalueComments ?? false);
   const printer = new Printer(options, bindings, analyzeCallBoundaries(ast.body));
-  printer.printBlock(ast.body, false);
+  printer.printBlock(ast.body, false, true);
   return printer.finish();
 }
 
@@ -62,11 +62,14 @@ class Printer {
     return `${this.lines.join("\n")}\n`;
   }
 
-  printBlock(body: Block, wrap: boolean): void {
+  printBlock(body: Block, wrap: boolean, root = false): void {
     if (wrap) {
       this.indentLevel += 1;
     }
     let previous:Statement|undefined;
+    const keepLines = root && !this.options.functionLineComments && !this.options.upvalueComments;
+    const anchors: Array<{line:number; owner:number; index:number}> = [];
+    const compactable = new Set<number>();
     for (const statement of body.statements) {
       if (this.indentLevel === 0 && previous && topLevelBoundary(previous,statement)) this.pendingBlank = true;
       const before=this.lines.length;
@@ -75,12 +78,72 @@ class Printer {
           !this.options.upvalueComments && this.canShareNativeLine(previous,statement) &&
           !this.lines[before]!.includes("\n")) {
         this.lines[before-1] = this.lines[before-1]!.replace(/;$/u,"") + "; " + this.lines.pop()!.trimStart();
+      } else if (keepLines) {
+        const index = this.lines[before] === "" ? before + 1 : before;
+        const line = nativeCallbackLine(statement);
+        if (line) anchors.push({...line,index});
+        if (this.lines.length === index + 1 && isPortableLocal(statement) && !this.lines[index]!.includes("\n"))
+          compactable.add(index);
       }
       previous=statement;
     }
+    if (keepLines && anchors.length >= 3) this.alignNativeCallbackLines(anchors,compactable);
     if (wrap) {
       this.indentLevel -= 1;
     }
+  }
+
+  /** Preserve relative native lines of adjacent callback invocations. Only
+   * edit statement boundaries, never literal or argument text. Existing
+   * neutral locals can share the call's line when the compiler split one
+   * original source line into more than one reconstructed declaration. */
+  private alignNativeCallbackLines(
+    anchors: ReadonlyArray<{line:number; owner:number; index:number}>,
+    compactable: ReadonlySet<number>,
+  ): void {
+    const offset = [0];
+    for (const line of this.lines) {
+      let width = 1;
+      for (const ch of line) if (ch === "\n") width++;
+      offset.push(offset.at(-1)! + width);
+    }
+    const insert = new Map<number,number>(), remove = new Set<number>(), prefix = new Map<number,string>();
+    let budget = 72;
+    for (let i=1;i<anchors.length && budget>0;i++) {
+      const last=anchors[i-1]!, next=anchors[i]!;
+      const span=next.line-last.line, rendered=offset[next.index]!-offset[last.index]!;
+      if (last.owner!==next.owner || span<=0 || span>48 || rendered<=0) continue;
+      const delta=span-rendered;
+      if (!delta || Math.abs(delta)>Math.min(10,budget)) continue;
+      if (delta>0) {
+        insert.set(next.index,delta); budget-=delta;
+        continue;
+      }
+      const blanks:number[]=[];
+      for (let j=next.index-1;j>last.index && blanks.length < -delta;j--)
+        if (this.lines[j] === "") blanks.push(j);
+      const pack = -delta-blanks.length;
+      let merged:string|undefined, at=next.index-1;
+      if (pack===1) {
+        while (blanks.includes(at)) at--;
+        const local=this.lines[at], first=this.lines[next.index]!.split("\n",1)[0]!;
+        if (at>last.index && compactable.has(at) && local && local.length+first.length<=120)
+          merged=`${local.replace(/;$/u,"")}; `;
+      }
+      if (pack!==0 && merged===undefined) continue;
+      for (const j of blanks) remove.add(j);
+      if (merged!==undefined) {remove.add(at);prefix.set(next.index,merged);}
+      budget+=delta;
+    }
+    if (!insert.size && !remove.size) return;
+    const layout:string[]=[];
+    for (let i=0;i<this.lines.length;i++) {
+      const gap=insert.get(i) ?? 0;
+      if (gap) layout.push(...Array<string>(gap).fill(""));
+      if (!remove.has(i)) layout.push((prefix.has(i)?prefix.get(i)!+this.lines[i]!.trimStart():this.lines[i]!));
+    }
+    this.lines.length=0;
+    for (const line of layout) this.lines.push(line);
   }
 
   private write(text: string, followsStatement = false): void {
@@ -177,11 +240,21 @@ class Printer {
       case "expression-stmt":
         this.write(this.expr(statement.expression), followsStatement);
         break;
-      case "do":
+      case "do": {
         this.write("do");
+        const header=this.lines.length-1;
         this.printBlock(statement.body, true);
+        const first=this.lines[header+1];
+        if (statement.generatedLifetimeScope && !this.options.functionLineComments && !this.options.upvalueComments &&
+            first && !first.includes("\n") && beginsNativeSingleLineCallback(statement.body.statements[0])) {
+          // The reconstructed scope saves registers, not a source line.
+          // Keep it without adding a line before the proved callback.
+          this.lines[header] += " " + first.trimStart();
+          this.lines.splice(header+1,1);
+        }
         this.write("end");
         break;
+      }
     }
   }
 
@@ -466,6 +539,31 @@ class Printer {
     const body = nested.lines.length === 0 ? "" : nested.lines.join("\n") + "\n";
     return body + this.unit.repeat(expressionLevel);
   }
+}
+
+function nativeCallbackLine(statement:Statement): {line:number; owner:number} | undefined {
+  const call = statement.kind==="expression-stmt" ? statement.expression : undefined;
+  if (call?.kind!=="call" || !call.evaluation || !Number.isSafeInteger(call.nativeSourceLine) ||
+      call.nativeSourceLine!<=0 || call.callee.kind!=="identifier") return;
+  const callbacks = call.args.filter(expr => expr.kind === "function-expr");
+  const callback = callbacks.length===1 ? callbacks[0] : undefined;
+  if (!callback?.creationSite || callback.creationSite.ownerProtoId!==call.evaluation.ownerProtoId ||
+      callback.line!==call.nativeSourceLine || callback.nativeLastBodyLine===undefined) return;
+  return {line:call.nativeSourceLine!,owner:call.evaluation.ownerProtoId};
+}
+
+function beginsNativeSingleLineCallback(statement:Statement|undefined): boolean {
+  const call=statement?.kind==="local" && statement.values.length===1 ? statement.values[0] :
+    statement?.kind==="expression-stmt" ? statement.expression : undefined;
+  if (call?.kind!=="call" || !call.evaluation || !Number.isSafeInteger(call.nativeSourceLine) || call.nativeSourceLine!<=0) return false;
+  const callbacks=call.args.filter(expr=>expr.kind==="function-expr");
+  return callbacks.length>0 && callbacks.every(fn=>fn.nativeSingleLineBody &&
+    fn.line===call.nativeSourceLine && fn.creationSite?.ownerProtoId===call.evaluation!.ownerProtoId);
+}
+
+function isPortableLocal(statement:Statement): boolean {
+  return statement.kind==="local" && statement.values.length>0 && statement.values.every(
+    value => value.kind==="literal" || (value.kind==="table" && value.fields.length===0));
 }
 
 /** Whitespace groups existing statements; it never sorts declarations or moves

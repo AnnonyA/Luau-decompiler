@@ -125,7 +125,7 @@ function closeCompletedIntervals(body: Block): void {
         // itself has fewer than the entry threshold. Each region is a strict
         // subset; initializer order and escaping bindings stay unchanged.
         closeCompletedIntervals(nested);
-        result.push({kind: 'do', body: nested});
+        result.push({kind: 'do', body: nested, generatedLifetimeScope: true});
         i = end;
         continue;
       }

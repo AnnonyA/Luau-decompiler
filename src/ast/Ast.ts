@@ -159,6 +159,8 @@ export interface ExpressionStatement {
 export interface DoStatement {
   kind: "do";
   body: Block;
+  /** Added solely to bound recovered locals, not an authored block line. */
+  generatedLifetimeScope?: true;
 }
 
 export type Expression =

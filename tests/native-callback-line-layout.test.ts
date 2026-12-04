@@ -1,0 +1,58 @@
+import {createHash} from "node:crypto";
+import {execFileSync} from "node:child_process";
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {expect,it} from "vitest";
+import {decompile} from "../src/decompile.js";
+
+const read = (f:string) => readFileSync(new URL("./fixtures/native-callback-line-layout/"+f,import.meta.url));
+
+it.each(["O0g1+l1","O1g2+l1"])("preserves one native error-line shift across adjacent callback calls (%s)",profile=>{
+  const file=profile+".luauc", bytes=read(file);
+  expect(createHash("sha256").update(bytes).digest("hex")).toBe(
+    read("sha256.txt").toString().split("\n").find(line=>line.endsWith("  "+file))?.split(" ")[0]);
+  const result=decompile(bytes,{opcodeEncoding:"official"});
+  if (!result.ok) throw Error(result.error);
+  expect(result.validation).toEqual([]);
+  const calls=(source:string)=>source.split("\n").flatMap((line,index)=>
+    /\"(?:first|middle|last)\", function\(/.test(line)?[index]:[]);
+  const actual=calls(result.source), originalSource=read("probe.luau").toString(), original=calls(originalSource);
+  expect(actual).toHaveLength(3);
+  expect(actual.map(i=>i-actual[0]!)).toEqual(original.map(i=>i-original[0]!));
+  expect(result.source).toMatch(/^local \w+ = \{\}; .*"last", function\(/m);
+  const vm=process.env.LUVEX_NATIVE_LUAU;
+  if (!vm) return;
+  const dir=mkdtempSync(join(tmpdir(),"luvex-callback-line-layout-"));
+  try {
+    const path=join(dir,"runner.luau");
+    const run=(source:string)=>{
+      writeFileSync(path,`assert(loadstring([====[\n${source}\n]====], "@prog"))()\n`);
+      return execFileSync(vm,[path],{encoding:"utf8"});
+    };
+    const want=run(originalSource), got=run(result.source), line=/prog:(\d+):/g;
+    expect(got.replace(line,"prog:?:")).toBe(want.replace(line,"prog:?:"));
+    const find=(text:string)=>Array.from(text.matchAll(line),group=>Number(group[1]));
+    const originalLines=find(want), renderedLines=find(got);
+    expect(originalLines).toHaveLength(3);
+    expect(renderedLines).toHaveLength(3);
+    expect(new Set(renderedLines.map((n,i)=>n-originalLines[i]!)).size).toBe(1);
+  } finally {rmSync(dir,{recursive:true,force:true});}
+});
+
+it.each(["generated", "authored", "different line"] as const)(
+  "does not charge a line for a generated lifetime wrapper around a proved callback (%s)", async kind=>{
+    const {block,chunk,ident,lit}=await import("../src/ast/Ast.js");
+    const {printLuau}=await import("../src/print/LuauPrinter.js");
+    const loop=chunk([{kind:"do", ...(kind!=="authored"?{generatedLifetimeScope:true as const}:{}),
+      body:block([{kind:"local",names:["status","message"],values:[{
+        kind:"call",callee:ident("pcall"),open:false,nativeSourceLine:9,
+        evaluation:{ownerProtoId:0,pc:2,operandPcs:[]},args:[{
+          kind:"function-expr",params:[],isVararg:false,
+          line:kind==="different line"?10:9,nativeSingleLineBody:true,nativeLastBodyLine:9,
+          creationSite:{ownerProtoId:0,pc:0},body:block([{kind:"return",values:[lit(14)]}]),
+        }],
+      }]}])}]);
+    expect(printLuau(loop).startsWith("do local status, message = pcall(")).toBe(kind==="generated");
+    expect(printLuau(loop,{functionLineComments:true})).toMatch(/^do\n    local status, message = pcall\(/u);
+  });
