@@ -313,6 +313,9 @@ class Printer {
           // Keep it without adding a line before the proved callback.
           this.lines[header] += " " + first.trimStart();
           this.lines.splice(header+1,1);
+          // This merges the first actual callback row into the generated
+          // header. Retarget its anchor and shift all later nested anchors.
+          for (const anchor of this.absoluteAnchors) if (anchor.index>header) anchor.index--;
         }
         this.write("end");
         break;

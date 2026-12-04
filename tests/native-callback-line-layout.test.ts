@@ -57,7 +57,7 @@ it.each(["generated", "authored", "different line"] as const)(
     expect(printLuau(loop,{functionLineComments:true})).toMatch(/^do\n    local status, message = pcall\(/u);
   });
 
-it("preserves proved absolute callback lines without changing lexical bindings",async()=>{
+it.each([false,true])("preserves proved absolute callback lines across a generated header (%s)",async generated=>{
   const {block,chunk,ident,lit}=await import("../src/ast/Ast.js");
   const {printLuau}=await import("../src/print/LuauPrinter.js");
   const callee=(line:number)=>({
@@ -73,14 +73,18 @@ it("preserves proved absolute callback lines without changing lexical bindings",
       args:[materialized?ident("callback"):callee(line)],
     }],
   });
+  const tail=[
+    checked(15,"three",false),
+    {kind:"expression-stmt" as const,expression:{kind:"call" as const,callee:ident("print"),
+      args:[ident("oneerror"),ident("twoerror"),ident("threeerror")],open:false}},
+  ];
   const tree=chunk([
     ...Array.from({length:12},(_,i)=>({kind:"local" as const,names:["filler"+i],values:[lit(i)]})),
     {kind:"do",body:block([
       checked(10,"one",false),
       {kind:"local",names:["callback"],values:[callee(12)]},
-      checked(12,"two",true),checked(15,"three",false),
-      {kind:"expression-stmt",expression:{kind:"call",callee:ident("print"),
-        args:[ident("oneerror"),ident("twoerror"),ident("threeerror")],open:false}},
+      checked(12,"two",true),
+      ...(generated?[{kind:"do" as const,generatedLifetimeScope:true as const,body:block(tail)}]:tail),
     ])},
   ]);
   const ordinary=printLuau(tree);
