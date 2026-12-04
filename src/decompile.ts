@@ -1,3 +1,4 @@
+import { restoreNativeTableClosureFactories } from "./reconstruct/NativeTableClosureFactories.js";
 import { restoreNativeClosureTuples } from "./reconstruct/NativeClosureTuples.js";
 import {reuseFreshClosureFactories} from "./reconstruct/NativeFreshClosureFactories.js";
 import { recoverDeclaredContractFormalNames } from "./reconstruct/DeclaredContractFormalNames.js";
@@ -398,6 +399,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (options.recoverInlinedFunctions !== false) {
       reuseFreshClosureFactories(ast,reconstructionModule);
       restoreNativeClosureTuples(ast,reconstructionModule);
+      restoreNativeTableClosureFactories(ast,reconstructionModule);
     }
     ast = recoverNativeRootLifetimes(ast, reconstructionModule, decoded.module);
     if (options.typeAnnotations !== "off") {
