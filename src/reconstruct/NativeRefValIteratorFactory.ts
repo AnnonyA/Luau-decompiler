@@ -43,7 +43,7 @@ export function restoreNativeRefValIteratorFactory(ast:Chunk,raw:BytecodeModule,
     if(make?.opcode!==Opcode.DUPCLOSURE||template?.kind!=="closure")continue;
     const proto:Prototype|undefined=raw.prototypes[template.protoId];
     if(!proto||proto.numParams!==1||proto.isVararg||proto.numUpvalues!==0||proto.instructions.length!==6)continue;
-    const [seed,create,cell,arg,close,returns]=proto.instructions;
+    const [seed,create,cell,arg,close,returns]:DecodedInstruction[]=proto.instructions;
     const value=number(proto,seed), id=create?.opcode===Opcode.NEWCLOSURE?proto.childProtoIds[create.d]:undefined;
     if(value===undefined||id===undefined||raw.prototypes[id]?.numUpvalues!==2||!seed||seed.a===0||
         create!.a===seed.a||create!.a===0||cell?.capture?.type!==CaptureType.REF||cell.capture.source!==seed.a||
