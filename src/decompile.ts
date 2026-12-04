@@ -249,7 +249,10 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
           resolvedKeys.has(`${diagnostic.prototypeId}:${instruction.d}`)) continue;
       diagnostics.push(originalDiagnostic(diagnostic));
     }
-    const raw = presentClosures(lowered.ast);
+    const closurePresented = presentClosures(lowered.ast);
+    const raw = (!options.nameCasing || options.nameCasing === "preserve")
+      ? restoreNativeInitializedArrayNames(closurePresented, reconstructionModule, decoded.module)
+      : closurePresented;
     const debugNames = new Set(reconstructionModule.prototypes.flatMap((prototype) => prototype.locals.map((local) => local.name)));
     const declarationNamesByPrototype = new Map(reconstructionModule.prototypes.map(prototype =>
       [prototype.id, new Set([...prototype.locals.map(local => local.name),

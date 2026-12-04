@@ -87,3 +87,32 @@ it.each(["O0g1","O0g2"])("groups fixed SETLIST packets before adopting the prove
     expect(run(out.source)).toBe(run(read("batched.luau").toString()));
   }finally{rmSync(dir,{force:true,recursive:true});}
 });
+
+it.each(["O0g1","O0g2"])("retains proved source arrays used once by generic loops (%s)",p=>{
+  const file="iterator-input-"+p+".luauc",bytes=read(file);
+  expect(createHash("sha256").update(bytes).digest("hex")).toBe(
+    read("sha256.txt").toString().split("\n").find(l=>l.endsWith("  "+file))?.split(" ")[0]);
+  const out=decompile(bytes,{opcodeEncoding:"official"});
+  if(!out.ok)throw Error(out.error);
+  expect(out.validation).toEqual([]);
+  if(p==="O0g2") {
+    expect(out.source).toContain('local list = { "a", "b", "c", "d", "e" }');
+    expect(out.source).toContain("for i, v in everyOther, list, -1 do");
+    expect(out.source).toContain("local sorted = { 10, 20, 30 }");
+    expect(out.source).toContain("for i, v in next, sorted do");
+  } else {
+    expect(out.source).not.toMatch(/\bsorted\b/);
+  }
+  expect(out.source).toMatch(/in ipairs\(\{ 40, 50 \}\) do/);
+  const vm=process.env.LUVEX_NATIVE_LUAU;
+  if(!vm)return;
+  const dir=mkdtempSync(join(tmpdir(),"luvex-array-iterator-input-"));
+  try {
+    const path=join(dir,"probe.luau");
+    const run=(src:string)=>{
+      writeFileSync(path,src);
+      return execFileSync(vm,["-O0",path],{encoding:"utf8",timeout:5000});
+    };
+    expect(run(out.source)).toBe(run(read("iterator-input.luau").toString()));
+  }finally{rmSync(dir,{force:true,recursive:true});}
+});
