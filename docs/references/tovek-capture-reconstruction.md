@@ -312,3 +312,12 @@ the consumer call would fetch that captured value first. The renderer
 restores a short-lived explicit scalar only for the exact joined native
 packet. The early/late rebinding controls exercise both orders without
 losing the unused nil and extra return values.
+
+For a private record constructor, an early temporary holding the only captured
+closure may move its prototype ahead of earlier inline fields. LUVEX restores
+the late closure field only when native NEWTABLE/SETTABLEKS and closure packets
+form one uninterrupted unique-key record, earlier values are stable lexical
+reads or original closures, and the generated temporary has only that field
+use. The proof is independent of Tovek and preserves original REF and VAL
+sources. It does not move a store past a metatable installation or combine
+duplicate field writes.
