@@ -1,3 +1,6 @@
+import {stagePrivateLoopEntryPackets} from "./PrivateLoopEntryPackets.js";
+import {collapseCorrelatedMoveArms} from "./CorrelatedMoveArms.js";
+import {shareCopiedCallResultGuards} from "./SharedCallResultGuard.js";
 import {joinCopiedOpenListProducers} from "./JoinedOpenListProducers.js";
 import {joinCopiedReferenceClosures} from "./JoinedReferenceClosure.js";
 import {rejoinPureSharedEntryPackets} from "./PureSharedEntryPackets.js";
@@ -63,7 +66,13 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const closureLayout = joinedClosures === restoredEntries ? restoredEntries : layoutControlFlow(joinedClosures);
     const openList = joinCopiedOpenListProducers(closureLayout);
     const listLayout = openList === closureLayout ? closureLayout : layoutControlFlow(openList);
-    const normalized = linkDualLaneNumericPrep(listLayout);
+    const callGuard = shareCopiedCallResultGuards(listLayout);
+    const callGuardLayout = callGuard === listLayout ? listLayout : layoutControlFlow(callGuard);
+    const moveArms = callGuard===listLayout?callGuardLayout:collapseCorrelatedMoveArms(callGuardLayout);
+    const moveArmLayout = moveArms === callGuardLayout ? callGuardLayout : layoutControlFlow(moveArms);
+    const stagedEntries = moveArmLayout === listLayout ? moveArmLayout : stagePrivateLoopEntryPackets(moveArmLayout);
+    const fixedEntries = stagedEntries===moveArmLayout?moveArmLayout:layoutControlFlow(stagedEntries);
+    const normalized = linkDualLaneNumericPrep(fixedEntries);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
