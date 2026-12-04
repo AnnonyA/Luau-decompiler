@@ -1,3 +1,4 @@
+import {rejoinCopiedTableLatch} from "./CopiedTableLatch.js";
 import {shareNumericFirstEntryPackets} from "./NumericFirstEntryPackets.js";
 import { openTailsAt } from "../dataflow/OpenTails.js";
 import { successors, unconditional } from "./InstructionEdges.js";
@@ -45,7 +46,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const linked = splitLinearOpenConsumer(shareUpvalueLoopHeader(shareKnownFirstRepeatGuard(shareRepeatTableTail(shareNumericLatchTests(linkInvariantNumericGuard(factorCompleteOpenArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes)))))))));
     const callBodies = joinCopiedNumericCallBody(restoreFirstCapturedRepeatGuard(restoreKnownRepeatBreakTest(threadFirstNumericComparison(splitLoopEntryGuards(shareLengthLoopHeader(shareLoopLengthSetup(shareCallSetupPrefix(shareLiteralCounterEntry(shareRefResetRepeat(sharePollingLoopEntry(shareInlinedLoopExitGuard(shareInitialCapturedTableCell(linked))), module.prototypes))))))))));
     const prior = restorePeeledCapturedWhileEntry(joinCopiedNumericPrepStepAdapters(callBodies), module.prototypes);
-    const sharedLookups = shareRepeatedLookupGuards(prior);
+    const sharedLookups = rejoinCopiedTableLatch(shareRepeatedLookupGuards(prior));
     const placed = sharedLookups === prior ? prior : layoutControlFlow(sharedLookups);
     const numericEntries = shareNumericFirstEntryPackets(placed);
     const normalized = numericEntries === placed ? placed : layoutControlFlow(numericEntries);
