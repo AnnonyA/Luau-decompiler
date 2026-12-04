@@ -1,3 +1,4 @@
+import {isValidIdentifier} from "./Naming.js";
 import {analyzeBindings} from "../analysis/Bindings.js";
 import {ident, lit, type Chunk, type Expression, type FunctionDeclaration, type FunctionExpression, type Statement} from "../ast/Ast.js";
 import type {DecodedInstruction} from "../decode/DecodedInstruction.js";
@@ -39,7 +40,7 @@ function closureAt(stmts:readonly Statement[],index:number) {
  * cell, when the native compiler has inlined the whole creation sequence.
  * Matching prototype IDs, capture vectors, scalar inputs and the explicit
  * cell close make this a proof about identity, not about similar bodies. */
-export function restoreNativeClosureTuples(ast:Chunk,module:BytecodeModule):void {
+export function restoreNativeClosureTuples(ast:Chunk,module:BytecodeModule,raw?:BytecodeModule):void {
   const body=ast.body, stmts=body.statements, main=module.prototypes[module.mainProtoId];
   if (!main || !stmts.some(s=>s.kind==="function-decl"&&s.local&&s.creationSite?.ownerProtoId===main.id) ||
       !main.instructions.some(i=>i.opcode===Opcode.CLOSEUPVALS) || main.instructions.length>4096 ||
@@ -48,7 +49,7 @@ export function restoreNativeClosureTuples(ast:Chunk,module:BytecodeModule):void
         return !!ops && ops.length<=32 && ops.at(-1)?.opcode===Opcode.RETURN && ops.at(-1)?.b===3 &&
           ops.filter(i=>i.opcode===Opcode.NEWCLOSURE).length===2;
       })) return;
-  const ops=main.instructions;
+  const ops=main.instructions, rawMain=raw?.prototypes[main.id];
   const {bindings,globals}=analyzeBindings(body);
   if (["getfenv","setfenv","_G","debug"].some(name=>globals.has(name))) return;
   const targets=ops.flatMap(i=>i.jumpTarget===undefined?[]:[i.jumpTarget]);
@@ -168,18 +169,58 @@ export function restoreNativeClosureTuples(ast:Chunk,module:BytecodeModule):void
         if(write?.a!==rootCell||!Object.is(scalar(write,main),factoryPost))continue;
       }
       const count=b.next-i+Number(writesCell);
+      let resultSlots=rootReturns;
       // The inliner may move both closures into result slots before
       // detaching the cell. Any surviving ordinary source alias stays put.
       if(ops[cursor]?.opcode===Opcode.MOVE) {
         const left=ops[cursor], right=ops[cursor+1];
         if(left?.opcode!==Opcode.MOVE||right?.opcode!==Opcode.MOVE||left.b!==rootReturns[0]||right.b!==rootReturns[1]||
           left.a===right.a||[rootCell,...rootReturns].includes(left.a)||[rootCell,...rootReturns].includes(right.a))continue;
+        resultSlots=[left.a,right.a];
         cursor+=2;
       }
       const close=ops[cursor];
       if(!closes(close,rootCell)||targets.some(pc=>pc>ops[begin]!.pc&&pc<=close!.pc))continue;
       const operands=f.params.map((_,index)=>lit(args.get(index)!));
-      stmts.splice(i,count,{kind:"local",names:[a.name,b.name],values:[
+      let names=[a.name,b.name];
+      // The inlined closures can acquire both original names only after
+      // the shared cell closes. Bind these names to the proven result
+      // slots, not to the synthetic closure-literal declaration labels.
+      const rawClose=rawMain?.instructions.find(op=>op.pc===(close!.originalPc??close!.pc));
+      if(rawMain?.lineInfo&&closes(rawClose,rootCell)){
+        const opening=rawClose!.pc+rawClose!.width;
+        const labels=resultSlots.map(reg=>rawMain.locals.filter(l=>l.register===reg&&
+          l.startPc===opening&&l.endPc>opening));
+        if(labels.every(ls=>ls.length===1)&&labels[0]![0]!.endPc===labels[1]![0]!.endPc){
+          const sources=[a,b].map(q=>bindings.filter(bind=>bind.declaration===q.owner&&
+            bind.scope===body&&bind.name===q.name));
+          const desired=labels.map(ls=>ls[0]!.name);
+          const typeWords=new Set<string>();
+          const stack:unknown[]=[ast.body];
+          let budget=50_000;
+          while(stack.length&&budget-->0){
+            const node=stack.pop();
+            if(!node||typeof node!=="object")continue;
+            for(const [k,v] of Object.entries(node)){
+              if(["types","paramTypes","returnType","genericParams","varargType"].includes(k)){
+                for(const t of Array.isArray(v)?v:[v])if(typeof t==="string")
+                  for(const w of t.match(/[A-Za-z_]\w*/g)??[])typeWords.add(w);
+              }else stack.push(v);
+            }
+          }
+          const unique=desired[0]!==desired[1]&&sources.every(xs=>xs.length===1)&&!stack.length&&
+            desired.every((name,index)=>isValidIdentifier(name)&&
+              (name===names[index]||!globals.has(name)&&!typeWords.has(name)&&
+               !typeWords.has(names[index]!)&&!bindings.some(x=>x.name===name)))&&
+            sources.every(xs=>[...xs[0]!.reads,...xs[0]!.writes].every(r=>!r.declarationRoot));
+          if(unique){
+            for(const [n,ls] of sources.entries())
+              for(const ref of [...ls[0]!.reads,...ls[0]!.writes])ref.node.name=desired[n]!;
+            names=desired;
+          }
+        }
+      }
+      stmts.splice(i,count,{kind:"local",names,values:[
         {kind:"call",callee:ident(f.name),args:operands,open:true},
       ]});
       return;

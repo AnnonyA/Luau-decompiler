@@ -1,3 +1,5 @@
+import {restoreNativeInlineArrayLabels} from "./reconstruct/NativeInlineArrayLabels.js";
+import {restoreNativeEmptyTableLabels} from "./reconstruct/NativeEmptyTableLabels.js";
 import {restoreNativeSharedClosureFactories} from "./reconstruct/NativeSharedClosureFactories.js";
 import {restoreNativeGuardedRecursiveCalls} from "./reconstruct/NativeGuardedRecursiveCalls.js";
 import {restoreNativeCallbackResultPackets} from "./reconstruct/NativeCallbackResultPackets.js";
@@ -420,7 +422,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     }
     if (options.recoverInlinedFunctions !== false) {
       reuseFreshClosureFactories(ast,reconstructionModule);
-      restoreNativeClosureTuples(ast,reconstructionModule);
+      restoreNativeClosureTuples(ast,reconstructionModule,preserveCasing?decoded.module:undefined);
       restoreNativeTableClosureFactories(ast,reconstructionModule);
       restoreNativeRefValIteratorFactory(ast,decoded.module,reconstructionModule);
     }
@@ -443,6 +445,10 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       if (options.recoverInlinedFunctions !== false) restoreNativeSharedClosureFactories(ast, decoded.module, reconstructionModule);
     }
     ast = recoverLegacyConcatHandoffs(ast, reconstructionModule);
+    if (preserveCasing) {
+      ast = restoreNativeEmptyTableLabels(ast,reconstructionModule,decoded.module);
+      ast = restoreNativeInlineArrayLabels(ast,reconstructionModule,decoded.module);
+    }
     const validation = validateAst(ast);
     for (const failure of validation) {
       diagnostics.error(failure.code, failure.message);
