@@ -2370,7 +2370,17 @@ class SourceBuilder {
         this.bindPhi(phi.register, name, openOnBothPaths);
       }
     }
-    const ifStmt: Statement = {
+    // Put the work on the sole arm when this also removes a negation
+    // from the reconstructed predicate. Neither invert a comparison nor
+    // introduce a negative guard that wasn't already there.
+    const ifStmt: Statement = consequent.statements.length === 0 && alternateStmts.length > 0 &&
+      test.kind === "unary" && test.op === "not" &&
+      (test.argument.kind !== "unary" || test.argument.op !== "not") ? {
+      kind: "if",
+      test: test.argument,
+      consequent: block(alternateStmts),
+      branches: [],
+    } : {
       kind: "if",
       test,
       consequent,
