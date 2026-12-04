@@ -42,3 +42,24 @@ it.each(['equal adapters','different exit','different latch entry','polling adap
     expect(output.instructions.find(i=>i.pc===3)?.jumpTarget).toBe(variant==='equal adapters'?10:15);
     expect(output.instructions.find(i=>i.pc===9)?.jumpTarget).toBe(variant==='equal adapters'?4:11);
   });
+
+it.each(['same method','different key','different argument','different exit','polling tail'] as const)(
+  'unifies exact fixed-result method packets without skipping their consumer (%s)',variant=>{
+    const n=Opcode;
+    const {module}=decode(proto({numParams:2,maxStackSize:9,constants:strings('read','other'),instructions:[
+      ad(n.LOADN,2,3),ad(n.LOADN,3,1),ad(n.LOADN,4,1),
+      ad(n.FORNPREP,2,variant==='different exit'?14:13), // 3 -> exhaustion at 17
+      ad(n.JUMPIF,0,5),                                  // 4 -> canonical packet at 10
+      abc(n.MOVE,7,4,0),abc(n.NAMECALL,5,1,0),0,abc(n.CALL,5,3,2),
+      variant==='polling tail'?encodeE(n.JUMPX,4):ad(n.JUMP,0,4),
+      abc(n.MOVE,7,variant==='different argument'?3:4,0),
+      abc(n.NAMECALL,5,1,0),variant==='different key'?1:0,abc(n.CALL,5,3,2),
+      abc(n.MOVE,0,5,0),ad(n.JUMP,0,0),                   // use result, then visit latch
+      ad(n.FORNLOOP,2,-7),abc(n.RETURN,0,2,0),
+      ad(n.LOADN,0,42),abc(n.RETURN,0,2,0),
+    ]}));
+    const out=joinCopiedNumericCallBody(module.prototypes[0]!);
+    expect(out.instructions.find(i=>i.pc===4)?.opcode).toBe(variant==='same method'?n.JUMP:n.JUMPIF);
+    expect(out.instructions.find(i=>i.pc===14)?.opcode).toBe(n.MOVE);
+    expect(out.instructions.find(i=>i.pc===16)?.jumpTarget).toBe(10);
+  });
