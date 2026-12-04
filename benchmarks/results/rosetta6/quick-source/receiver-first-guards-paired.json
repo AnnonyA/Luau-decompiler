@@ -1,0 +1,193 @@
+{
+  "official": [
+    81.50753240055046,
+    81.5267927277897
+  ],
+  "behavior": [
+    {
+      "passed": 1263,
+      "total": 1263
+    },
+    {
+      "passed": 1264,
+      "total": 1264
+    }
+  ],
+  "common": [
+    81.51706834914545,
+    81.53886277333848
+  ],
+  "common_cases": 1262,
+  "common_nonstress_bytecode_invocations": 2604,
+  "common_nonstress_sha256": "abc991111d9360b6212abb257457afe8d521e15d4367050cd18523f28aca26db",
+  "raw_missing_passes": [
+    [
+      [
+        "gauntlet",
+        "seed24713",
+        "O2g2"
+      ],
+      [
+        "unusable",
+        "input exhausts the memory limit"
+      ]
+    ]
+  ],
+  "raw_new_passes": [
+    [
+      [
+        "gauntlet",
+        "seed24713",
+        "O0g2"
+      ],
+      [
+        "unusable",
+        "input exhausts the memory limit"
+      ]
+    ],
+    [
+      [
+        "gauntlet",
+        "seed24713",
+        "O2g1"
+      ],
+      [
+        "unusable",
+        "input exhausts the memory limit"
+      ]
+    ]
+  ],
+  "same_source_original_memory_exclusions": [
+    [
+      "gauntlet",
+      "seed24713",
+      "O2g2"
+    ]
+  ],
+  "engine_regressions": [],
+  "stress_exact_identity": {
+    "O0g1": {
+      "input_sha256": "31a33db40e0ec5a2c200343fc100838ca9aba4c1676f34e548c2eca30505bf83",
+      "source_sha256": "309f449d14407806bbf7dc94a058eacfcf81865d3bc5faa72d9d81fa36197abf"
+    },
+    "O1g1": {
+      "input_sha256": "a8e844fded1a0821c82b02f0f2819c3bf166b6d97494d20ee6a0629df0bda189",
+      "source_sha256": "3d59a3dd09cf268afb6397d0dc75da6fee8d6fff3b8073cbfe5cbb75fe1f0fe7"
+    },
+    "O2g1": {
+      "input_sha256": "020673c16cd320708d00652750234add789a6af8749a93d44f8216df6b98cda9",
+      "source_sha256": "28ea2e7c7522659a460a608727e01a8663a0ce335c75914c31179cf4ec4cb94a"
+    },
+    "O0g2": {
+      "input_sha256": "43ef26886f4e7fc4c10de9d63db7934f92f681b872980b8afc4141afea641d78",
+      "source_sha256": "025f77b32a5bda235674bdcc3425e47244ab87b2655beae46520c16e98f5a0c1"
+    },
+    "O1g2": {
+      "input_sha256": "cfafae619bd24dee18a7319725cc8a797f5e9bb7b3fc3e9c1ce2547335264ae2",
+      "source_sha256": "f01ac2c4cc6fcc1956b4d39af19626be9f3a3995e22973ce46febd4033b581e7"
+    },
+    "O2g2": {
+      "input_sha256": "2eae1d15c87a61f85b96770b944a1dd66c77fa964bfc573c469a87526a084be7",
+      "source_sha256": "f558e2b6b4e95d3333bdb297cca1a1bb46541bef8339d705ca4654cd52b906b3"
+    }
+  },
+  "same_calls_official": [
+    {
+      "passed": 1237,
+      "total": 1263
+    },
+    {
+      "passed": 1238,
+      "total": 1264
+    }
+  ],
+  "changed_output": [
+    [
+      "cases",
+      "loop_exits",
+      "O0g1"
+    ],
+    [
+      "cases",
+      "loop_exits",
+      "O0g2"
+    ],
+    [
+      "cases",
+      "loop_exits",
+      "O1g1"
+    ],
+    [
+      "cases",
+      "loop_exits",
+      "O1g2"
+    ],
+    [
+      "cases",
+      "loop_exits",
+      "O2g1"
+    ],
+    [
+      "cases",
+      "loop_exits",
+      "O2g2"
+    ]
+  ],
+  "changed_output_lost_exact_calls": [],
+  "changed_quality": [
+    [
+      [
+        "cases",
+        "loop_exits",
+        "O0g1"
+      ],
+      0.8503060936927795,
+      0.9003601670265198
+    ],
+    [
+      [
+        "cases",
+        "loop_exits",
+        "O0g2"
+      ],
+      0.8503060936927795,
+      0.9003601670265198
+    ],
+    [
+      [
+        "cases",
+        "loop_exits",
+        "O1g1"
+      ],
+      0.8500842452049255,
+      0.9006060361862183
+    ],
+    [
+      [
+        "cases",
+        "loop_exits",
+        "O1g2"
+      ],
+      0.8500842452049255,
+      0.9006060361862183
+    ],
+    [
+      [
+        "cases",
+        "loop_exits",
+        "O2g1"
+      ],
+      0.7335359454154968,
+      0.7704828977584839
+    ],
+    [
+      [
+        "cases",
+        "loop_exits",
+        "O2g2"
+      ],
+      0.7335359454154968,
+      0.7704828977584839
+    ]
+  ]
+}
