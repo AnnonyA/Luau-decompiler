@@ -4739,9 +4739,10 @@ class SourceBuilder {
     let hasFreshSnapshot = false;
     const freshStatements: Statement[] = [];
     const mergedLocals = new Set(this.phiNames.values());
-    const scalarCaptureTypes = this.proto === this.mainProto && insn.opcode === Opcode.NEWCLOSURE &&
-      captures.some(item => item.capture?.type === CaptureType.REF && item.capture.source !== insn.a)
+    const stableRootClosure = this.proto === this.mainProto && insn.opcode === Opcode.NEWCLOSURE;
+    const scalarCaptureTypes = stableRootClosure
       ? nativeUpvalueTypes(normalizationSource(child), this.module.typesVersion) : undefined;
+    const sharesReferenceCell = captures.some(item => item.capture?.type === CaptureType.REF && item.capture.source !== insn.a);
     for (const [captureIndex, cap] of captures.entries()) {
       const source = cap.capture?.source ?? -1;
       const pending = this.pendingOf(source);
@@ -4778,8 +4779,14 @@ class SourceBuilder {
         // the freshness snapshot this declaration must not turn into REF.
         const lexicalNumericCapture = binding?.expression.kind === "literal" &&
           typeof binding.expression.value === "number" && Number.isFinite(binding.expression.value) &&
-          !chunkLoop && scalarCaptureTypes?.[captureIndex] === 2;
-        if (binding && !valueSnapshots.has(source) && (freshSnapshot || lexicalNumericCapture ||
+          !chunkLoop && sharesReferenceCell && scalarCaptureTypes?.[captureIndex] === 2;
+        // A stripped O0 LOADNIL can remain a genuine captured lexical
+        // slot. Substituting a literal loses that slot even though runtime
+        // equality is unchanged. Only preserve the native read case.
+        const lexicalNilCapture = binding?.expression.kind === "literal" && binding.expression.value === null &&
+          !chunkLoop && scalarCaptureTypes?.[captureIndex] === 15 &&
+          child.instructions.some(op=>op.opcode===Opcode.GETUPVAL&&op.b===captureIndex);
+        if (binding && !valueSnapshots.has(source) && (freshSnapshot || lexicalNumericCapture || lexicalNilCapture ||
             (binding.expression.kind !== "literal" &&
             (!binding.pinned || binding.forwardRef || (binding.name && mergedLocals.has(binding.name)))))) {
           const name = this.allocator.reserve((runtimeValue ? nameHint(binding.expression) : undefined) ?? "captured");
@@ -5949,7 +5956,7 @@ class SourceBuilder {
     const right = code[at-2], left = code[at-1], prefix = code[at-3];
     const lookup = (x: DecodedInstruction | undefined, result: number): boolean => !!x && x.a===result &&
       (x.opcode===Opcode.GETIMPORT || x.opcode===Opcode.GETGLOBAL || x.opcode===Opcode.GETTABLEKS ||
-       x.opcode===Opcode.GETTABLEN || x.opcode===Opcode.GETTABLE);
+       x.opcode===Opcode.GETTABLEN || x.opcode===Opcode.GETTABLE || x.opcode===Opcode.GETUPVAL);
     if (lookup(right,insn.aux) && lookup(left,insn.a)) return !left!.uses.includes(insn.aux);
     // O0 lowers an import to a root read and a property read. Those two
     // instructions are also consecutive and write/consume the same slot.

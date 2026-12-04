@@ -346,3 +346,9 @@ definition. Name recovery requires the independently established unused
 numeric capture. It never flips an ordering operator or treats its
 negation as the opposite relation, so unordered NaN inputs remain
 distinct from a conventional boundary.
+
+Typed code can contain a genuine GETUPVAL of a nil-valued source slot.
+For a non-repeating root NEWCLOSURE, the renderer retains the immutable
+nil in a named lexical slot instead of dropping the original capture.
+Pairs of consecutive GETUPVAL reads also supply native ordered-operand
+evidence for `>` and `>=` without reversing the observed VM comparison.
