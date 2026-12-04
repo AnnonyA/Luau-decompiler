@@ -9,7 +9,7 @@ import {decodeBytecode} from "../src/decode/Decoder.js";
 import {nativeUpvalueTypes} from "../src/reconstruct/NativeFormalTypes.js";
 
 const read = (name: string) => readFileSync(new URL("./fixtures/native-folded-operand-roles/" + name, import.meta.url));
-it.each(["entry","different-role","duplicate-value","mutable"].flatMap(fixture =>
+it.each(["entry","different-role","duplicate-value","mutable","threshold"].flatMap(fixture =>
   ["O1g2+t1+y1","O2g2+t1+y1"].map(profile=>[fixture,profile] as const)
 ))("restores only the supported operand of an exact lexical capture (%s %s)", (fixture, profile) => {
   const file=fixture+"-"+profile+".luauc", input=read(file);
@@ -20,7 +20,7 @@ it.each(["entry","different-role","duplicate-value","mutable"].flatMap(fixture =
   expect(out.validation).toEqual([]);
   expect(out.source).toContain("mode == RESET");
   expect(out.source).toContain("callback(RESET)");
-  if (fixture==="entry"||fixture==="mutable") {
+  if (fixture==="entry"||fixture==="mutable"||fixture==="threshold") {
     expect(out.source).toContain("mode == OUTPUT");
     expect(out.source).toContain("callback(OUTPUT)");
   } else {
@@ -29,6 +29,7 @@ it.each(["entry","different-role","duplicate-value","mutable"].flatMap(fixture =
     expect(out.source).not.toContain("callback(STATUS)");
   }
   if (fixture==="different-role") expect(out.source).toContain("other(3)");
+  if (fixture==="threshold") expect(out.source).toMatch(/mode (?:<|>=) 0/);
   if (fixture==="mutable") expect(out.source).toContain("OUTPUT += 1");
   const native=process.env.LUVEX_NATIVE_LUAU, rosetta=process.env.LUVEX_NATIVE_ROSETTA;
   if (!native&&!rosetta) return;
@@ -38,7 +39,7 @@ it.each(["entry","different-role","duplicate-value","mutable"].flatMap(fixture =
     writeFileSync(original,read(fixture+".luau"));
     writeFileSync(output,out.source);
     if (native) expect(execFileSync(native,[output])).toEqual(execFileSync(native,[original]));
-    if (rosetta&&fixture==="entry") {
+    if (rosetta&&(fixture==="entry"||fixture==="threshold")) {
       const signature=(bytes:Uint8Array,name:string)=>{
         const {module}=decodeBytecode(bytes,{opcodeEncoding:"official"});
         const fn=module.prototypes.find(p=>p.debugName===name);

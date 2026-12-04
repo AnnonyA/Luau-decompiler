@@ -226,8 +226,16 @@ export function restoreNativeFoldedOperandRoles(ast:Chunk, raw:BytecodeModule, n
     }
     for (const entries of byValue.values()) if (entries.length===1) {
       const {n,slot}=entries[0]!, reads=uses.get(slot);
-      if (!reads?.length || reads.some(r=>r.role!==reads[0]!.role)) continue;
-      for (const read of reads) replacements.set(read.operand,ident(n.name));
+      if (!reads?.length) continue;
+      // A range threshold matches a literal and its ordered operand position,
+      // but it does not name a specific formal or statically bound callee.
+      // Leave ambiguous thresholds as literals without dropping an otherwise
+      // consistent binding-anchored role. Two competing binding roles still
+      // make the capture ambiguous, even when their numeric values match.
+      const anchored=reads.filter(r=>r.role!=="ordered-number-comparison");
+      const proved=anchored.length>0?anchored:reads;
+      if (proved.some(r=>r.role!==proved[0]!.role)) continue;
+      for (const read of proved) replacements.set(read.operand,ident(n.name));
     }
   };
 
