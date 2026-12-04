@@ -75,6 +75,7 @@ import {recoverNativeRecordCallPrefix} from "./reconstruct/NativeRecordCallPrefi
 import {recoverNamedScalarExport} from "./reconstruct/NamedScalarExport.js";
 import {recoverCallArgumentScratch} from "./reconstruct/CallArgumentScratch.js";
 import {removeImpossibleLoopGuards} from "./reconstruct/ImpossibleLoopGuards.js";
+import { restoreNativeCapturedRecordWrites } from "./reconstruct/NativeCapturedRecordWrites.js";
 import { restoreNativeFoldedNumberCaptures } from "./reconstruct/NativeFoldedNumberCaptures.js";
 import { annotateNativeFormals, preserveNativeCapturedLocals } from "./reconstruct/NativeFormalTypes.js";
 import { restoreDebugShadowNames } from "./reconstruct/DebugShadowNames.js";
@@ -395,8 +396,10 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (options.ifExpressions !== false) ast = recoverTerminalFallbackLadders(ast);
     if (options.recoverInlinedFunctions !== false) reuseFreshClosureFactories(ast,reconstructionModule);
     ast = recoverNativeRootLifetimes(ast, reconstructionModule, decoded.module);
-    if (options.typeAnnotations !== "off")
+    if (options.typeAnnotations !== "off") {
       ast = restoreNativeFoldedNumberCaptures(ast, decoded.module, reconstructionModule);
+      restoreNativeCapturedRecordWrites(ast, decoded.module, reconstructionModule);
+    }
     const validation = validateAst(ast);
     for (const failure of validation) {
       diagnostics.error(failure.code, failure.message);
