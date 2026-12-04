@@ -1,3 +1,4 @@
+import { nativeChildOutput } from "./native-child-output.ts";
 import { expect, it } from "vitest";
 import { normalizeControlFlow } from "../src/decode/NormalizeControlFlow.ts";
 import { abc, ad, decode, Opcode, proto, sourceOf } from "./helpers.ts";
@@ -36,6 +37,14 @@ it.each([[Opcode.SUB, false], [Opcode.ADD, true]] as const)(
     const after = normalizeControlFlow(decode(input).module).prototypes[0]!;
     const step = after.instructions.find(insn => insn.opcode === Opcode.FORNLOOP)!;
     const target = after.instructions.find(insn => insn.pc === step.jumpTarget);
-    expect(target?.originalPc).toBe(11);
+    if (locals) {
+      expect(target?.originalPc).toBe(11);
+      return;
+    }
+    // A private first-trip selector is legal; merging ADD and SUB is not.
+    expect(after.instructions.find(i => i.originalPc === 5)?.opcode).toBe(Opcode.ADD);
+    expect(after.instructions.find(i => i.originalPc === 11)?.opcode).toBe(Opcode.SUB);
+    const output = nativeChildOutput(input, "print(run())");
+    if (output !== undefined) expect(output).toBe("-4\n");
   },
 );
