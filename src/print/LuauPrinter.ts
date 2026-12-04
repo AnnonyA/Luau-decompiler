@@ -124,14 +124,27 @@ class Printer {
     if (prefix===undefined || prefix<0 || prefix>8 || this.absoluteAnchors.length<3) return false;
     let start=0, current=prefix+1, budget=640;
     const layout:string[]=[];
+    const prefixes=new Map<number,string>();
     for (const {line,index} of this.absoluteAnchors) {
-      if (line<current || line>4096 || index<start || index>this.lines.length) return false;
+      if (line<current || line>4096 || index<start || index>=this.lines.length) return false;
       const section=this.lines.slice(start,index);
+      if(section.length&&prefixes.has(start))section[0]=prefixes.get(start)!+section[0]!.trimStart();
       const visual=section.reduce((n,row)=>n+row.split("\n").length,0);
       const target=line-current, delta=visual-target;
       if (Math.abs(delta)>budget) return false;
       budget-=Math.abs(delta);
-      if (delta>0) {
+      if(target===0&&section.length){
+        // An early protected line can have a synthetic blank budget of zero
+        // (for example the first source callback already follows the header
+        // comments). Pack only single physical rows that contain no comment.
+        // If this is a later anchor on the same line, it must not have other
+        // proved native rows in its prefix.
+        if(start!==0||section.some(row=>row.includes("--")||row.includes("\n")))return false;
+        const before=section.map(row=>row.trim()).filter(Boolean).join(" ");
+        if(before.length+this.lines[index]!.trim().length>256)return false;
+        if(before)prefixes.set(index,before+" ");
+        section.length=0;
+      } else if (delta>0) {
         for (let remaining=delta;remaining>0;remaining--) {
           let best=-1,score=Infinity;
           for (let j=1;j<section.length;j++) {
@@ -150,7 +163,9 @@ class Printer {
       start=index;
       current=line;
     }
-    layout.push(...this.lines.slice(start));
+    const rest=this.lines.slice(start);
+    if(rest.length&&prefixes.has(start))rest[0]=prefixes.get(start)!+rest[0]!.trimStart();
+    layout.push(...rest);
     this.lines.splice(0,this.lines.length,...layout);
     return true;
   }

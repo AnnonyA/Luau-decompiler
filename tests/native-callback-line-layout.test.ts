@@ -104,3 +104,45 @@ it.each([false,true])("preserves proved absolute callback lines across a generat
     } finally {rmSync(dir,{recursive:true,force:true});}
   }
 });
+
+it.each([false,true])("keeps the first physical callback row when the prefix can fit (%s)",async tooLong=>{
+  const {block,chunk,ident,lit}=await import("../src/ast/Ast.js");
+  const {printLuau}=await import("../src/print/LuauPrinter.js");
+  const checked=(line:number)=>({
+    kind:"local" as const,names:["ok"+line,"message"+line],values:[{
+      kind:"call" as const,callee:ident("pcall"),open:false,nativeSourceLine:line,
+      evaluation:{ownerProtoId:0,pc:line+1,operandPcs:[]},
+      args:[{
+        kind:"function-expr" as const,params:[],isVararg:false,
+        line,nativeLastBodyLine:line,nativeSingleLineBody:true as const,
+        creationSite:{ownerProtoId:0,pc:line},
+        body:block([{kind:"expression-stmt",expression:{kind:"call",callee:ident("error"),args:[lit("keep --")],open:false}}]),
+      }],
+    }],
+  });
+  const ast=chunk([{kind:"do",body:block([
+    {kind:"local",names:["leading"],values:[lit(tooLong?"a".repeat(300):"first")]},
+    checked(3),checked(5),checked(7),
+    {kind:"expression-stmt",expression:{kind:"call",callee:ident("print"),open:false,
+      args:[ident("leading"),ident("message3"),ident("message5"),ident("message7")]}},
+  ])}]);
+  const actual=printLuau(ast,{nativeLinePrefix:2});
+  const lines=actual.split("\n").flatMap((row,i)=>/local ok\d+, message/.test(row)?[i+3]:[]);
+  if(tooLong){
+    expect(actual).toBe(printLuau(ast));
+    expect(lines[0]).toBeGreaterThan(3);
+    return;
+  }
+  expect(lines).toEqual([3,5,7]);
+  expect(actual.startsWith('do local leading = "first" local ok3')).toBe(true);
+  const vm=process.env.LUVEX_NATIVE_LUAU;
+  if(vm){
+    const dir=mkdtempSync(join(tmpdir(),"luvex-leading-anchor-"));
+    try{
+      const path=join(dir,"leading.luau");
+      writeFileSync(path,"assert(loadstring("+JSON.stringify("\n\n"+actual)+', "@prog"))()\n');
+      const out=execFileSync(vm,[path],{encoding:"utf8"});
+      expect(out).toBe("first\tprog:3: keep --\tprog:5: keep --\tprog:7: keep --\n");
+    }finally{rmSync(dir,{recursive:true,force:true});}
+  }
+});
