@@ -152,3 +152,66 @@ check(2,0)
       "cold\t1\n3\t1\tnil\t-1\nhot\t2\n3\t2\tnil\t-2\nreturned\t1\t1\tnil\n");
   }finally{rmSync(d,{force:true,recursive:true});}
 });
+
+const withDebugBinding=(split=false)=>proto({
+  maxStackSize:4,
+  locals:[{name:"sum",register:3,startPc:4,endPc:split?11:13}],
+  instructions:[
+    ad(Opcode.LOADN,0,3),ad(Opcode.LOADN,1,1),ad(Opcode.LOADN,2,1),ad(Opcode.LOADN,3,0),
+    ad(Opcode.FORNPREP,0,3),abc(Opcode.ADD,3,3,2),ad(Opcode.JUMP,0,2),abc(Opcode.RETURN,3,2,0),
+    abc(Opcode.RETURN,3,2,0),ad(Opcode.FORNLOOP,0,1),ad(Opcode.JUMP,0,-3),
+    abc(Opcode.ADD,3,3,2),ad(Opcode.JUMP,0,-4),
+  ],
+});
+
+it("relocates a trusted debug interval only when it covers both native lanes",()=>{
+  const child=withDebugBinding(), input=decode(child).module.prototypes[0]!;
+  const linked=linkDualLaneNumericPrep(input);
+  expect(linked).not.toBe(input);
+  expect(linked.locals[0]).toMatchObject({
+    name:"sum",register:3,startPc:input.locals[0]!.startPc,endPc:linked.code.length,
+  });
+  const split=decode(withDebugBinding(true)).module.prototypes[0]!;
+  expect(linkDualLaneNumericPrep(split)).toBe(split);
+  const vm=process.env.LUVEX_NATIVE_LUAU;
+  if(!vm)return;
+  const source=sourceOf(proto({children:[child],instructions:[
+    ad(Opcode.NEWCLOSURE,0,0),abc(Opcode.RETURN,0,2,0),
+  ]}));
+  const dir=mkdtempSync(join(tmpdir(),"luvex-numeric-debug-"));
+  try{
+    const path=join(dir,"case.luau");
+    writeFileSync(path,`local run=(function()\n${source}\nend)()\nprint(run())\n`);
+    expect(execFileSync(vm,[path],{encoding:"utf8",timeout:5000})).toBe("6\n");
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+it("retains a body break to the common exit without skipping the initial selector",()=>{
+  const child=proto({numParams:3,maxStackSize:8,instructions:[
+    abc(Opcode.MOVE,3,1,0),ad(Opcode.LOADN,4,1),ad(Opcode.LOADN,5,1),ad(Opcode.LOADN,6,0),
+    ad(Opcode.FORNPREP,3,4),ad(Opcode.JUMPIF,0,4),
+    abc(Opcode.ADD,6,6,5),ad(Opcode.JUMP,0,0),
+    ad(Opcode.FORNLOOP,3,1),abc(Opcode.RETURN,6,2,0),
+    abc(Opcode.ADD,6,6,5),ad(Opcode.JUMPIF,2,1),
+    ad(Opcode.JUMP,0,-5),ad(Opcode.JUMP,0,-5),
+  ]});
+  const input=decode(child).module.prototypes[0]!;
+  expect(linkDualLaneNumericPrep(input)).not.toBe(input);
+  const rebuilt=sourceOf(proto({children:[child],instructions:[
+    ad(Opcode.NEWCLOSURE,0,0),abc(Opcode.RETURN,0,2,0),
+  ]}));
+  const vm=process.env.LUVEX_NATIVE_LUAU;
+  if(!vm)return;
+  const d=mkdtempSync(join(tmpdir(),"luvex-numeric-break-"));
+  try{
+    const path=join(d,"case.luau");
+    writeFileSync(path,`local run=(function()\n${rebuilt}\nend)()
+for _,firstHot in {false,true} do
+  for _,earlyExit in {false,true} do
+    print(firstHot,earlyExit,run(firstHot,0,earlyExit),run(firstHot,4,earlyExit))
+  end
+end
+`);
+    expect(execFileSync(vm,[path],{encoding:"utf8",timeout:5000})).toBe(
+      "false\tfalse\t0\t10\nfalse\ttrue\t0\t3\ntrue\tfalse\t0\t10\ntrue\ttrue\t0\t1\n");
+  }finally{rmSync(d,{force:true,recursive:true});}
+});

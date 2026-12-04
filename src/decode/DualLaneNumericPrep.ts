@@ -1,23 +1,54 @@
-import {buildControlFlowGraph} from "../cfg/ControlFlowGraph.js";
-import {computeDominators} from "../cfg/Dominators.js";
+import {buildControlFlowGraph,type BasicBlock,type ControlFlowGraph} from "../cfg/ControlFlowGraph.js";
+import {computeDominators,type DominatorTree} from "../cfg/Dominators.js";
 import {decodeCodeStream} from "./DecodedInstruction.js";
-import {encodeAbc,encodeAd,encodeE,isFastCall,Opcode} from "./Opcode.js";
+import {CaptureType,encodeAbc,encodeAd,encodeE,isFastCall,Opcode} from "./Opcode.js";
 import {lineAt,type Prototype} from "./Prototype.js";
 
 /** Recover a numeric loop whose prep and step enter separate guarded
  * frontiers of the same closed body. Preserve both frontiers; don't assume
  * their saved conditions or scratch slots agree. */
-export function linkDualLaneNumericPrep(p:Prototype):Prototype {
-  const ops=p.instructions;
-  if(p.locals.length||p.feedback.length||ops.length>1024||p.maxStackSize>=254)return p;
-  const cfg=buildControlFlowGraph(p);
-  const dom=computeDominators(cfg);
+export function linkDualLaneNumericPrep(input:Prototype):Prototype {
+  let p=input;
+  for(let i=0;i<4;i++){
+    const next=select(p);
+    if(next===p)break;
+    p=next;
+  }
+  return p;
+}
+
+function select(p:Prototype):Prototype {
+  if(p.locals.length>4||p.feedback.length||p.instructions.length>2600||p.maxStackSize>=254)return p;
+  const cfg=buildControlFlowGraph(p), dom=computeDominators(cfg);
   const preps=cfg.blocks.filter(b=>!b.unreachable&&b.instructions.at(-1)?.opcode===Opcode.FORNPREP);
-  const latches=cfg.blocks.filter(b=>!b.unreachable&&b.instructions.at(-1)?.opcode===Opcode.FORNLOOP);
-  if(preps.length!==1||latches.length!==1)return p;
-  const [prepBlock]=preps, [latchBlock]=latches;
-  const prep=prepBlock!.instructions.at(-1)!, latch=latchBlock!.instructions.at(-1)!;
-  if(prep.pc>=latch.pc)return p;
+  const steps=cfg.blocks.filter(b=>!b.unreachable&&b.instructions.at(-1)?.opcode===Opcode.FORNLOOP);
+  let attempts=0;
+  for(const prepBlock of preps)for(const latchBlock of steps){
+    const prep=prepBlock.instructions.at(-1)!, latch=latchBlock.instructions.at(-1)!;
+    if(prep.a!==latch.a||prep.pc>=latch.pc||latchBlock.branch===undefined||
+       dom.dominates(latchBlock.branch,latchBlock.id)||!dom.dominates(prepBlock.id,latchBlock.id))continue;
+    if(++attempts>24)return p;
+    const q=rewrite(p,cfg,dom,prepBlock,latchBlock);
+    if(q!==p)return q;
+  }
+  return p;
+}
+
+function rewrite(p:Prototype,cfg:ControlFlowGraph,dom:DominatorTree,prepBlock:BasicBlock,latchBlock:BasicBlock):Prototype{
+  const ops=p.instructions,prep=prepBlock.instructions.at(-1)!,latch=latchBlock.instructions.at(-1)!;
+  // Retain only verified whole-loop debug bindings. A source name with
+  // a lifetime starting or ending between the two native entries cannot
+  // be carried across the new common header.
+  const localRegisters=new Set<number>();
+  const nativeBoundaries=new Set([...ops.map(i=>i.pc),p.code.length]);
+  for(const local of p.locals){
+    if(local.register>=p.maxStackSize||local.startPc>prep.pc||
+       local.endPc<=latch.pc||!nativeBoundaries.has(local.startPc)||
+       !nativeBoundaries.has(local.endPc)||localRegisters.has(local.register)||
+       local.register>=prep.a&&local.register<=prep.a+2)return p;
+    localRegisters.add(local.register);
+  }
+
   // Model possible dynamic VM tops at every actual input edge. A
   // fixed-result CALL closes its produced top; arbitrary branches merge
   // both possibilities, and an unknown native transition leaves both.
@@ -45,11 +76,56 @@ export function linkDualLaneNumericPrep(p:Prototype):Prototype {
     prep.a!==latch.a||dom.dominates(hot,latchBlock!.id)||
     !dom.dominates(prepBlock!.id,latchBlock!.id))return p;
   const isControl=(r:number)=>r>=prep.a&&r<=prep.a+2;
-  if(ops.some(i=>i.capture&&isControl(i.capture.source)))return p;
+  // Register numbers are reused by later lexical lifetimes. Reject
+  // exposed control cells only when a referring closure can still be
+  // open on some entry to this prep; later captures do not count.
+  if(ops.some(i=>i.capture?.type===CaptureType.REF&&isControl(i.capture.source))){
+    const masks=new Map<number,number>([[cfg.entry,0]]);
+    const pending=[cfg.entry];
+    let atPrep=0,remaining=ops.length*5+16;
+    for(let at=0;at<pending.length&&--remaining>=0;at++){
+      const block=cfg.blocks[pending[at]!]!;
+      let opened=masks.get(block.id)!;
+      for(const op of block.instructions){
+        if(op===prep)atPrep|=opened;
+        if(op.capture?.type===CaptureType.REF&&isControl(op.capture.source))opened|=1<<(op.capture.source-prep.a);
+        if(op.opcode===Opcode.CLOSEUPVALS){
+          for(let r=0;r<3;r++)if(prep.a+r>=op.a)opened&=~(1<<r);
+        }
+      }
+      for(const target of block.successors){
+        const past=masks.get(target),next=(past??0)|opened;
+        if(past!==next){masks.set(target,next);pending.push(target);}
+      }
+    }
+    if(remaining<0||atPrep)return p;
+  }
+  const nativeClose=latchBlock.instructions.at(-2);
+  const closedCells=nativeClose?.opcode===Opcode.CLOSEUPVALS&&nativeClose.a>prep.a+2 ? nativeClose.a : undefined;
+  let hasCapturedCell=false, hasCall=false, hasAlternateReturn=false;
   const separateExit=latchBlock!.fallthrough!==follow;
   const ordinaryExit=latchBlock!.fallthrough;
+  // A body edge to the proven common exit is a break, not another trip.
+  // Keep even the zero/exhausted adapters in place; only plain JMP or NOP
+  // are transparent for identifying the shared block (never JMPBACK/JMPX).
+  function deadSimpleExit(id:number):number {
+    const visited=new Set<number>();
+    while(visited.size<16&&!visited.has(id)){
+      visited.add(id);
+      const b=cfg.blocks[id]!;
+      if(b.successors.length!==1||b.instructions.length===0||
+         !b.instructions.every(i=>i.opcode===Opcode.NOP||i.opcode===Opcode.JUMP))break;
+      id=b.successors[0]!;
+    }
+    return id;
+  }
+  const commonExit=deadSimpleExit(follow), sharesExit=commonExit===deadSimpleExit(ordinaryExit);
   const regions=new Set<number>(), active=new Set<number>();
+  let breaksBody=false;
   function walk(id:number):boolean{
+    if(sharesExit&&(id===follow||id===ordinaryExit||id===commonExit)){
+      breaksBody=true;return topBefore.get(cfg.blocks[id]!.startPc)===closed;
+    }
     if(id===follow||id===ordinaryExit||id===prepBlock!.id||active.has(id)||regions.size>=64)return false;
     if(regions.has(id))return true;
     const b=cfg.blocks[id];
@@ -61,8 +137,18 @@ export function linkDualLaneNumericPrep(p:Prototype):Prototype {
     active.add(id);
     for(const i of b.instructions){
       if(i===latch)continue;
-      if(i.defs.some(isControl)||i.call&&i.a<=prep.a+2||i.opcode===Opcode.CLOSEUPVALS||
-        i.opcode===Opcode.NATIVECALL||i.capture||i.opcode===Opcode.RETURN&&(!returns||i!==last))return false;
+      if(i.defs.some(isControl)||i.call&&i.a<=prep.a+2||
+        i.opcode===Opcode.CLOSEUPVALS&&i!==nativeClose||i.opcode===Opcode.NATIVECALL||
+        i.opcode===Opcode.RETURN&&(!returns||i!==last)||
+        i.opcode===Opcode.FORNPREP||i.opcode===Opcode.FORNLOOP||
+        i.opcode===Opcode.FORGPREP||i.opcode===Opcode.FORGPREP_INEXT||
+        i.opcode===Opcode.FORGPREP_NEXT||i.opcode===Opcode.FORGLOOP)return false;
+      if(i.capture?.type===CaptureType.REF){
+        if(isControl(i.capture.source)||closedCells===undefined||i.capture.source<closedCells)return false;
+        hasCapturedCell=true;
+      }
+      hasCall ||= !!i.call||isFastCall(i.opcode);
+      hasAlternateReturn ||= i.opcode===Opcode.RETURN;
       const consumes=i.call?.argumentCount==="multret"||i.opcode===Opcode.SETLIST&&i.c===0;
       if(consumes&&topBefore.get(i.pc)!==open)return false;
 
@@ -71,6 +157,14 @@ export function linkDualLaneNumericPrep(p:Prototype):Prototype {
     active.delete(id);regions.add(id);return true;
   }
   if(!walk(cold)||!walk(hot)||!regions.has(latchBlock!.id))return p;
+  // REF cells remain iteration-private only if the replaying path goes
+  // through the identical native close and contains no call or early return.
+  // The source loop must not carry any of those cells over its latch.
+  if(hasCapturedCell&&(hasCall||hasAlternateReturn||breaksBody))return p;
+
+  if(p.locals.some(local=>[...regions].some(id=>
+    cfg.blocks[id]!.instructions.some(i=>i.pc<local.startPc||i.pc>=local.endPc))))return p;
+
   for(const id of regions){
     const b=cfg.blocks[id]!;
     for(const pred of b.predecessors)
@@ -100,10 +194,8 @@ export function linkDualLaneNumericPrep(p:Prototype):Prototype {
   for(const i of ops){
     const line=lineAt(p,i.pc)??p.lineDefined, origin=i.originalPc??i.pc;
     if(i===prep)push(encodeAbc(Opcode.LOADB,flag,1,0),prepLine);
-    // Even a fixed-arity native call may reuse stack slots above its
-    // callee register. No first-trip information remains live on the
-    // latch edge, so reestablish the private flag after the proved
-    // closed top, before dispatching or exiting a completed trip.
+    // An open pack may have reused stack space while the body ran.
+    // Reestablish the private flag only after the native top is closed.
     if(i===latch)push(encodeAbc(Opcode.LOADB,flag,0,0),line);
     let raw=i.rawWord;
     if(i.jumpTarget!==undefined){
@@ -132,7 +224,11 @@ export function linkDualLaneNumericPrep(p:Prototype):Prototype {
   }
   const code=Uint32Array.from(words), instructions=decodeCodeStream(code,p.constants.length);
   instructions.forEach((i,index)=>{i.originalPc=origins[index];});
-  return {...p,code,instructions,maxStackSize:flag+1,lineInfo:p.lineInfo?{
+  // Map both ends of each half-open interval to the same original
+  // instruction boundary; synthetic dispatch instructions have no names.
+  const locals=p.locals.map(local=>({...local,
+    startPc:relocated(local.startPc),endPc:relocated(local.endPc)}));
+  return {...p,code,instructions,locals,maxStackSize:flag+1,lineInfo:p.lineInfo?{
     lineGapLog2:0,deltas:new Uint8Array(lines.length),
     absolute:Int32Array.from(lines.map((line,index)=>line-(lines[index-1]??0))),
   }:undefined};
