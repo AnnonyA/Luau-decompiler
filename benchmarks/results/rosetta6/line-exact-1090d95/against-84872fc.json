@@ -1,0 +1,70 @@
+{
+  "suite": {
+    "name": "rosetta-6",
+    "tier": "line-exact",
+    "hash": "4e9ce9c78d9daf78"
+  },
+  "before": {
+    "passed": 1258,
+    "total": 1262
+  },
+  "after": {
+    "passed": 1263,
+    "total": 1264
+  },
+  "gains": [
+    [
+      "generated",
+      "nasty1589",
+      "O0g1+l1",
+      "mismatch",
+      "pass"
+    ],
+    [
+      "generated",
+      "nasty1589",
+      "O0g2+l1",
+      "mismatch",
+      "pass"
+    ],
+    [
+      "gauntlet",
+      "nasty25879",
+      "O0g1+l1",
+      "mismatch",
+      "pass"
+    ],
+    [
+      "gauntlet",
+      "nasty25879",
+      "O0g2+l1",
+      "mismatch",
+      "pass"
+    ]
+  ],
+  "losses": [
+    [
+      "gauntlet",
+      "seed24713",
+      "O1g1+l1",
+      "pass",
+      "mismatch"
+    ]
+  ],
+  "eligibility_changes": [
+    [
+      "gauntlet",
+      "seed24713",
+      "O1g2+l1",
+      "unusable",
+      "pass"
+    ],
+    [
+      "gauntlet",
+      "seed24713",
+      "O2g2+l1",
+      "unusable",
+      "pass"
+    ]
+  ]
+}

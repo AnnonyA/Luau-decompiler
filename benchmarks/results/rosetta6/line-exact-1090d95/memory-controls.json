@@ -1,0 +1,55 @@
+{
+  "profile": "O1g1+l1",
+  "frozen_input_sha256": "a8e844fded1a0821c82b02f0f2819c3bf166b6d97494d20ee6a0629df0bda189",
+  "emitted_source_sha256": "3d59a3dd09cf268afb6397d0dc75da6fee8d6fff3b8073cbfe5cbb75fe1f0fe7",
+  "same_engine_controls": [
+    {
+      "attempt": 1,
+      "totals": {
+        "same-a": {
+          "pass": 1
+        },
+        "same-b": {
+          "unusable": 1
+        }
+      },
+      "failures": {}
+    },
+    {
+      "attempt": 2,
+      "totals": {
+        "same-a": {
+          "unusable": 1
+        },
+        "same-b": {
+          "pass": 1
+        }
+      },
+      "failures": {}
+    },
+    {
+      "attempt": 3,
+      "totals": {
+        "same-a": {
+          "unusable": 1
+        },
+        "same-b": {
+          "pass": 1
+        }
+      },
+      "failures": {}
+    },
+    {
+      "attempt": 4,
+      "totals": {
+        "same-a": {
+          "pass": 1
+        },
+        "same-b": {
+          "unusable": 1
+        }
+      },
+      "failures": {}
+    }
+  ]
+}
