@@ -4164,8 +4164,20 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
       return (i.opcode===Opcode.JUMPIF || i.opcode===Opcode.JUMPIFNOT) &&
         move?.opcode===Opcode.MOVE && move.a===i.a ? [i.pc] : [];
     }) : []);
-  const rewritten = facts === undefined ? [...original] : original.map(insn => {
+  // FORNPREP validates or converts its three control slots before entering
+  // the first trip. A direct truth test on the index therefore has one
+  // outcome, but only if no branch can enter it without that preparation.
+  // Keep the prep (including its zero-trip exit and conversion errors).
+  let directTargets: Set<number> | undefined;
+  const rewritten = facts === undefined ? [...original] : original.map((insn, at) => {
     let decision = branchOf(insn,facts.get(insn.pc)??new Map(),proto);
+    const prep = original[at - 1];
+    if (decision === undefined && !proto.locals.length && !proto.feedback.length &&
+        (insn.opcode === Opcode.JUMPIF || insn.opcode === Opcode.JUMPIFNOT) &&
+        prep?.opcode === Opcode.FORNPREP && insn.a === prep.a + 2) {
+      directTargets ??= new Set(original.flatMap(i => i.jumpTarget === undefined ? [] : [i.jumpTarget]));
+      if (!directTargets.has(insn.pc)) decision = insn.opcode === Opcode.JUMPIF;
+    }
     if(decision===undefined && numericCandidates.has(insn.pc)) {
       numericFacts ??= constantsAt(proto,joinedDivisions,true);
       if(numericFacts.get(insn.pc)?.get(insn.a)===numericJoin) decision=insn.opcode===Opcode.JUMPIF;
