@@ -1,0 +1,4 @@
+limits_jumps/O0g1: stock adapter returned both results; candidate matched its replayed text; original and both round trips matched.
+09b4776bcbe64a48eae848d10bb3f15fc28a1a6e5785479ba9a35999d57def15  0.luauc
+c3c51a30a1f0aaff50eb57950c2ce25203be652b0019a7ed22113c1e014828f9  base-engine.luau
+b2932a100bde40de307af748c9a63c60f7e7ead6ea79a9ff32d957e6c35e046a  luvex-candidate.luau
