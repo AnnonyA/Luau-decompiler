@@ -17,10 +17,11 @@ import { CaptureType, encodeAbc, encodeAd, encodeE, isFastCall, Opcode } from ".
 import { lineAt, type BytecodeModule, type LineInfo, type Prototype } from "./Prototype.js";
 import type { LuauConstant } from "./Constant.js";
 
-// Facts name VM registers, not source bindings. No heap values or library
-// identities enter this lattice: comparisons may otherwise call metamethods.
+// Facts name VM registers, not source bindings. The type-only lattice records
+// table truthiness, not heap identity: comparisons can still call metamethods.
 const numericJoin = Symbol("definitely numeric");
-type Scalar = null | boolean | number | string | typeof numericJoin;
+const tableTruth = Symbol("definitely a table");
+type Scalar = null | boolean | number | string | typeof numericJoin | typeof tableTruth;
 type Facts = Map<number, Scalar>;
 const unknown = Symbol("unknown");
 type Known = Scalar | typeof unknown;
@@ -3931,10 +3932,11 @@ function constant(value: LuauConstant | undefined): Known {
 const truthy = (value: Scalar): boolean => value !== null && value !== false;
 const same = (left: Scalar, right: Scalar): boolean => Object.is(left, right);
 
-function resultOf(insn: DecodedInstruction, facts: Facts, proto: Prototype, allowUnordered = false): Known {
+function resultOf(insn: DecodedInstruction, facts: Facts, proto: Prototype, allowUnordered = false, typeOnly = false): Known {
   const b: Known = facts.has(insn.b) ? facts.get(insn.b)! : unknown;
   const c: Known = facts.has(insn.c) ? facts.get(insn.c)! : unknown;
   switch (insn.opcode) {
+    case Opcode.NEWTABLE: case Opcode.DUPTABLE: return typeOnly ? tableTruth : unknown;
     case Opcode.LOADNIL: return null;
     case Opcode.LOADB: return insn.b !== 0;
     case Opcode.LOADN: return insn.d;
@@ -3951,6 +3953,9 @@ function resultOf(insn: DecodedInstruction, facts: Facts, proto: Prototype, allo
       // values; downstream recovery also consumes these facts.
       return !allowUnordered && Number.isNaN(quotient) ? unknown : quotient;
     }
+    case Opcode.MOD:
+      return typeOnly && (b===numericJoin||typeof b==="number") && (c===numericJoin||typeof c==="number")
+        ? numericJoin : unknown;
     case Opcode.ADD: case Opcode.SUB: case Opcode.MUL:
       if ((b === numericJoin && (c === numericJoin || typeof c === "number")) ||
           (c === numericJoin && typeof b === "number")) return numericJoin;
@@ -3967,7 +3972,8 @@ function branchOf(insn: DecodedInstruction, facts: Facts, proto: Prototype): boo
     case Opcode.JUMPIF: return truthy(a);
     case Opcode.JUMPIFNOT: return !truthy(a);
     case Opcode.JUMPIFEQ: case Opcode.JUMPIFNOTEQ: {
-      if (!facts.has(insn.aux!) || a===numericJoin || facts.get(insn.aux!)===numericJoin) return undefined;
+      if (!facts.has(insn.aux!) || a===numericJoin || a===tableTruth ||
+          facts.get(insn.aux!)===numericJoin || facts.get(insn.aux!)===tableTruth) return undefined;
       const equal = a === facts.get(insn.aux!);
       return insn.opcode === Opcode.JUMPIFEQ ? equal : !equal;
     }
@@ -3986,7 +3992,7 @@ function branchOf(insn: DecodedInstruction, facts: Facts, proto: Prototype): boo
     case Opcode.JUMPXEQKNIL: case Opcode.JUMPXEQKB: case Opcode.JUMPXEQKN: case Opcode.JUMPXEQKS: {
       const b = insn.opcode === Opcode.JUMPXEQKNIL ? null : insn.opcode === Opcode.JUMPXEQKB
         ? (insn.aux! & 1) !== 0 : constant(proto.constants[insn.constantIndex!]);
-      if (b === unknown || a===numericJoin) return undefined;
+      if (b === unknown || a===numericJoin || a===tableTruth) return undefined;
       const equal = a === b;
       return (insn.aux! & 0x80000000) !== 0 ? !equal : equal;
     }
@@ -3994,11 +4000,12 @@ function branchOf(insn: DecodedInstruction, facts: Facts, proto: Prototype): boo
   }
 }
 
-function transfer(insn: DecodedInstruction, facts: Facts, proto: Prototype, captured: ReadonlySet<number>, allowUnordered = false): void {
-  const result = resultOf(insn, facts, proto, allowUnordered);
+function transfer(insn: DecodedInstruction, facts: Facts, proto: Prototype, captured: ReadonlySet<number>, allowUnordered = false, typeOnly = false): void {
+  const result = resultOf(insn, facts, proto, allowUnordered, typeOnly);
+  const carried=typeOnly&&insn.opcode===Opcode.FORNPREP ? [0,1,2].map(i=>facts.get(insn.a+i)) : undefined;
   // Operations not proved primitive/inert can invoke a closure (including a
   // metamethod) that writes an open REF capture. Never propagate through it.
-  const inert = result !== unknown || isInert(insn.opcode) ||
+  const inert = result !== unknown && result!==tableTruth || isInert(insn.opcode) ||
     (insn.opcode === Opcode.AND || insn.opcode === Opcode.OR || insn.opcode === Opcode.NOT);
   if (!inert) for (const register of captured) facts.delete(register);
   if (insn.call || (insn.opcode === Opcode.GETVARARGS && insn.b === 0)) {
@@ -4006,6 +4013,9 @@ function transfer(insn: DecodedInstruction, facts: Facts, proto: Prototype, capt
   }
   for (const register of insn.defs) facts.delete(register);
   if (result !== unknown) facts.set(insn.a, result);
+  if(carried){
+    for(let i=0;i<3;i++)facts.set(insn.a+i,typeof carried[i]==="number"?carried[i]!:numericJoin);
+  }else if(typeOnly&&insn.opcode===Opcode.FORNLOOP)facts.set(insn.a+2,numericJoin);
 }
 
 function isInert(opcode: Opcode): boolean {
@@ -4019,7 +4029,7 @@ function isInert(opcode: Opcode): boolean {
 
 // An executable-edge constant propagation. Incoming states only lose facts as
 // additional predecessors become executable; unknown branches retain both arms.
-function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>, retainNumericJoin = false): Map<number, Facts> {
+function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>, retainNumericJoin = false, typeOnly = false): Map<number, Facts> {
   const insns = proto.instructions, byPc = new Map(insns.map((insn, index) => [insn.pc, index]));
   // An immediately consumed empty allocation has no alias, keys, or
   // metatable. Follow only a unique, ordinary incoming path through
@@ -4053,7 +4063,8 @@ function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>, re
   // exit through a locally constant guard. Analyze those marker paths with
   // no incoming facts as well. Extra unknown entries can only lose proofs;
   // actual reachability is still computed from the real function entry.
-  const entries = [...new Set([insns[0]!.pc, ...insns.filter(insn => insn.opcode === Opcode.FORNLOOP).map(insn => insn.pc)])];
+  const entries = typeOnly ? [insns[0]!.pc] :
+    [...new Set([insns[0]!.pc, ...insns.filter(insn => insn.opcode === Opcode.FORNLOOP).map(insn => insn.pc)])];
   const incoming = new Map<number, Facts>(entries.map(pc => [pc, new Map()]));
   const captured = new Set(insns.filter(insn => insn.capture?.type === CaptureType.REF).map(insn => insn.capture!.source));
   const work = [...entries], queued = new Set(work);
@@ -4065,7 +4076,7 @@ function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>, re
     const index = byPc.get(pc)!;
     const insn = insns[index]!, state = new Map(incoming.get(pc)!);
     const decision = branchOf(insn, state, proto);
-    transfer(insn, state, proto, captured, joinedDivisions?.has(insn.pc));
+    transfer(insn, state, proto, captured, joinedDivisions?.has(insn.pc), typeOnly);
     if (freshEmptyLengths.has(insn.pc)) state.set(insn.a, 0);
     const edges=successors(insn,insns[index+1]?.pc,decision);
     const fastEdge=retainNumericJoin && isFastCall(insn.opcode) ? insn.jumpTarget : undefined;
@@ -4162,6 +4173,11 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
   if (facts?.size === 0) return proto;
   const original = proto.instructions;
   let numericFacts: Map<number,Facts>|undefined;
+  let joinedTypes: Map<number,Facts>|undefined;
+  const compilerWithoutScopes=proto.locals.length===0&&proto.feedback.length===0&&original.length<4096
+    &&original.some(i=>i.opcode===Opcode.FORNPREP)&&original.some(i=>i.opcode===Opcode.FORNLOOP);
+  const sharedNumericEntries=compilerWithoutScopes?new Set(original.flatMap(i=>
+    i.opcode===Opcode.FORNLOOP&&i.jumpTarget!==undefined?[i.jumpTarget]:[])):undefined;
   const numericCandidates = new Set(proto.locals.length === 0 && proto.feedback.length === 0 &&
     original.some(i=>i.opcode===Opcode.JUMPBACK) ? original.flatMap((i,n)=>{
       const move=original[n-1];
@@ -4190,6 +4206,14 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
     if(decision===undefined && numericCandidates.has(insn.pc)) {
       numericFacts ??= constantsAt(proto,joinedDivisions,true);
       if(numericFacts.get(insn.pc)?.get(insn.a)===numericJoin) decision=insn.opcode===Opcode.JUMPIF;
+    }
+    if(decision===undefined&&compilerWithoutScopes&&(insn.opcode===Opcode.JUMPIF||insn.opcode===Opcode.JUMPIFNOT)){
+      // Type-only propagation neither supplies dead-value elimination nor
+      // substitutes heap values. It is used only on an ordinary Boolean edge.
+      joinedTypes??=constantsAt(proto,joinedDivisions,true,true);
+      const value=joinedTypes.get(insn.pc)?.get(insn.a);
+      const loopEntries=insn.jumpTarget!==undefined&&sharedNumericEntries?.has(insn.jumpTarget);
+      if(!loopEntries&&(value===numericJoin||value===tableTruth||typeof value==="number"))decision=insn.opcode===Opcode.JUMPIF;
     }
     if (decision !== undefined) {
       if (decision) return { ...insn, opcode: Opcode.JUMP, rawWord: encodeAd(Opcode.JUMP, 0, 0), width: 1, aux: undefined, uses: [], defs: [] };

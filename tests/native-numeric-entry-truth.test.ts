@@ -47,3 +47,25 @@ it.each([Opcode.JUMPIF, Opcode.JUMPIFNOT])("keeps a first-trip edge shared with 
     expect(normalized.instructions.some(i=>i.opcode===Opcode.FORNPREP)).toBe(true);
   }
 });
+
+it.each(["allocation","modulo","external value","overwritten allocation"] as const)(
+  "uses live local truth facts without deleting table allocation or uncertain tests (%s)", variant=>{
+  const {module}=decode(proto({numParams:1,maxStackSize:8,instructions:[
+    ad(Opcode.LOADN,4,2),                     // limit
+    ad(Opcode.LOADN,5,1),                     // step
+    ad(Opcode.LOADN,6,1),                     // index
+    ad(Opcode.FORNPREP,4,8),                  // zero-trip exit at 12
+    abc(Opcode.NEWTABLE,1,0,0),0,
+    variant==="overwritten allocation" ? abc(Opcode.MOVE,1,0,0) : abc(Opcode.MOD,2,6,5),
+    ad(Opcode.JUMPIFNOT,variant==="modulo"?2:variant==="external value"?0:1,3),
+    ad(Opcode.LOADN,3,18),
+    ad(Opcode.FORNLOOP,4,-6),                 // back to allocation at 4
+    abc(Opcode.RETURN,3,2,0),
+    abc(Opcode.RETURN,0,2,0),
+    abc(Opcode.RETURN,0,1,0),
+  ]}));
+  const p=normalizeControlFlow(module).prototypes[0]!;
+  expect(p.instructions.some(i=>(i.originalPc??i.pc)===7&&i.opcode===Opcode.JUMPIFNOT))
+    .toBe(variant==="external value"||variant==="overwritten allocation");
+  expect(p.instructions.some(i=>i.opcode===Opcode.NEWTABLE)).toBe(true);
+});
