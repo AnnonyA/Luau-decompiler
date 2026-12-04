@@ -55,3 +55,72 @@ export function sharedGuardShape(
   }
   return undefined;
 }
+
+/** Certify a short-circuit spine whose matching edges all enter one
+ * single-entry region. A path through the region may loop, but no edge
+ * can leave the region other than to its common follow. */
+export function sharedGuardRegion(
+  ir: FunctionIr, root: BasicBlock, follow: number,
+): {guards: BasicBlock[]; body: BasicBlock; region: Set<number>} | undefined {
+  const {blocks} = ir.cfg;
+  const predecessors = (id: number) => blocks[id]!.predecessors.filter(pred => !blocks[pred]!.unreachable);
+  const hasPhi = (id: number) => Boolean(ir.ssa.phis.get(id)?.length);
+  if (root.successors.length !== 2 || !blocks[follow] || hasPhi(root.id) || hasPhi(follow) ||
+      !ir.postDominators.postDominates(follow, root.id)) return undefined;
+  for (const bodyId of root.successors) {
+    const body = blocks[bodyId]!;
+    if (bodyId === follow || bodyId === root.id || hasPhi(bodyId)) continue;
+    const guards: BasicBlock[] = [];
+    const spine = new Set([root.id]);
+    let previous = root.id;
+    let next = root.successors.find(id => id !== bodyId)!;
+    while (next !== follow && !spine.has(next) && guards.length < 15) {
+      const guard = blocks[next]!;
+      const incoming = predecessors(next);
+      const test = guard.instructions[0];
+      if (guard.unreachable || guard.instructions.length !== 1 || !test || !comparisons.has(test.opcode) ||
+          test.defs.length !== 0 || guard.successors.length !== 2 || !guard.successors.includes(bodyId) ||
+          incoming.length !== 1 || incoming[0] !== previous || hasPhi(next)) break;
+      guards.push(guard);
+      spine.add(next);
+      previous = next;
+      next = guard.successors.find(id => id !== bodyId)!;
+    }
+    if (next !== follow || !guards.length) continue;
+
+    const region = new Set<number>();
+    const pending = [bodyId];
+    let valid = true;
+    while (pending.length) {
+      const id = pending.pop()!;
+      if (id === follow || region.has(id)) continue;
+      const current = blocks[id];
+      if (!current || current.unreachable || spine.has(id) || region.size >= 192 || !current.successors.length ||
+          !ir.dominators.dominates(bodyId, id) ||
+          current.instructions.some(insn =>
+            insn.opcode === Opcode.CAPTURE || insn.opcode === Opcode.CLOSEUPVALS ||
+            insn.opcode === Opcode.NEWCLOSURE || insn.opcode === Opcode.DUPCLOSURE ||
+            insn.opcode === Opcode.GETVARARGS ||
+            ((insn.opcode === Opcode.CALL || insn.opcode === Opcode.CALLFB) && (insn.b === 0 || insn.c === 0)))) {
+        valid = false;
+        break;
+      }
+      region.add(id);
+      for (const successor of current.successors) pending.push(successor);
+    }
+    if (!valid || region.size < 2 || [...region].some(id => predecessors(id).some(
+        pred => !region.has(pred) && !(id === bodyId && spine.has(pred))))) continue;
+    const reverse = [follow];
+    const reachesFollow = new Set(reverse);
+    while (reverse.length) {
+      for (const pred of predecessors(reverse.pop()!)) {
+        if (!region.has(pred) || reachesFollow.has(pred)) continue;
+        reachesFollow.add(pred);
+        reverse.push(pred);
+      }
+    }
+    if (reachesFollow.size !== region.size + 1) continue;
+    return {guards, body, region};
+  }
+  return undefined;
+}

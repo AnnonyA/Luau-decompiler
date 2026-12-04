@@ -32,7 +32,7 @@ import { eventCallbackName, nameFromMethod, nameFromProperty } from "./RobloxSem
 import { ClosureEffects } from "./ClosureEffects.js";
 import { analyzeClosureCachePriming, closureCacheKey, type CaptureIdentity } from "./ClosureCachePriming.js";
 import { groupDebugDeclarations, parallelLocalDefinitions } from "./DebugDeclarations.js";
-import { sharedGuardShape } from "./SharedGuards.js";
+import { sharedGuardShape, sharedGuardRegion } from "./SharedGuards.js";
 import { restoreTemplateFieldOrder } from "./TemplateFieldOrder.js";
 
 export interface FunctionIr {
@@ -2319,7 +2319,7 @@ class SourceBuilder {
         statements.push(...this.snapshotRegisterAliases(phi.register, binding.name));
     }
     let test = this.conditionFrom(last, true);
-    const shared = this.trySharedGuard(basic, join);
+    const shared = this.trySharedGuard(basic, join, stop, visited);
     if (shared) test = shared.test;
     const branchEnv = new Map(this.env);
     const branchEmitted = new Set(this.emitted);
@@ -2485,7 +2485,33 @@ class SourceBuilder {
     }
   }
 
-  private trySharedGuard(basic: BasicBlock, follow: number): {test: Expression; body: number} | undefined {
+  private trySharedGuard(
+    basic: BasicBlock, follow: number, stop: number | undefined, visited: ReadonlySet<number>,
+  ): {test: Expression; body: number} | undefined {
+    if (this.openPacks.size || this.pendingStack.some(pending => !pending.flushed)) return undefined;
+    const region = sharedGuardRegion(this.ir, basic, follow);
+    if (region) {
+      const active = this.currentLoop();
+      const ids = [...region.guards.map(guard => guard.id), ...region.region];
+      if (!this.emitted.has(follow) && (!active || active.blocks.includes(follow)) &&
+          !ids.some(id => id === stop || visited.has(id) || this.emitted.has(id) ||
+            (active && (!active.blocks.includes(id) || id === active.header ||
+              this.loopExit(id) !== undefined)) ||
+            this.ir.cfg.blocks[id]!.instructions.some(insn => this.consumed.has(insn.pc) ||
+              insn.defs.some(register => this.env.get(register)?.forwardRef)))) {
+        let test = this.conditionFrom(basic.instructions.at(-1)!, basic.fallthrough === region.body.id);
+        // These guards contain only their comparison (no pending definitions),
+        // so each test can be rendered against the unchanged split environment.
+        for (const guard of region.guards) {
+          const comparison = guard.instructions[0]!;
+          const right = this.conditionFrom(comparison, guard.fallthrough === region.body.id);
+          test = {kind: "binary", op: "or", left: test, right};
+          this.emitted.add(guard.id);
+          this.consumed.add(comparison.pc);
+        }
+        return {test, body: region.body.id};
+      }
+    }
     this.liveness ??= computeLiveness(this.ir.cfg);
     const shape = sharedGuardShape(this.ir, basic, follow, this.liveness);
     if (!shape || this.openPacks.size > 0 || this.pendingStack.some(pending => !pending.flushed)) return undefined;
