@@ -5,6 +5,7 @@ import {restoreNativeWrappedIteratorFactories} from "./reconstruct/NativeWrapped
 import { restoreNativeGuardWriteClosure } from "./reconstruct/NativeGuardWriteClosure.js";
 import { restoreNativeTableClosureFactories } from "./reconstruct/NativeTableClosureFactories.js";
 import { restoreNativeClosureTuples } from "./reconstruct/NativeClosureTuples.js";
+import {recoverLegacyConcatHandoffs} from "./reconstruct/LegacyConcatHandoffs.js";
 import {reuseFreshClosureFactories} from "./reconstruct/NativeFreshClosureFactories.js";
 import { recoverDeclaredContractFormalNames } from "./reconstruct/DeclaredContractFormalNames.js";
 import { recoverMetamethodRoleNames } from "./reconstruct/MetamethodRoleNames.js";
@@ -441,6 +442,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       if (options.recoverInlinedFunctions !== false) restoreNativeGuardedRecursiveCalls(ast, decoded.module, reconstructionModule);
       if (options.recoverInlinedFunctions !== false) restoreNativeSharedClosureFactories(ast, decoded.module, reconstructionModule);
     }
+    ast = recoverLegacyConcatHandoffs(ast, reconstructionModule);
     const validation = validateAst(ast);
     for (const failure of validation) {
       diagnostics.error(failure.code, failure.message);
