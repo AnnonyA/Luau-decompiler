@@ -3685,7 +3685,8 @@ class SourceBuilder {
   }
 
   private readonly openRecordLanes = new Map<number, ReadonlySet<number> | undefined>();
-  private readonly openVarargRecordSinks = new Set<number>();
+  private readonly ownedOpenRecordSinks = new Set<number>();
+  private readonly ownedNamedRecordFields = new Set<number>();
 
   /** Scalar selections can appear both in record keys and in the initial
    * array values. When all stores address a private fresh table, preserve
@@ -3715,8 +3716,8 @@ class SourceBuilder {
         op.operands.every(x=>x.pred>=0&&scalar(x.value,strings,next));
     };
     const blocks=new Set<number>(),stores=new Set<number>(), pending=[originId];
-    const recordWrites: Array<{block:number;pc:number;scalar:boolean}> = [];
-    let sink:number|undefined, instructions=0, backwards=false, varargSink:DecodedInstruction|undefined;
+    const recordWrites: Array<{block:number;pc:number;scalar:boolean;name?:string}> = [];
+    let sink:number|undefined, instructions=0, backwards=false, varargSink:DecodedInstruction|undefined, namedSink:DecodedInstruction|undefined;
     while(pending.length){
       const id=pending.pop()!;
       if(blocks.has(id))continue;
@@ -3740,6 +3741,14 @@ class SourceBuilder {
             // the literal could move its failure past intervening work.
             if(producer.a!==i.b||b.instructions[n-2]?.opcode!==Opcode.SETTABLE)return;
             varargSink=i;
+          }else if(recordWrites.length>0&&recordWrites.length<=8&&
+            recordWrites.every(write=>write.block===id&&write.name!==undefined)&&
+            new Set(recordWrites.map(write=>write.name)).size===recordWrites.length){
+            // All fixed string fields belong to the exclusive join, not
+            // to individual arms. No keyed write can be moved or shared
+            // across a runtime choice. Snapshot each value at its write,
+            // before the open producer or later writes can affect it.
+            namedSink=i;
           }else{
             const after=b.instructions.slice(n+1).find(x=>x.uses.includes(reg)||x.defs.includes(reg));
             if (!after || after.defs.includes(reg) || [Opcode.SETTABLE,Opcode.SETTABLEKS,Opcode.SETTABLEN,
@@ -3751,8 +3760,11 @@ class SourceBuilder {
            i.call?.resultCount==="multret"&&i.a<=reg||i.opcode===Opcode.GETVARARGS&&i.b===0&&i.a<=reg||
            i.opcode===Opcode.SETLIST&&i.c===0&&i.b<=reg) return;
         if(!i.uses.includes(reg))continue;
-        if(i.opcode!==Opcode.SETTABLE||i.b!==reg||i.a===reg||i.c===reg)return;
-        recordWrites.push({block:id,pc:i.pc,scalar:scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.a}`),false)&&
+        const name=i.opcode===Opcode.SETTABLEKS&&i.constantIndex!==undefined
+          ? this.stringConstant(i.constantIndex) : undefined;
+        if(i.b!==reg||i.a===reg||name===undefined&&(i.opcode!==Opcode.SETTABLE||i.c===reg))return;
+        recordWrites.push({block:id,pc:i.pc,name,scalar:name===undefined&&
+          scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.a}`),false)&&
           scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.c}`),true)});
         stores.add(id);
       }
@@ -3769,8 +3781,8 @@ class SourceBuilder {
     // private table is not needed by any branch while computing that key.
     const privateVararg=varargSink!==undefined&&recordWrites.length===1&&recordWrites[0]!.block===sink&&
       recordWrites[0]!.pc===varargSink.pc-2;
-    if(!privateVararg&&(backwards||varargSink||stores.size<2||recordWrites.some(write=>!write.scalar)))return;
-    if(privateVararg&&backwards){
+    if(!privateVararg&&!namedSink&&(backwards||varargSink||stores.size<2||recordWrites.some(write=>!write.scalar)))return;
+    if((privateVararg||namedSink)&&backwards){
       // A shuffled edge may go back in PC order without forming a loop.
       // Before moving a private allocation, verify the actual strict DAG
       // that ends at SETLIST; never elide a repeated construction.
@@ -3797,7 +3809,11 @@ class SourceBuilder {
           (stores.has(id)||b.instructions.some(i=>![Opcode.LOADN,Opcode.LOADK,Opcode.LOADKX,Opcode.LOADB,
             Opcode.LOADNIL,Opcode.MOVE,Opcode.NOP,Opcode.JUMP].includes(i.opcode))))return;
     }
-    if(privateVararg)this.openVarargRecordSinks.add(varargSink!.pc);
+    if(privateVararg)this.ownedOpenRecordSinks.add(varargSink!.pc);
+    if(namedSink){
+      this.ownedOpenRecordSinks.add(namedSink.pc);
+      for(const write of recordWrites)this.ownedNamedRecordFields.add(write.pc);
+    }
     blocks.delete(sink);
     this.openRecordLanes.set(table.startPc,blocks);
     return blocks;
@@ -4353,6 +4369,13 @@ class SourceBuilder {
             validFieldName
               ? { kind: "property", object: table, name }
               : { kind: "index", table, key: lit(name) };
+          if(this.ownedNamedRecordFields.has(insn.pc)){
+            const child=this.nestedChildOf(insn.a,pendingTable);
+            if(child)statements.push(...this.flushPending(child));
+            this.addSnapshottedField(pendingTable,
+              {...fieldKey,value:this.readRegister(insn.a,insn)},statements);
+            return {statements};
+          }
           const nested = this.nestedChildOf(insn.a, pendingTable);
           if (nested) {
             this.removePureField(pendingTable, { ...fieldKey, value: lit(null) });
@@ -4469,7 +4492,7 @@ class SourceBuilder {
               this.addField(pendingTable, field);
             }
           }
-          if(this.openVarargRecordSinks.has(insn.pc))statements.push(...this.flushPending(pendingTable));
+          if(this.ownedOpenRecordSinks.has(insn.pc))statements.push(...this.flushPending(pendingTable));
           return { statements };
         }
         if (insn.c !== 0) {
