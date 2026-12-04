@@ -1,0 +1,60 @@
+O0g1
+9af689b771b74d3bc89a2597fc938ea92bd81370aff427c42fcdaf9a6ed6a8db  measurements/stress-direct-arm/O0g1/baseline.out
+9af689b771b74d3bc89a2597fc938ea92bd81370aff427c42fcdaf9a6ed6a8db  measurements/stress-direct-arm/O0g1/candidate.out
+6c06c68088452fc29c62b11b11bfc36e0ff38e955b5a3f16cfd3a16118a2a77a  measurements/stress-direct-arm/O0g1/original.out
+measurements/stress-direct-arm/O0g1/baseline.out:-- Returned
+measurements/stress-direct-arm/O0g1/baseline.out:-- 56 traced calls
+measurements/stress-direct-arm/O0g1/candidate.out:-- Returned
+measurements/stress-direct-arm/O0g1/candidate.out:-- 56 traced calls
+measurements/stress-direct-arm/O0g1/original.out:-- Errored("memory limit")
+measurements/stress-direct-arm/O0g1/original.out:-- 43 traced calls
+O0g2
+9af689b771b74d3bc89a2597fc938ea92bd81370aff427c42fcdaf9a6ed6a8db  measurements/stress-direct-arm/O0g2/baseline.out
+9af689b771b74d3bc89a2597fc938ea92bd81370aff427c42fcdaf9a6ed6a8db  measurements/stress-direct-arm/O0g2/candidate.out
+5e7483f7cc8a19c749ba075940a781565cb379ec691d38c9d85654b2184adf45  measurements/stress-direct-arm/O0g2/original.out
+measurements/stress-direct-arm/O0g2/baseline.out:-- Returned
+measurements/stress-direct-arm/O0g2/baseline.out:-- 56 traced calls
+measurements/stress-direct-arm/O0g2/candidate.out:-- Returned
+measurements/stress-direct-arm/O0g2/candidate.out:-- 56 traced calls
+measurements/stress-direct-arm/O0g2/original.out:-- Errored("memory limit")
+measurements/stress-direct-arm/O0g2/original.out:-- 43 traced calls
+O1g1
+9af689b771b74d3bc89a2597fc938ea92bd81370aff427c42fcdaf9a6ed6a8db  measurements/stress-direct-arm/O1g1/baseline.out
+9af689b771b74d3bc89a2597fc938ea92bd81370aff427c42fcdaf9a6ed6a8db  measurements/stress-direct-arm/O1g1/candidate.out
+9af689b771b74d3bc89a2597fc938ea92bd81370aff427c42fcdaf9a6ed6a8db  measurements/stress-direct-arm/O1g1/original.out
+measurements/stress-direct-arm/O1g1/baseline.out:-- Returned
+measurements/stress-direct-arm/O1g1/baseline.out:-- 56 traced calls
+measurements/stress-direct-arm/O1g1/candidate.out:-- Returned
+measurements/stress-direct-arm/O1g1/candidate.out:-- 56 traced calls
+measurements/stress-direct-arm/O1g1/original.out:-- Returned
+measurements/stress-direct-arm/O1g1/original.out:-- 56 traced calls
+O1g2
+9af689b771b74d3bc89a2597fc938ea92bd81370aff427c42fcdaf9a6ed6a8db  measurements/stress-direct-arm/O1g2/baseline.out
+9af689b771b74d3bc89a2597fc938ea92bd81370aff427c42fcdaf9a6ed6a8db  measurements/stress-direct-arm/O1g2/candidate.out
+9af689b771b74d3bc89a2597fc938ea92bd81370aff427c42fcdaf9a6ed6a8db  measurements/stress-direct-arm/O1g2/original.out
+measurements/stress-direct-arm/O1g2/baseline.out:-- Returned
+measurements/stress-direct-arm/O1g2/baseline.out:-- 56 traced calls
+measurements/stress-direct-arm/O1g2/candidate.out:-- Returned
+measurements/stress-direct-arm/O1g2/candidate.out:-- 56 traced calls
+measurements/stress-direct-arm/O1g2/original.out:-- Returned
+measurements/stress-direct-arm/O1g2/original.out:-- 56 traced calls
+O2g1
+9af689b771b74d3bc89a2597fc938ea92bd81370aff427c42fcdaf9a6ed6a8db  measurements/stress-direct-arm/O2g1/baseline.out
+9af689b771b74d3bc89a2597fc938ea92bd81370aff427c42fcdaf9a6ed6a8db  measurements/stress-direct-arm/O2g1/candidate.out
+9af689b771b74d3bc89a2597fc938ea92bd81370aff427c42fcdaf9a6ed6a8db  measurements/stress-direct-arm/O2g1/original.out
+measurements/stress-direct-arm/O2g1/baseline.out:-- Returned
+measurements/stress-direct-arm/O2g1/baseline.out:-- 56 traced calls
+measurements/stress-direct-arm/O2g1/candidate.out:-- Returned
+measurements/stress-direct-arm/O2g1/candidate.out:-- 56 traced calls
+measurements/stress-direct-arm/O2g1/original.out:-- Returned
+measurements/stress-direct-arm/O2g1/original.out:-- 56 traced calls
+O2g2
+9af689b771b74d3bc89a2597fc938ea92bd81370aff427c42fcdaf9a6ed6a8db  measurements/stress-direct-arm/O2g2/baseline.out
+9af689b771b74d3bc89a2597fc938ea92bd81370aff427c42fcdaf9a6ed6a8db  measurements/stress-direct-arm/O2g2/candidate.out
+9af689b771b74d3bc89a2597fc938ea92bd81370aff427c42fcdaf9a6ed6a8db  measurements/stress-direct-arm/O2g2/original.out
+measurements/stress-direct-arm/O2g2/baseline.out:-- Returned
+measurements/stress-direct-arm/O2g2/baseline.out:-- 56 traced calls
+measurements/stress-direct-arm/O2g2/candidate.out:-- Returned
+measurements/stress-direct-arm/O2g2/candidate.out:-- 56 traced calls
+measurements/stress-direct-arm/O2g2/original.out:-- Returned
+measurements/stress-direct-arm/O2g2/original.out:-- 56 traced calls
