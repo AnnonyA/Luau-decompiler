@@ -212,7 +212,12 @@ export function preserveNativeCapturedLocals(ast: Chunk, module: BytecodeModule)
             ? lookupRobloxService(value.args[0].value) : undefined;
           const exactSourceSlot = module.prototypes[owner.prototypeId]?.locals.some(local=>
             local.register===owner.register && local.startPc < matches[0]!.end && local.endPc > owner.pc);
-          if (node.types && !(cleanRobloxEnvironment && !exactSourceSlot && service && existing===service)) node.types[i]=undefined;
+          // g1 has no local names, but a captured binding still has its raw
+          // definition and a unique live slot here. A service annotation would
+          // turn the compiler's any capture into userdata at recompile time.
+          const isCaptured = captured.get(node)?.has(i) === true;
+          if (node.types && !(cleanRobloxEnvironment && !exactSourceSlot && !isCaptured && service && existing===service))
+            node.types[i]=undefined;
         } else if (captured.get(node)?.has(i)) {
           const recovered=sourceType(tag);
           if (recovered && (!existing || (!sameStructuralKind(existing,recovered) && (tag&0x7f)!==7))) {

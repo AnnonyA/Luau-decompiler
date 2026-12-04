@@ -45,6 +45,16 @@ it('keeps inferred local presentation only when it does not contradict the prove
   expect(ordinary.source).toMatch(/^local Players: Players = game:GetService\("Players"\)/m);
 });
 
+it('keeps the any tag of a captured service without debug local names',()=>{
+  const read = (profile:string)=>readFileSync(new URL(`./fixtures/native-local-capture-types/local-${profile}.luauc`,import.meta.url));
+  const typed = decompile(read('O0g1+t1+y1')), ordinary = decompile(read('O0g1'));
+  if(!typed.ok || !ordinary.ok) throw new Error('fixtures decode');
+  expect(typed.source).toMatch(/^local Players = game:GetService\("Players"\)/m);
+  // Same spelling, inner scope, but its userdata tag is not any.
+  expect(typed.source).toMatch(/^ +local Players: Players = game:GetService\("Players"\)/m);
+  expect(ordinary.source).toMatch(/^local Players: Players = game:GetService\("Players"\)/m);
+});
+
 it('uses native table-allocation provenance only for the tagged captured slot',()=>{
   const read = (profile:string)=>readFileSync(new URL(`./fixtures/native-captured-table-types/table-${profile}.luauc`,import.meta.url));
   const typed = decompile(read('O0g2+t1+y1')), ordinary = decompile(read('O0g2'));
