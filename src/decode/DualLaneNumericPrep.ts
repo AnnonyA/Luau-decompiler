@@ -172,11 +172,20 @@ function rewrite(p:Prototype,cfg:ControlFlowGraph,dom:DominatorTree,prepBlock:Ba
     for(const i of b.instructions)
       if(isFastCall(i.opcode)&&i.jumpTarget!==undefined&&!regions.has(cfg.blockOfPc.get(i.jumpTarget)??-1))return p;
   }
-  // Keep native skip bundles intact. Inserts occur at the prep and its
-  // physical continuation, never inside a short skip or a native packet.
+  // Do not split a native short-skip packet. A fixed-result FASTCALL
+  // whose fallback CALL immediately precedes the latch is the one
+  // exception: both paths already meet at that boundary. Keep its CALL
+  // offset unchanged and let both paths execute the inserted reset.
+  const beforeLatch=ops[ops.indexOf(latch)-1];
+  const exactFastcallLatch=(i:typeof prep)=>isFastCall(i.opcode)&&
+    i.jumpTarget===latch.pc&&beforeLatch?.opcode===Opcode.CALL&&
+    beforeLatch.call?.resultCount!==undefined&&beforeLatch.call.resultCount!=="multret"&&
+    beforeLatch.pc>i.pc&&topBefore.get(i.pc)===closed;
   if(ops.some(i=>i.jumpTarget!==undefined&&
     (isFastCall(i.opcode)||i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT)&&
-    (i.pc<prep.pc&&i.jumpTarget>=prep.pc || (separateExit&&i.pc<=latch.pc&&i.jumpTarget>latch.pc || i.pc<latch.pc&&i.jumpTarget>=latch.pc))))return p;
+    (i.pc<prep.pc&&i.jumpTarget>=prep.pc ||
+      separateExit&&i.pc<=latch.pc&&i.jumpTarget>latch.pc ||
+      i.pc<latch.pc&&i.jumpTarget>=latch.pc&&!exactFastcallLatch(i))))return p;
   const flag=p.maxStackSize, pcMap=new Map<number,number>(), words:number[]=[], lines:number[]=[], origins:Array<number|undefined>=[];
   const push=(raw:number,line:number,origin?:number,aux?:number)=>{
     words.push(raw);lines.push(line);origins.push(origin);

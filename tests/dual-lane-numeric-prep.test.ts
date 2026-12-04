@@ -7,7 +7,8 @@ import {buildControlFlowGraph} from "../src/cfg/ControlFlowGraph.ts";
 import {computeDominators} from "../src/cfg/Dominators.ts";
 import {findNaturalLoops} from "../src/cfg/NaturalLoops.ts";
 import {linkDualLaneNumericPrep} from "../src/decode/DualLaneNumericPrep.ts";
-import {abc,ad,decode,Opcode,proto,sourceOf} from "./helpers.ts";
+import {BuiltinFunction} from "../src/decode/Opcode.ts";
+import {abc,ad,decode,importConst,Opcode,proto,sourceOf,strings} from "./helpers.ts";
 
 const sample=(escape=false)=>proto({
   numParams:3,maxStackSize:9,instructions:[
@@ -213,5 +214,68 @@ end
 `);
     expect(execFileSync(vm,[path],{encoding:"utf8",timeout:5000})).toBe(
       "false\tfalse\t0\t10\nfalse\ttrue\t0\t3\ntrue\tfalse\t0\t10\ntrue\ttrue\t0\t1\n");
+  }finally{rmSync(d,{force:true,recursive:true});}
+});
+
+const fastcallAtNativeLatch=(openCall=false)=>proto({
+  numParams:4,maxStackSize:11,
+  constants:[...strings("table","insert"),importConst(["table","insert"])],
+  instructions:[
+    abc(Opcode.MOVE,4,0),ad(Opcode.LOADN,5,1),ad(Opcode.LOADN,6,1),
+    ad(Opcode.FORNPREP,4,15), // 19: zero-trip return
+    abc(Opcode.ADD,7,6,2),ad(Opcode.JUMP,0,2),
+    abc(Opcode.ADD,7,6,3),abc(Opcode.NOP),
+    abc(Opcode.FASTCALL2,BuiltinFunction.TABLE_INSERT,1,5),7,
+    abc(Opcode.MOVE,9,1),abc(Opcode.MOVE,10,7),
+    ad(Opcode.GETIMPORT,8,2),0x80000400,
+    abc(Opcode.CALL,8,3,openCall?0:1),
+    ad(Opcode.FORNLOOP,4,-10),
+    abc(Opcode.MOVE,8,1),ad(Opcode.LOADN,9,77),abc(Opcode.RETURN,8,3),
+    abc(Opcode.MOVE,8,1),ad(Opcode.LOADN,9,44),abc(Opcode.RETURN,8,3),
+  ],
+});
+
+it("keeps fastcall and fallback joined before resetting a closed numeric latch",()=>{
+  const input=decode(fastcallAtNativeLatch()).module.prototypes[0]!;
+  const linked=linkDualLaneNumericPrep(input);
+  expect(linked).not.toBe(input);
+  const fast=linked.instructions.find(i=>i.opcode===Opcode.FASTCALL2)!;
+  const reset=linked.instructions.find(i=>i.pc===fast.jumpTarget)!;
+  const call=linked.instructions.find(i=>i.pc===reset.pc-1)!;
+  expect(fast.rawWord).toBe(input.instructions.find(i=>i.opcode===Opcode.FASTCALL2)!.rawWord);
+  expect(fast.aux).toBe(7);
+  expect(call).toMatchObject({opcode:Opcode.CALL,a:8,b:3,c:1});
+  expect(reset).toMatchObject({opcode:Opcode.LOADB,a:11,b:0});
+  expect(linked.instructions.find(i=>i.pc===reset.pc+1)?.opcode).toBe(Opcode.FORNLOOP);
+  const open=decode(fastcallAtNativeLatch(true)).module.prototypes[0]!;
+  expect(linkDualLaneNumericPrep(open)).toBe(open);
+});
+
+it.skipIf(!process.env.LUVEX_NATIVE_LUAU)("preserves first-trip values, fallback effects and distinct exits",()=>{
+  const rebuilt=sourceOf(proto({children:[fastcallAtNativeLatch()],instructions:[
+    ad(Opcode.NEWCLOSURE,0,0),abc(Opcode.RETURN,0,2),
+  ]}));
+  expect(rebuilt).toMatch(/for .+ = 1,/);
+  const d=mkdtempSync(join(tmpdir(),"luvex-latch-fastcall-"));
+  try{
+    const path=join(d,"case.luau");
+    writeFileSync(path,`local run=(function()
+${rebuilt}
+end)()
+local concat=table.concat
+local function runCase(n)
+    local out, tail = run(n,{},100,200)
+    print(n,concat(out,","),tail)
+end
+runCase(0)
+runCase(1)
+runCase(3)
+local insert = table.insert
+local env = getfenv(run)
+env.table = {insert=function(t,v) print("insert",v); insert(t,v) end}
+runCase(3)
+`);
+    expect(execFileSync(process.env.LUVEX_NATIVE_LUAU!,[path],{encoding:"utf8",timeout:5000})).toBe(
+      "0\t\t44\n1\t101\t77\n3\t101,202,203\t77\ninsert\t101\ninsert\t202\ninsert\t203\n3\t101,202,203\t77\n");
   }finally{rmSync(d,{force:true,recursive:true});}
 });
