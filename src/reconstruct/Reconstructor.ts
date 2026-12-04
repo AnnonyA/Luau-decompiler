@@ -2873,6 +2873,24 @@ class SourceBuilder {
     // with the name allocator; otherwise a subsequent value may reuse a name.
     const savedPhiNames = new Map(this.phiNames);
     const savedDeclaredPhis = new Set(this.declaredPhis);
+    // The speculative arm walkers may allocate a generic phi name before
+    // reaching the native lexical join. Reserve its actual label first only
+    // for a fresh, isolated result whose declaration starts at that join.
+    const key = `phi:${join}:${t}`;
+    const joinBlock = this.ir.cfg.blocks[join]!;
+    const rawJoin = joinBlock.instructions[0]?.originalPc ?? joinBlock.startPc;
+    const exactLabel = (proto: Prototype, pc: number) => {
+      const active = proto.locals.filter(local => local.register === t && local.startPc <= pc && pc < local.endPc);
+      return active.length === 1 && active[0]!.startPc === pc ? active[0]!.name : undefined;
+    };
+    const label = exactLabel(this.proto, joinBlock.startPc);
+    const family = this.phiFamilies.get(key);
+    if (label && isValidIdentifier(label) && label === exactLabel(normalizationSource(this.proto), rawJoin) &&
+        !this.phiNames.has(key) && (!family || family.size === 1) && !this.deadLoopPhis.has(key) &&
+        !this.loopPhiNames.has(`${join}:${t}`) && !this.existingPhiName(t) &&
+        !this.isDeclaredInScope(label)) {
+      this.setPhiName(key, this.allocator.claim(label));
+    }
     // Walk the guard block itself: it may hold the value (e.g. `t = x or y`)
     // while its other statements are ordinary prelude statements.
     const basicWalk = this.walkGuardBlock(basic, armsOverwrite ? undefined : t);
