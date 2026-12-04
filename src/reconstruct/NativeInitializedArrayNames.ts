@@ -1,5 +1,5 @@
 import {analyzeBindings,type Reference} from "../analysis/Bindings.js";
-import type {Chunk} from "../ast/Ast.js";
+import type {Chunk, Expression, GenericForStatement} from "../ast/Ast.js";
 import {Opcode} from "../decode/Opcode.js";
 import type {BytecodeModule} from "../decode/Prototype.js";
 import {isValidIdentifier} from "./Naming.js";
@@ -7,15 +7,30 @@ import {isValidIdentifier} from "./Naming.js";
 /** A list constructor can acquire its local name after SETLIST, where the
  * allocation PC by itself is outside the native debug range. Require one
  * private straight-line initializer in the exact slot before using its label. */
-export function restoreNativeInitializedArrayNames(ast:Chunk,normal:BytecodeModule,raw:BytecodeModule):Chunk {
+export function restoreNativeInitializedArrayNames(ast:Chunk,normal:BytecodeModule,raw:BytecodeModule,iteratorInputsOnly=false):Chunk {
   const p=raw.prototypes[raw.mainProtoId],n=normal.prototypes[raw.mainProtoId];
   if(!p?.lineInfo||!n||!p.locals.length||!p.instructions.some(i=>i.opcode===Opcode.SETLIST))return ast;
   const baseline=analyzeBindings(ast.body);
+  const iteratorInputs = new Set<Expression>();
+  const localCallees = new Set(iteratorInputsOnly ? baseline.bindings.flatMap(binding => binding.reads.map(read => read.node)) : []);
   const namesUsedInTypes=new Set<string>(), pending:unknown[]=[ast.body];
   let budget=60000;
   while(pending.length&&budget-->0){
     const value=pending.pop();
     if(!value||typeof value!=="object")continue;
+    if (iteratorInputsOnly && (value as {kind?:string}).kind === "generic-for") {
+      for (const [position,input] of (value as GenericForStatement).iterators.entries()) {
+        // Explicit iterator state is distinct from an inlined helper's
+        // argument masquerading as a local in a bare `for ... in array`.
+        // Leave the latter available for authored call-boundary recovery.
+        if (position>0 && input.kind === "identifier") iteratorInputs.add(input);
+        // The unshadowed standard iterator consumes exactly this source input.
+        if (input.kind === "call" && input.args.length === 1 && input.callee.kind === "identifier" &&
+            (input.callee.name === "pairs" || input.callee.name === "ipairs") &&
+            !localCallees.has(input.callee) && !baseline.globalWrites.has(input.callee.name))
+          iteratorInputs.add(input.args[0]!);
+      }
+    }
     for(const [k,v] of Object.entries(value)){
       if(["types","paramTypes","returnType","genericParams","varargType"].includes(k)){
         for(const t of Array.isArray(v)?v:[v])if(typeof t==="string")
@@ -41,24 +56,35 @@ export function restoreNativeInitializedArrayNames(ast:Chunk,normal:BytecodeModu
     const decl=b.declaration;
     if(b.scope!==ast.body||decl.kind!=="local"||decl.names.length!==1||decl.values.length!==1||
       decl.definition?.debugName||decl.debugDeclaration||decl.slotDefinitions||
-      b.writes.length||b.reads.length===0||b.reads.some(r=>r.declarationRoot))continue;
+      b.writes.length||b.reads.length===0||b.reads.some(r=>r.declarationRoot)||
+      (iteratorInputsOnly&&!b.reads.some(r=>iteratorInputs.has(r.node))))continue;
     const t=decl.values[0];
     if(t?.kind!=="table"||!t.nativeTableSite||t.nativeTableSite.ownerProtoId!==p.id||
-      t.fields.length===0||t.fields.length>16||t.fields.some(f=>f.key||f.name))continue;
+      t.fields.length===0||t.fields.length>128||t.fields.some(f=>f.key||f.name))continue;
     const site=t.nativeTableSite, allocAt=n.instructions.find(i=>i.pc===site.pc);
     const allocPc=allocAt?.originalPc??allocAt?.pc??site.pc;
     const cursor=p.instructions.findIndex(i=>i.pc===allocPc), alloc=p.instructions[cursor];
     if(alloc?.opcode!==Opcode.NEWTABLE||alloc.a!==site.register)continue;
     const reg=alloc.a, code=p.instructions;
-    let pos=cursor+1, store;
-    for(;pos<Math.min(code.length,cursor+28);pos++){
+    let pos=cursor+1, store, emitted=0;
+    for(;pos<Math.min(code.length,cursor+192);pos++){
       const i=code[pos]!;
-      if(i.opcode===Opcode.SETLIST&&i.a===reg){store=i;break;}
+      if(i.opcode===Opcode.SETLIST&&i.a===reg){
+        // Luau emits long constructors in batches. Prove contiguous slots
+        // in the same allocation, before either a read or a debug binding.
+        if(i.b!==reg+1||i.aux!==emitted+1)break;
+        if(i.c===0){
+          if(emitted===0)store=i;
+          break;
+        }
+        if(i.c===1||emitted+i.c-1>t.fields.length)break;
+        emitted+=i.c-1;
+        if(emitted===t.fields.length){store=i;break;}
+        continue;
+      }
       if(i.defs.includes(reg)||i.uses.includes(reg)||i.jumpTarget!==undefined||i.opcode===Opcode.RETURN)break;
     }
-    if(!store||store.b!==reg+1||store.aux!==1||
-      (store.c!==0&&store.c!==t.fields.length+1)||
-      code.some(i=>i.jumpTarget!==undefined&&i.jumpTarget>alloc.pc&&i.jumpTarget<=store.pc))continue;
+    if(!store||code.some(i=>i.jumpTarget!==undefined&&i.jumpTarget>alloc.pc&&i.jumpTarget<=store.pc))continue;
     if(store.c===0){
       const producer=code[pos-1], last=t.fields.at(-1)?.value;
       if((producer?.opcode!==Opcode.CALL&&producer?.opcode!==Opcode.CALLFB)||producer.c!==0||

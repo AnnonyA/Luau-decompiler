@@ -1,3 +1,4 @@
+import {recoverLegacyConcatHandoffs} from "./reconstruct/LegacyConcatHandoffs.js";
 import {reuseFreshClosureFactories} from "./reconstruct/NativeFreshClosureFactories.js";
 import { recoverDeclaredContractFormalNames } from "./reconstruct/DeclaredContractFormalNames.js";
 import { recoverMetamethodRoleNames } from "./reconstruct/MetamethodRoleNames.js";
@@ -249,7 +250,10 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
           resolvedKeys.has(`${diagnostic.prototypeId}:${instruction.d}`)) continue;
       diagnostics.push(originalDiagnostic(diagnostic));
     }
-    const raw = presentClosures(lowered.ast);
+    const closurePresented = presentClosures(lowered.ast);
+    const raw = (!options.nameCasing || options.nameCasing === "preserve")
+      ? restoreNativeInitializedArrayNames(closurePresented, reconstructionModule, decoded.module, true)
+      : closurePresented;
     const debugNames = new Set(reconstructionModule.prototypes.flatMap((prototype) => prototype.locals.map((local) => local.name)));
     const declarationNamesByPrototype = new Map(reconstructionModule.prototypes.map(prototype =>
       [prototype.id, new Set([...prototype.locals.map(local => local.name),
@@ -394,6 +398,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (options.ifExpressions !== false) ast = recoverTerminalFallbackLadders(ast);
     if (options.recoverInlinedFunctions !== false) reuseFreshClosureFactories(ast,reconstructionModule);
     ast = recoverNativeRootLifetimes(ast, reconstructionModule, decoded.module);
+    ast = recoverLegacyConcatHandoffs(ast, reconstructionModule);
     const validation = validateAst(ast);
     for (const failure of validation) {
       diagnostics.error(failure.code, failure.message);
