@@ -22,6 +22,26 @@ In LUVEX, upload a bytecode file, paste Base64 or try the built-in example.
 Processing runs in a cancellable browser worker; uploaded bytecode stays in your
 browser. The current limits are **16 MiB** per input and **15 seconds** per run.
 
+## Rosetta 6 results
+
+The official [Rosetta 6 suite](https://github.com/Scrensayol/rosetta/tree/cfbdabca80a74b7742aa39bd62483c5b6075c5ac)
+measured engine [`4574842`](https://github.com/AnnonyA/Luau-decompiler/commit/45748423ee3521e26eb216f5c81e19a9c26469e7).
+These are official verdicts on that exact engine, not comparisons with Rosetta 5.
+
+| Tier | Official verdicts | Incorrect or rejected eligible cases | Unusable originals | Complete report |
+| --- | ---: | ---: | ---: | --- |
+| Quick | 1,263/1,263 (100%) | 0 | 3 | [GitHub Actions](https://github.com/AnnonyA/Luau-decompiler/actions/runs/47254708037) |
+| Full | 12,663/12,663 (100%) | 0 | 3 | [GitHub Actions](https://github.com/AnnonyA/Luau-decompiler/actions/runs/47242965092) |
+
+The measured engine tree was [merged to `main` as `65c3f5a`](https://github.com/AnnonyA/Luau-decompiler/commit/65c3f5a2e7715cc9d851461fcdef2d8f1c960614).
+
+The official runner excludes originals it cannot execute. A separate local
+Quick run on the same engine reported 1,262/1,263: the VM hit its memory limit
+on a rebuilt stress case that passed on the GitHub runner. Neither the suite
+nor the VM's memory limit was changed. See [PR #100](https://github.com/AnnonyA/Luau-decompiler/pull/100)
+for the pinned reports and the local discrepancy. This table does not claim
+100% for the other tiers. Rosetta 6 Obfuscated is outside the current benchmark scope.
+
 ## Rosetta 5 results
 
 Official [Rosetta 5](https://github.com/Scrensayol/rosetta/tree/5806735e41e6ecfe236991bc06bffabb35459dd7)
