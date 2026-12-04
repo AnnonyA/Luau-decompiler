@@ -56,3 +56,47 @@ it.each(["generated", "authored", "different line"] as const)(
     expect(printLuau(loop).startsWith("do local status, message = pcall(")).toBe(kind==="generated");
     expect(printLuau(loop,{functionLineComments:true})).toMatch(/^do\n    local status, message = pcall\(/u);
   });
+
+it("preserves proved absolute callback lines without changing lexical bindings",async()=>{
+  const {block,chunk,ident,lit}=await import("../src/ast/Ast.js");
+  const {printLuau}=await import("../src/print/LuauPrinter.js");
+  const callee=(line:number)=>({
+    kind:"function-expr" as const,params:[],isVararg:false,line,nativeSingleLineBody:true as const,
+    nativeLastBodyLine:line,creationSite:{ownerProtoId:0,pc:line},
+    body:block([{kind:"expression-stmt",expression:{kind:"call",callee:ident("error"),
+      args:[lit("line -- in a string")],open:false}}]),
+  });
+  const checked=(line:number,name:string,materialized:boolean)=>({
+    kind:"local" as const,names:[name+"ok",name+"error"],values:[{
+      kind:"call" as const,callee:ident("pcall"),open:false,nativeSourceLine:line,
+      evaluation:{ownerProtoId:0,pc:line+1,operandPcs:[]},
+      args:[materialized?ident("callback"):callee(line)],
+    }],
+  });
+  const tree=chunk([
+    ...Array.from({length:12},(_,i)=>({kind:"local" as const,names:["filler"+i],values:[lit(i)]})),
+    {kind:"do",body:block([
+      checked(10,"one",false),
+      {kind:"local",names:["callback"],values:[callee(12)]},
+      checked(12,"two",true),checked(15,"three",false),
+      {kind:"expression-stmt",expression:{kind:"call",callee:ident("print"),
+        args:[ident("oneerror"),ident("twoerror"),ident("threeerror")],open:false}},
+    ])},
+  ]);
+  const ordinary=printLuau(tree);
+  const adjusted=printLuau(tree,{nativeLinePrefix:2});
+  const nativeRows=adjusted.split("\n").flatMap((line,i)=>/local (?:one|two|three)ok\b/.test(line)?[i+3]:[]);
+  expect(nativeRows).toEqual([10,12,15]);
+  expect(adjusted).not.toBe(ordinary);
+  expect(adjusted.match(/"line -- in a string"/g)).toHaveLength(3);
+  const vm=process.env.LUVEX_NATIVE_LUAU;
+  if(vm) {
+    const dir=mkdtempSync(join(tmpdir(),"luvex-line-origins-"));
+    try {
+      const path=join(dir,"test.luau");
+      writeFileSync(path,"assert(loadstring("+JSON.stringify("\n\n"+adjusted)+', "@prog"))()\n');
+      const out=execFileSync(vm,[path],{encoding:"utf8"});
+      expect([...out.matchAll(/prog:(\d+):/g)].map(m=>Number(m[1]))).toEqual([10,12,15]);
+    } finally {rmSync(dir,{recursive:true,force:true});}
+  }
+});

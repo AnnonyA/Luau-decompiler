@@ -122,6 +122,8 @@ import { inlineHelperLines, recoverInlineCalls } from "./reconstruct/InlineRecov
 export type TypeAnnotationMode = "off" | "functions" | "useful";
 
 export interface DecompileOptions extends DecodeOptions, PrintOptions, NameStyleOptions {
+  /** Keep native callback origins when exporting with a fixed source header. */
+  nativeLinePrefix?: number;
   debugNames?: boolean;
   typeAnnotations?: TypeAnnotationMode;
   ifExpressions?: boolean;
@@ -399,7 +401,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       diagnostics.error(failure.code, failure.message);
     }
 
-    const printOptions: PrintOptions = {indent: options.indent ?? 4, unicodeStrings: options.unicodeStrings,
+    const printOptions: PrintOptions = {nativeLinePrefix:options.nativeLinePrefix,indent: options.indent ?? 4, unicodeStrings: options.unicodeStrings,
       upvalueComments: options.upvalueComments, functionLineComments: options.functionLineComments, preferConst: options.preferConst,
       interpolatedStrings: options.interpolatedStrings};
     if (options.typeAnnotations !== "off") preserveNativeCapturedLocals(ast, decoded.module);

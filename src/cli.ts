@@ -5,7 +5,7 @@ import { decodeBytecode } from "./decode/Decoder.js";
 import { disassembleModule } from "./disasm/Disassembler.js";
 import { parseRuntimeContext } from "./reconstruct/RuntimeContext.js";
 import { startServer } from "./server.js";
-import { formatDecompiledSource } from "./print/SourcePresentation.js";
+import { EXPORTED_LUAU_HEADER_LINES, formatDecompiledSource } from "./print/SourcePresentation.js";
 
 function usage(): never {
   process.stderr.write("usage: luau-decompile <decompile|disassemble|info|serve> [file|port]\n");
@@ -53,7 +53,9 @@ if (command === "serve") {
   if (process.argv.includes("--no-context")) {
     options.runtimeContext = false;
   }
-  const result = decompile(bytes, options);
+  // The version comment and separator are part of the logical source. The
+  // first transport header identifies the build and is not a code line.
+  const result = decompile(bytes, {...options,nativeLinePrefix:EXPORTED_LUAU_HEADER_LINES});
   if (!result.ok) {
     process.stderr.write(`${result.error}\n`);
     process.exit(1);

@@ -1,3 +1,4 @@
+import { analyzeBindings } from "../analysis/Bindings.js";
 import type { Block, Chunk, Expression, Literal, Statement, TableField } from "../ast/Ast.js";
 import { isValidIdentifier } from "../reconstruct/Naming.js";
 import { escapedByte } from "../decode/BytecodeString.js";
@@ -33,24 +34,38 @@ export interface PrintOptions {
   functionLineComments?: boolean;
   preferConst?: boolean;
   interpolatedStrings?: boolean;
+  /** Physical source lines that precede the printed code in an export. */
+  nativeLinePrefix?: number;
 }
 
 export function printLuau(ast: Chunk, options: PrintOptions = {}): string {
   const bindings = analyzePrinterBindings(ast.body, options.preferConst ?? false, options.upvalueComments ?? false);
-  const printer = new Printer(options, bindings, analyzeCallBoundaries(ast.body));
+  const fixedCallbacks:Map<Expression,Extract<Expression,{kind:"function-expr"}>> = new Map();
+  if (options.nativeLinePrefix!==undefined) {
+    for (const binding of analyzeBindings(ast.body).bindings) {
+      const declaration=binding.declaration;
+      if (binding.captured || binding.writes.length || declaration.kind!=="local" ||
+          declaration.names.length!==1 || declaration.values.length!==1 ||
+          declaration.values[0]?.kind!=="function-expr") continue;
+      for (const use of binding.reads) fixedCallbacks.set(use.node,declaration.values[0]);
+    }
+  }
+  const printer = new Printer(options, bindings, analyzeCallBoundaries(ast.body),fixedCallbacks);
   printer.printBlock(ast.body, false, true);
   return printer.finish();
 }
 
 class Printer {
   private readonly lines: string[] = [];
+  private readonly absoluteAnchors: Array<{line:number;index:number}> = [];
   private indentLevel = 0;
   private exprDepth = 0;
   private pendingBlank = false;
   private readonly unit: string;
 
   constructor(private readonly options: PrintOptions, private readonly bindings: PrinterBindings,
-    private readonly callBoundaries: CallBoundaryPresentation) {
+    private readonly callBoundaries: CallBoundaryPresentation,
+    private readonly fixedCallbacks:ReadonlyMap<Expression,Extract<Expression,{kind:"function-expr"}>>=new Map()) {
     const indent = options.indent ?? 4;
     this.unit = indent === "tab" ? "\t" : " ".repeat(indent);
   }
@@ -74,10 +89,12 @@ class Printer {
       if (this.indentLevel === 0 && previous && topLevelBoundary(previous,statement)) this.pendingBlank = true;
       const before=this.lines.length;
       this.printStatement(statement, previous !== undefined);
+      let packed = false;
       if (previous && before>0 && this.lines.length===before+1 && !this.options.functionLineComments &&
           !this.options.upvalueComments && this.canShareNativeLine(previous,statement) &&
           !this.lines[before]!.includes("\n")) {
         this.lines[before-1] = this.lines[before-1]!.replace(/;$/u,"") + "; " + this.lines.pop()!.trimStart();
+        packed = true;
       } else if (keepLines) {
         const index = this.lines[before] === "" ? before + 1 : before;
         const line = nativeCallbackLine(statement);
@@ -85,12 +102,57 @@ class Printer {
         if (this.lines.length === index + 1 && isPortableLocal(statement) && !this.lines[index]!.includes("\n"))
           compactable.add(index);
       }
+      if (this.options.nativeLinePrefix!==undefined && !this.options.functionLineComments && !this.options.upvalueComments) {
+        const index = packed ? before-1 : this.lines[before]==="" ? before+1 : before;
+        const native = protectedSingleLine(statement,packed?this.fixedCallbacks:undefined);
+        if (native!==undefined && this.lines.length===index+1 && !this.lines[index]!.includes("\n"))
+          this.absoluteAnchors.push({line:native,index});
+      }
       previous=statement;
     }
-    if (keepLines && anchors.length >= 3) this.alignNativeCallbackLines(anchors,compactable);
+    if (keepLines && !this.alignProtectedCallOrigins() && anchors.length >= 3) this.alignNativeCallbackLines(anchors,compactable);
     if (wrap) {
       this.indentLevel -= 1;
     }
+  }
+
+  /** Line breaks between constructed printer rows are lexical whitespace.
+   * Align directly protected one-line callbacks with proved native origins;
+   * never split a row or change token text (including strings and comments). */
+  private alignProtectedCallOrigins():boolean {
+    const prefix=this.options.nativeLinePrefix;
+    if (prefix===undefined || prefix<0 || prefix>8 || this.absoluteAnchors.length<3) return false;
+    let start=0, current=prefix+1, budget=640;
+    const layout:string[]=[];
+    for (const {line,index} of this.absoluteAnchors) {
+      if (line<current || line>4096 || index<start || index>this.lines.length) return false;
+      const section=this.lines.slice(start,index);
+      const visual=section.reduce((n,row)=>n+row.split("\n").length,0);
+      const target=line-current, delta=visual-target;
+      if (Math.abs(delta)>budget) return false;
+      budget-=Math.abs(delta);
+      if (delta>0) {
+        for (let remaining=delta;remaining>0;remaining--) {
+          let best=-1,score=Infinity;
+          for (let j=1;j<section.length;j++) {
+            const left=section[j-1]!,right=section[j]!;
+            if (left.includes("--") || left.includes("\n") || right.includes("\n")) continue;
+            const n=!left.trim()||!right.trim()?0:left.trim().length+right.trim().length;
+            if (n>224 || n>=score) continue;
+            best=j;score=n;if(n===0)break;
+          }
+          if (best<0) return false;
+          const a=section[best-1]!,b=section[best]!;
+          section.splice(best-1,2,a.trim()&&b.trim()?a.trimEnd()+" "+b.trimStart():a.trim()?a:b);
+        }
+      } else for (let n=0;n<-delta;n++) section.push("");
+      layout.push(...section);
+      start=index;
+      current=line;
+    }
+    layout.push(...this.lines.slice(start));
+    this.lines.splice(0,this.lines.length,...layout);
+    return true;
   }
 
   /** Preserve relative native lines of adjacent callback invocations. Only
@@ -529,7 +591,7 @@ class Printer {
   }
 
   private nested(fn: PrintedFunction): string {
-    const nested = new Printer(this.options, this.bindings, this.callBoundaries);
+    const nested = new Printer(this.options, this.bindings, this.callBoundaries, this.fixedCallbacks);
     // Function fields begin at their record's field depth, not at the
     // surrounding statement. Keep both body and end aligned to that field.
     const expressionLevel = this.indentLevel + this.exprDepth;
@@ -539,6 +601,17 @@ class Printer {
     const body = nested.lines.length === 0 ? "" : nested.lines.join("\n") + "\n";
     return body + this.unit.repeat(expressionLevel);
   }
+}
+
+function protectedSingleLine(statement:Statement,fixed?:ReadonlyMap<Expression,Extract<Expression,{kind:"function-expr"}>>):number|undefined {
+  const call=statement.kind==="local" && statement.values.length===1 ? statement.values[0]
+    : statement.kind==="expression-stmt" ? statement.expression : undefined;
+  if (call?.kind!=="call" || !call.evaluation || call.callee.kind!=="identifier" ||
+      !["pcall","xpcall"].includes(call.callee.name)) return;
+  const callback=call.args[0], fn=callback?.kind==="identifier"?fixed?.get(callback):callback, source=call.nativeSourceLine;
+  if (source===undefined || !Number.isSafeInteger(source) || source<=0 || fn?.kind!=="function-expr" ||
+      !fn.nativeSingleLineBody || fn.line!==source || fn.creationSite?.ownerProtoId!==call.evaluation.ownerProtoId) return;
+  return source;
 }
 
 function nativeCallbackLine(statement:Statement): {line:number; owner:number} | undefined {
