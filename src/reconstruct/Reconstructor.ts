@@ -185,7 +185,14 @@ export function reconstructFunction(
   parentContext?: ChildContext,
 ): ReconstructedFunction {
   const allocator = parentContext ? new NameAllocator(parentContext.allocator) : moduleNameAllocator(module);
-  const names = new ReconstructionNames(analyzeClosureCachePriming(module));
+  const seen = new Set<number>(), reusable = new Set<number>();
+  for (const owner of module.prototypes) for (const instruction of owner.instructions) {
+    const id = instruction.opcode===Opcode.NEWCLOSURE ? owner.childProtoIds[instruction.d] : undefined;
+    if (id===undefined) continue;
+    if (seen.has(id)) reusable.add(id);
+    else seen.add(id);
+  }
+  const names = new ReconstructionNames(analyzeClosureCachePriming(module), reusable);
   const result = buildFunction(module, proto, allocator, parentContext?.captures ?? new Map(), names);
   names.finish();
   return result;
@@ -194,7 +201,8 @@ export function reconstructFunction(
 /** Cleanup still consumes chunk-wide spelling hints. Keep a suffix hint only
  * when every function that produced that spelling agrees on its origin. */
 class ReconstructionNames {
-  constructor(readonly closureCachePrimes: ReadonlyMap<string, readonly CaptureIdentity[]>) {}
+  constructor(readonly closureCachePrimes: ReadonlyMap<string, readonly CaptureIdentity[]>,
+    readonly reusableCaptureProtos: ReadonlySet<number>) {}
   readonly closureIdentityDiagnostics: Diagnostic[] = [];
   private readonly identityNotes = new Set<string>();
   identityDiagnostic(code: string, prototypeId: number, pc: number, message: string): void {
@@ -4174,7 +4182,7 @@ class SourceBuilder {
       case Opcode.SETUPVAL:
         statements.push({
           kind: "assign",
-          targets: [ident(this.upvalueName(insn.b))],
+          targets: [this.upvalueUse(ident(this.upvalueName(insn.b)), insn.b)],
           values: [this.readRegister(insn.a, insn)],
         });
         break;
@@ -5115,15 +5123,16 @@ class SourceBuilder {
     return depth > 0 && root.kind === "identifier" && this.isDeclaredInScope(root.name);
   }
 
+  private upvalueUse(e: Expression, slot: number): Expression {
+    return e.kind==="identifier"&&this.reconstructionNames.reusableCaptureProtos.has(this.proto.id)
+      ? {...e,nativeUpvalueSlot:{prototypeId:this.proto.id,slot}} : e;
+  }
+
   private upvalueExpr(index: number): Expression {
     const binding = this.captures.get(index);
-    if (binding?.mutable && binding.name) {
-      return ident(binding.name);
-    }
-    if (binding?.expression) {
-      return binding.expression;
-    }
-    return ident(this.upvalueName(index));
+    const e = binding?.mutable && binding.name ? ident(binding.name) :
+      binding?.expression ?? ident(this.upvalueName(index));
+    return this.upvalueUse(e, index);
   }
 
   private upvalueName(index: number): string {

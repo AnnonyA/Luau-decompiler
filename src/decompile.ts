@@ -1,3 +1,4 @@
+import {restoreNativeSharedClosureFactories} from "./reconstruct/NativeSharedClosureFactories.js";
 import {restoreNativeGuardedRecursiveCalls} from "./reconstruct/NativeGuardedRecursiveCalls.js";
 import {restoreNativeCallbackResultPackets} from "./reconstruct/NativeCallbackResultPackets.js";
 import {restoreNativeWrappedIteratorFactories} from "./reconstruct/NativeWrappedIteratorFactories.js";
@@ -433,6 +434,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       if (options.recoverInlinedFunctions !== false) restoreNativeWrappedIteratorFactories(ast, decoded.module, reconstructionModule);
       if (options.recoverInlinedFunctions !== false) restoreNativeCallbackResultPackets(ast, decoded.module, reconstructionModule);
       if (options.recoverInlinedFunctions !== false) restoreNativeGuardedRecursiveCalls(ast, decoded.module, reconstructionModule);
+      if (options.recoverInlinedFunctions !== false) restoreNativeSharedClosureFactories(ast, decoded.module, reconstructionModule);
     }
     const validation = validateAst(ast);
     for (const failure of validation) {

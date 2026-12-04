@@ -180,6 +180,8 @@ export type Expression =
 export interface Identifier {
   kind: "identifier";
   name: string;
+  /** Slot of a native read/write in a worker shared by multiple closures. */
+  nativeUpvalueSlot?: {prototypeId:number; slot:number};
 }
 
 export interface Literal {
