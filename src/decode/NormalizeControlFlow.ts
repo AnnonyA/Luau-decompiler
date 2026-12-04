@@ -4295,6 +4295,24 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
         pending.push([a.pc, b.pc]);
         continue;
       }
+      // An exact method packet can be the first action on both entries.
+      // NAMECALL and its fixed CALL are one unit; comparing the lookup
+      // alone would risk separating receiver setup or skipping an effect.
+      if (pureForks && l.opcode===Opcode.NAMECALL && r.opcode===Opcode.NAMECALL) {
+        const a=rewritten[li+1], b=rewritten[ri+1];
+        if (original[li]!.opcode!==Opcode.NAMECALL || original[ri]!.opcode!==Opcode.NAMECALL ||
+            l.rawWord!==r.rawWord || l.aux!==r.aux || a?.opcode!==Opcode.CALL || b?.opcode!==Opcode.CALL ||
+            original[li+1]?.opcode!==Opcode.CALL || original[ri+1]?.opcode!==Opcode.CALL ||
+            a.pc!==l.pc+l.width || b.pc!==r.pc+r.width || a.a!==l.a || b.a!==r.a ||
+            a.b<2 || a.c!==2 || a.rawWord!==b.rawWord) return false;
+        explicitTargets ??= new Set([...original, ...rewritten].flatMap(insn=>
+          insn.jumpTarget===undefined ? [] : [insn.jumpTarget]));
+        if (explicitTargets.has(a.pc) || explicitTargets.has(b.pc)) return false;
+        const x=original[li+2], y=original[ri+2];
+        if (!x || !y || --budget<0) return false;
+        pending.push([x.pc,y.pc]);
+        continue;
+      }
       if (pureForks && (l.opcode !== r.opcode || l.a !== r.a)) {
         const forkTargets = (i:DecodedInstruction, at:number) =>
           (i.opcode===Opcode.JUMPIF || i.opcode===Opcode.JUMPIFNOT) && original[at]!.opcode===i.opcode
