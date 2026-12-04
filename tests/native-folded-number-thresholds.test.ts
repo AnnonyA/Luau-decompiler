@@ -20,7 +20,9 @@ it.each(["entry","ambiguous","different-role"].flatMap(fixture=>
     expect(out.validation).toEqual([]);
     expect(out.source.includes("a - b > MARGIN and a + b >= MARGIN")).toBe(fixture==="entry");
     if (fixture!=="entry") expect(out.source).toContain("a - b > 0.125 and a + b >= 0.125");
-    if (fixture==="different-role") expect(out.source).toContain("notify(0.125)");
+    // The statically identified call argument can retain its binding even
+    // when the two ordered comparison operands deliberately stay literal.
+    if (fixture==="different-role") expect(out.source).toContain("notify(MARGIN)");
     const native=process.env.LUVEX_NATIVE_LUAU, stock=process.env.LUVEX_NATIVE_ROSETTA;
     if (!native&&!stock) return;
     const dir=mkdtempSync(join(tmpdir(),"luvex-folded-number-thresholds-"));
@@ -35,7 +37,7 @@ it.each(["entry","ambiguous","different-role"].flatMap(fixture=>
         expect(actual.toString()).toContain("inside\ttrue");
         expect(actual.toString()).toContain("nan\tfalse");
       }
-      if (stock&&fixture==="entry") {
+      if (stock&&(fixture==="entry"||fixture==="different-role")) {
         const sig=(data:Uint8Array)=>{
           const {module}=decodeBytecode(data,{opcodeEncoding:"official"});
           const fn=module.prototypes.find(p=>p.debugName==="between");
