@@ -17,8 +17,28 @@ export function linkDualLaneNumericPrep(p:Prototype):Prototype {
   if(preps.length!==1||latches.length!==1)return p;
   const [prepBlock]=preps, [latchBlock]=latches;
   const prep=prepBlock!.instructions.at(-1)!, latch=latchBlock!.instructions.at(-1)!;
-  if(prep.pc>=latch.pc||ops.some(i=>i.pc<prep.pc&&
-    (i.call?.resultCount==="multret"||i.opcode===Opcode.GETVARARGS&&i.b===0)))return p;
+  if(prep.pc>=latch.pc)return p;
+  // Model possible dynamic VM tops at every actual input edge. A
+  // fixed-result CALL closes its produced top; arbitrary branches merge
+  // both possibilities, and an unknown native transition leaves both.
+  const closed=1,open=2, topBefore=new Map<number,number>(), inTop=new Map([[cfg.entry,closed]]);
+  const todo=[cfg.entry]; let budget=ops.length*4+16;
+  for(let n=0;n<todo.length&&--budget>=0;n++){
+    const block=cfg.blocks[todo[n]!]!;let top=inTop.get(block.id)!;
+    for(const i of block.instructions){
+      topBefore.set(i.pc,top);
+      if(i.call)top=i.call.resultCount==="multret"?open:closed;
+      else if(i.opcode===Opcode.GETVARARGS&&i.b===0)top=open;
+      else if(i.opcode===Opcode.SETLIST&&i.c===0)top=closed;
+      else if(i.opcode===Opcode.NATIVECALL)top=open|closed;
+    }
+    for(const to of block.successors){
+      const before=inTop.get(to)??0, after=before|top;
+      if(after!==before){inTop.set(to,after);todo.push(to);}
+    }
+  }
+  if(budget<0||topBefore.get(prep.pc)!==closed||topBefore.get(latch.pc)!==closed)return p;
+
   const cold=prepBlock!.fallthrough, hot=latchBlock!.branch, follow=prepBlock!.branch;
   if(cold===undefined||hot===undefined||follow===undefined||
     cold===hot||follow===hot||follow===cold||latchBlock!.fallthrough===undefined||
@@ -33,14 +53,19 @@ export function linkDualLaneNumericPrep(p:Prototype):Prototype {
     if(id===follow||id===ordinaryExit||id===prepBlock!.id||active.has(id)||regions.size>=64)return false;
     if(regions.has(id))return true;
     const b=cfg.blocks[id];
-    if(!b||b.unreachable||!b.successors.length)return false;
+    if(!b||b.unreachable)return false;
+    const last=b.instructions.at(-1);
+    const returns=last?.opcode===Opcode.RETURN&&last.b>0&&!b.successors.length;
+    if(!b.successors.length&&!returns)return false;
+    if(returns&&topBefore.get(last!.pc)!==closed)return false;
     active.add(id);
     for(const i of b.instructions){
       if(i===latch)continue;
-      if(i.defs.some(isControl)||i.call&&(i.call.argumentCount==="multret"||i.call.resultCount==="multret"||i.a<=prep.a+2)||
-        i.opcode===Opcode.SETLIST&&i.c===0||
-        i.opcode===Opcode.GETVARARGS&&i.b===0||i.opcode===Opcode.CLOSEUPVALS||
-        i.opcode===Opcode.NATIVECALL||i.capture||i.opcode===Opcode.RETURN)return false;
+      if(i.defs.some(isControl)||i.call&&i.a<=prep.a+2||i.opcode===Opcode.CLOSEUPVALS||
+        i.opcode===Opcode.NATIVECALL||i.capture||i.opcode===Opcode.RETURN&&(!returns||i!==last))return false;
+      const consumes=i.call?.argumentCount==="multret"||i.opcode===Opcode.SETLIST&&i.c===0;
+      if(consumes&&topBefore.get(i.pc)!==open)return false;
+
     }
     if(id!==latchBlock!.id&&!b.successors.every(walk))return false;
     active.delete(id);regions.add(id);return true;
@@ -57,7 +82,7 @@ export function linkDualLaneNumericPrep(p:Prototype):Prototype {
   // physical continuation, never inside a short skip or a native packet.
   if(ops.some(i=>i.jumpTarget!==undefined&&
     (isFastCall(i.opcode)||i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT)&&
-    (i.pc<prep.pc&&i.jumpTarget>=prep.pc || separateExit&&i.pc<=latch.pc&&i.jumpTarget>latch.pc)))return p;
+    (i.pc<prep.pc&&i.jumpTarget>=prep.pc || (separateExit&&i.pc<=latch.pc&&i.jumpTarget>latch.pc || i.pc<latch.pc&&i.jumpTarget>=latch.pc))))return p;
   const flag=p.maxStackSize, pcMap=new Map<number,number>(), words:number[]=[], lines:number[]=[], origins:Array<number|undefined>=[];
   const push=(raw:number,line:number,origin?:number,aux?:number)=>{
     words.push(raw);lines.push(line);origins.push(origin);
@@ -68,13 +93,18 @@ export function linkDualLaneNumericPrep(p:Prototype):Prototype {
   // body and never replay the prep. If exit tails differ, the same flag
   // selects the untouched zero-trip or exhausted path.
   const prepLine=lineAt(p,prep.pc)??p.lineDefined, dispatch=prep.pc+2;
-  const relocated=(pc:number)=>pc+(pc>prep.pc?3:0)+(separateExit&&pc>latch.pc?1:0);
+  const relocated=(pc:number)=>pc+(pc>prep.pc?3:0)+((Number(separateExit)+1)*(pc>latch.pc?1:0));
   for(const i of ops)pcMap.set(i.pc,relocated(i.pc));
   pcMap.set(p.code.length,relocated(p.code.length));
-  const exitDispatch=relocated(latch.pc)+1;
+  const exitDispatch=relocated(latch.pc)+2;
   for(const i of ops){
     const line=lineAt(p,i.pc)??p.lineDefined, origin=i.originalPc??i.pc;
     if(i===prep)push(encodeAbc(Opcode.LOADB,flag,1,0),prepLine);
+    // Even a fixed-arity native call may reuse stack slots above its
+    // callee register. No first-trip information remains live on the
+    // latch edge, so reestablish the private flag after the proved
+    // closed top, before dispatching or exiting a completed trip.
+    if(i===latch)push(encodeAbc(Opcode.LOADB,flag,0,0),line);
     let raw=i.rawWord;
     if(i.jumpTarget!==undefined){
       const target=i===latch?dispatch:i===prep&&separateExit?exitDispatch:pcMap.get(i.jumpTarget);
