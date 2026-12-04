@@ -44,21 +44,31 @@ export function restoreNativeInitializedArrayNames(ast:Chunk,normal:BytecodeModu
       b.writes.length||b.reads.length===0||b.reads.some(r=>r.declarationRoot))continue;
     const t=decl.values[0];
     if(t?.kind!=="table"||!t.nativeTableSite||t.nativeTableSite.ownerProtoId!==p.id||
-      t.fields.length===0||t.fields.length>16||t.fields.some(f=>f.key||f.name))continue;
+      t.fields.length===0||t.fields.length>128||t.fields.some(f=>f.key||f.name))continue;
     const site=t.nativeTableSite, allocAt=n.instructions.find(i=>i.pc===site.pc);
     const allocPc=allocAt?.originalPc??allocAt?.pc??site.pc;
     const cursor=p.instructions.findIndex(i=>i.pc===allocPc), alloc=p.instructions[cursor];
     if(alloc?.opcode!==Opcode.NEWTABLE||alloc.a!==site.register)continue;
     const reg=alloc.a, code=p.instructions;
-    let pos=cursor+1, store;
-    for(;pos<Math.min(code.length,cursor+28);pos++){
+    let pos=cursor+1, store, emitted=0;
+    for(;pos<Math.min(code.length,cursor+192);pos++){
       const i=code[pos]!;
-      if(i.opcode===Opcode.SETLIST&&i.a===reg){store=i;break;}
+      if(i.opcode===Opcode.SETLIST&&i.a===reg){
+        // Luau emits long constructors in batches. Prove contiguous slots
+        // in the same allocation, before either a read or a debug binding.
+        if(i.b!==reg+1||i.aux!==emitted+1)break;
+        if(i.c===0){
+          if(emitted===0)store=i;
+          break;
+        }
+        if(i.c===1||emitted+i.c-1>t.fields.length)break;
+        emitted+=i.c-1;
+        if(emitted===t.fields.length){store=i;break;}
+        continue;
+      }
       if(i.defs.includes(reg)||i.uses.includes(reg)||i.jumpTarget!==undefined||i.opcode===Opcode.RETURN)break;
     }
-    if(!store||store.b!==reg+1||store.aux!==1||
-      (store.c!==0&&store.c!==t.fields.length+1)||
-      code.some(i=>i.jumpTarget!==undefined&&i.jumpTarget>alloc.pc&&i.jumpTarget<=store.pc))continue;
+    if(!store||code.some(i=>i.jumpTarget!==undefined&&i.jumpTarget>alloc.pc&&i.jumpTarget<=store.pc))continue;
     if(store.c===0){
       const producer=code[pos-1], last=t.fields.at(-1)?.value;
       if((producer?.opcode!==Opcode.CALL&&producer?.opcode!==Opcode.CALLFB)||producer.c!==0||
