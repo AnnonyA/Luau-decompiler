@@ -251,7 +251,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     }
     const closurePresented = presentClosures(lowered.ast);
     const raw = (!options.nameCasing || options.nameCasing === "preserve")
-      ? restoreNativeInitializedArrayNames(closurePresented, reconstructionModule, decoded.module)
+      ? restoreNativeInitializedArrayNames(closurePresented, reconstructionModule, decoded.module, true)
       : closurePresented;
     const debugNames = new Set(reconstructionModule.prototypes.flatMap((prototype) => prototype.locals.map((local) => local.name)));
     const declarationNamesByPrototype = new Map(reconstructionModule.prototypes.map(prototype =>
