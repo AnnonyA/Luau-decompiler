@@ -146,7 +146,14 @@ class Printer {
   private alignProtectedCallOrigins():boolean {
     const prefix=this.options.nativeLinePrefix;
     if (prefix===undefined || prefix<0 || prefix>8 || this.absoluteAnchors.length<3) return false;
-    let start=0, current=prefix+1, budget=640;
+    // Keep the ordinary layout whenever it fits. Try a denser fallback
+    // with the same line-origin and lexical checks only if it does not.
+    return this.tryProtectedCallLayout(prefix,640,224,256) ||
+      this.tryProtectedCallLayout(prefix,1280,384,416);
+  }
+
+  private tryProtectedCallLayout(prefix:number,budget:number,rowWidth:number,suffixWidth:number):boolean {
+    let start=0, current=prefix+1;
     const layout:string[]=[];
     const prefixes=new Map<number,string>();
     for (const {line,index} of this.absoluteAnchors) {
@@ -178,7 +185,7 @@ class Printer {
             const left=section[j-1]!,right=section[j]!;
             if (left.includes("--") || left.includes("\n") || right.includes("\n")) continue;
             const n=!left.trim()||!right.trim()?0:left.trim().length+right.trim().length;
-            if (n>224 || n>=score) continue;
+            if (n>rowWidth || n>=score) continue;
             best=j;score=n;if(n===0)break;
           }
           if(best<0){
@@ -188,7 +195,7 @@ class Printer {
             if(section.length<=(start===0?0:1))return false;
             const row=section.at(-1)!, first=this.lines[index]!.split("\n",1)[0]!;
             const combined=row.trim()+" "+(prefixes.get(index)??"");
-            if(row.includes("--")||row.includes("\n")||combined.length+first.trim().length>256)return false;
+            if(row.includes("--")||row.includes("\n")||combined.length+first.trim().length>suffixWidth)return false;
             section.pop();
             prefixes.set(index,combined.trimStart());
             continue;

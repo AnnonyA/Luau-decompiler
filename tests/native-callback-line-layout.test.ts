@@ -232,3 +232,45 @@ it.each([false,true])("aligns a native multiline callback through a proved lexic
     }finally{rmSync(dir,{recursive:true,force:true});}
   }
 });
+
+it("keeps protected origins after a dense native prefix without changing execution order",async()=>{
+  const {block,chunk,ident,lit}=await import("../src/ast/Ast.js");
+  const {printLuau}=await import("../src/print/LuauPrinter.js");
+  const invoke=(name:string,args:import("../src/ast/Ast.js").Expression[])=>({
+    kind:"expression-stmt" as const,expression:{kind:"call" as const,callee:ident(name),open:false,args},
+  });
+  const checked=(line:number)=>({
+    kind:"local" as const,names:["status"+line,"message"+line],values:[{
+      kind:"call" as const,callee:ident("pcall"),open:false,nativeSourceLine:line,
+      evaluation:{ownerProtoId:0,pc:line+1,operandPcs:[]},
+      args:[{
+        kind:"function-expr" as const,params:[],isVararg:false,line,
+        nativeLastBodyLine:line,nativeSingleLineBody:true as const,
+        creationSite:{ownerProtoId:0,pc:line},body:block([invoke("error",[lit("dense")])]),
+      }],
+    }],
+  });
+  const tree=chunk([
+    invoke("print",[lit("z".repeat(252))]),
+    ...Array.from({length:40},(_,i)=>invoke("print",[lit(i),lit("x".repeat(17))])),
+    checked(9),checked(10),checked(11),
+    invoke("print",[ident("message9"),ident("message10"),ident("message11")]),
+  ]);
+  const ordinary=printLuau(tree), adjusted=printLuau(tree,{nativeLinePrefix:2});
+  const lines=adjusted.split("\n").flatMap((row,index)=>/local status\d+, message/.test(row)?[index+3]:[]);
+  expect(lines).toEqual([9,10,11]);
+  const vm=process.env.LUVEX_NATIVE_LUAU;
+  if(vm){
+    const dir=mkdtempSync(join(tmpdir(),"luvex-dense-line-layout-"));
+    try{
+      const path=join(dir,"dense.luau");
+      const run=(source:string)=>{
+        writeFileSync(path,"assert(loadstring("+JSON.stringify("\n\n"+source)+', "@prog"))()\n');
+        return execFileSync(vm,[path],{encoding:"utf8"});
+      };
+      const want=run(ordinary), got=run(adjusted);
+      expect(got.replace(/prog:\d+:/g,"prog:?:")).toBe(want.replace(/prog:\d+:/g,"prog:?:"));
+      expect([...got.matchAll(/prog:(\d+):/g)].map(m=>Number(m[1]))).toEqual([9,10,11]);
+    }finally{rmSync(dir,{recursive:true,force:true});}
+  }
+});
