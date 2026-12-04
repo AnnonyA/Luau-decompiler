@@ -139,7 +139,20 @@ export function annotateNativeFormals(ast: Chunk, module: BytecodeModule, raw = 
     if (node.kind === 'function-expr' || node.kind === 'function-decl') {
       const evidence = hintsAt(node);
       const hints = evidence?.hints;
-      const offset = node.kind === 'function-decl' && node.name.includes(':') ? 1 : 0;
+      let offset = node.kind === 'function-decl' && node.name.includes(':') ? 1 : 0;
+      const receiverType = hints?.[0];
+      // Luau's colon syntax cannot spell an annotated receiver. Keep the
+      // existing self binding and slot, but use the equivalent dotted form if
+      // the exact creation site proves a nondefault receiver tag. The VM's
+      // compiler already supplies the table tag for a native colon receiver.
+      if (node.kind === 'function-decl' && !node.local && offset === 1 &&
+          hints?.length === node.params.length + 1 && receiverType && receiverType !== 'any' && receiverType !== '{ [any]: any }' &&
+          !node.params.includes('self')) {
+        node.name = node.name.replace(':', '.');
+        node.params = ['self', ...node.params];
+        node.paramTypes = [receiverType, ...(node.paramTypes ?? [])];
+        offset = 0;
+      }
       if (evidence?.absent && hints?.length === node.params.length+offset) {
         delete node.paramTypes;
       } else if (hints?.length === node.params.length+offset) {

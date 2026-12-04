@@ -88,3 +88,15 @@ it('validates raw live ranges but resolves closure PCs in the normalized layout'
     expect(fn.paramTypes).toEqual(rangeEnd===16?undefined:['string']);
   }
 });
+
+it('keeps the native type on slot zero when stripped names suggest colon syntax',()=>{
+  const file = (profile:string)=>readFileSync(new URL(`./fixtures/native-typed-receiver/${profile}.luauc`,import.meta.url));
+  const g1 = decompile(file('O0g1+t1+y1')), g2 = decompile(file('O0g2+t1+y1'));
+  const off = decompile(file('O0g1+t1+y1'),{typeAnnotations:'off'});
+  if (!g1.ok || !g2.ok || !off.ok) throw new Error('fixtures decode');
+  expect(g1.source).toMatch(/function \w+\.Wrap\(self: userdata\)/);
+  expect(g1.source).toMatch(/return self:Ping\(\)/);
+  expect(g1.source).toMatch(/function \w+:Keep\(\w+: number\)/);
+  expect(g2.source).toContain('function Methods.Wrap(handle: userdata)');
+  expect(off.source).not.toContain('self: userdata');
+});
