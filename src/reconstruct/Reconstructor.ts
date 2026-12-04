@@ -258,8 +258,17 @@ function buildFunction(
     for (const name of free) allocator.protectCapture(name);
   }
   const ir = analyzePrototype(proto);
-  const builder = new SourceBuilder(module, proto, ir, allocator, captures, names, family);
-  const reconstructedBody = block(builder.build());
+  const canStageRecord = proto.instructions.some(i=>i.opcode===Opcode.SETLIST&&i.c===0);
+  const savedNames=canStageRecord?allocator.snapshot():undefined;
+  const savedFunctions=names.functions.length;
+  let builder = new SourceBuilder(module, proto, ir, allocator, captures, names, family, canStageRecord);
+  let reconstructedBody = block(builder.build());
+  if(savedNames&&builder.incompleteRecordStaging(reconstructedBody)){
+    allocator.restore(savedNames);
+    names.functions.length=savedFunctions;
+    builder=new SourceBuilder(module,proto,ir,allocator,captures,names,family,false);
+    reconstructedBody=block(builder.build());
+  }
   const body = proto.locals.length ? groupDebugDeclarations(reconstructedBody) : reconstructedBody;
   names.functions.push({prototypeId: proto.id, allocator});
   return {
@@ -328,6 +337,12 @@ interface PendingTable {
   name?: string;
   /** Exact key-only one-slot DUPTABLE allocation, before any field store. */
   templateKey?: string;
+  branchFields?: {
+    sink: number;
+    blocks: ReadonlySet<number>;
+    writes: ReadonlyMap<number,number>;
+    slots: ReadonlyArray<{key:string; dynamic:boolean; snapshot:string}>;
+  };
 }
 
 /** Mutable state of a pending table, for dry-run rollback. */
@@ -403,6 +418,7 @@ class SourceBuilder {
     private readonly captures: Map<number, CaptureBinding>,
     private readonly reconstructionNames: ReconstructionNames,
     private readonly family?: PrototypeFactories,
+    private readonly allowRecordStaging=false,
   ) {
     this.closureEffects = new ClosureEffects(module, proto, ir.cfg, ir.ssa);
     this.parallelLocals = parallelLocalDefinitions(proto, ir.cfg);
@@ -3255,6 +3271,7 @@ class SourceBuilder {
       this.inDryRun = true;
       if (produced.pendingTable) {
         this.pendingStack.push(produced.pendingTable);
+        statements.push(...produced.statements);
         continue;
       }
       if (produced.statements.length > 0) {
@@ -3684,6 +3701,190 @@ class SourceBuilder {
     return false;
   }
 
+  private recordOpenLists?: Map<number,number>;
+  private recordCaptured?: Set<number>;
+  private branchStart?: WeakMap<object,object>;
+  private readonly branchFinish=new WeakMap<object,{plan:object;complete:boolean}>();
+
+  /** Speculative paths may be abandoned. Only check statements retained in
+   * the final function; if structuring ended a staged table early, retry the
+   * ordinary reconstruction without this optional recovery. */
+  incompleteRecordStaging(body:Block):boolean {
+    if(!this.branchStart)return false;
+    const visits=new WeakSet<object>(), starts=new Set<object>(),finishes=new Set<object>();
+    let early=false;
+    const walk=(value:unknown):void=>{
+      if(!value||typeof value!=="object"||visits.has(value))return;
+      visits.add(value);
+      const start=this.branchStart!.get(value),finish=this.branchFinish.get(value);
+      if(start)starts.add(start);
+      if(finish){
+        if(finish.complete)finishes.add(finish.plan);
+        else early=true;
+      }
+      for(const entry of Object.values(value))walk(entry);
+    };
+    walk(body);
+    return early||[...starts].some(start=>!finishes.has(start));
+  }
+
+  /** A private record may be populated by different scalar guard arms,
+   * but each path must perform the same ordered slots before the common
+   * open list append. Stage values/keys at the original write sites. */
+  private stageBranchedStringRecord(
+    table:PendingTable, allocation:DecodedInstruction, statements:Statement[],
+  ):void {
+    const cfg=this.ir.cfg, origin=cfg.blockOfPc.get(allocation.pc), reg=table.register;
+    if(!this.allowRecordStaging||allocation.opcode!==Opcode.NEWTABLE||!allocation.b||origin===undefined||
+       cfg.blocks[origin]!.successors.length!==2)return;
+    if(!this.recordOpenLists){
+      this.recordOpenLists=new Map();
+      for(const insn of this.proto.instructions)if(insn.opcode===Opcode.SETLIST&&insn.c===0)
+        this.recordOpenLists.set(insn.a,(this.recordOpenLists.get(insn.a)??0)+1);
+    }
+    if(!this.recordOpenLists.has(reg)||
+       this.referenceCaptureCanReach(reg,allocation.pc)&&!this.noOpenCellsAtPrep(origin,allocation.pc,reg))return;
+    const captured=this.recordCaptured??=(new Set(this.proto.instructions.flatMap(i=>
+      i.capture?.type===CaptureType.REF?[i.capture.source]:[])));
+    const keysOf=(id:number|undefined,active=new Set<number>()):Set<string>|undefined=>{
+      if(id===undefined||active.has(id)||active.size>=12)return;
+      const value=this.ir.ssa.values[id],op=value?.op;
+      if(!value||captured.has(value.register))return;
+      if(op?.kind==="constant"){
+        const name=this.stringConstant(op.constantIndex);
+        if(name!==undefined)return new Set([name]);
+        return;
+      }
+      const next=new Set(active);next.add(id);
+      if(op?.kind==="move")return keysOf(op.source,next);
+      if(op?.kind!=="phi"||op.operands.length<2||op.operands.length>4)return;
+      const keys=new Set<string>();
+      for(const arm of op.operands){
+        if(arm.pred<0)return;
+        const incoming=keysOf(arm.value,next);
+        if(!incoming)return;
+        for(const key of incoming)keys.add(key);
+        if(keys.size>4)return;
+      }
+      return keys;
+    };
+    // A repeated guard can rule out a stale incoming scratch value that
+    // ordinary SSA includes in a phi. Replay only truth facts on this small
+    // corridor, with no assumptions about callbacks or captured registers.
+    const guardedKeys=(site:DecodedInstruction):Set<string>|undefined=>{
+      type Facts=Map<number,string|boolean>;
+      const keys=new Set<string>(), active=new Set<number>();
+      let fuel=256;
+      const scan=(id:number,input:Facts):boolean=>{
+        if(--fuel<0||active.has(id)||!this.ir.dominators.dominates(origin,id))return false;
+        active.add(id);
+        const facts=new Map(input),block=cfg.blocks[id]!;
+        for(const i of block.instructions){
+          if(id===origin&&i.pc<=allocation.pc)continue;
+          if(i===site){
+            const key=facts.get(site.c);
+            active.delete(id);
+            if(typeof key!=="string")return false;
+            keys.add(key);
+            return keys.size<=4;
+          }
+          if(i.opcode===Opcode.SETLIST&&i.a===reg){active.delete(id);return true;}
+          const copied=i.opcode===Opcode.MOVE?facts.get(i.b):undefined;
+          if(i.call||isFastCall(i.opcode)||i.opcode===Opcode.NATIVECALL||
+             i.opcode===Opcode.GETVARARGS&&i.b===0)facts.clear();
+          for(const r of i.defs)facts.delete(r);
+          if(captured.has(i.a))continue;
+          if(i.opcode===Opcode.MOVE&&copied!==undefined)facts.set(i.a,copied);
+          else if(i.opcode===Opcode.LOADB)facts.set(i.a,i.b!==0);
+          else if(i.opcode===Opcode.LOADNIL)facts.set(i.a,false);
+          else if(i.opcode===Opcode.LOADN)facts.set(i.a,true);
+          else if((i.opcode===Opcode.LOADK||i.opcode===Opcode.LOADKX)&&i.constantIndex!==undefined){
+            const value=this.stringConstant(i.constantIndex);
+            if(value!==undefined)facts.set(i.a,value);
+            else{
+              const c=this.proto.constants[i.constantIndex];
+              if(c?.kind==="number"||c?.kind==="integer")facts.set(i.a,true);
+              else if(c?.kind==="boolean")facts.set(i.a,c.value);
+              else if(c?.kind==="nil")facts.set(i.a,false);
+            }
+          }
+        }
+        const last=block.instructions.at(-1);
+        let ok=true;
+        if(last&&(last.opcode===Opcode.JUMPIF||last.opcode===Opcode.JUMPIFNOT)&&
+           block.branch!==undefined&&block.fallthrough!==undefined&&block.branch!==block.fallthrough){
+          const decision=facts.get(last.a),onTrue=last.opcode===Opcode.JUMPIF?block.branch:block.fallthrough,
+            onFalse=last.opcode===Opcode.JUMPIF?block.fallthrough:block.branch;
+          if(decision!==undefined)ok=scan(decision===false?onFalse:onTrue,facts);
+          else if(captured.has(last.a))ok=scan(onTrue,facts)&&scan(onFalse,facts);
+          else ok=scan(onTrue,new Map(facts).set(last.a,true))&&scan(onFalse,new Map(facts).set(last.a,false));
+        }else for(const target of block.successors)if(!scan(target,facts)){ok=false;break;}
+        active.delete(id);return ok;
+      };
+      return scan(origin,new Map())&&keys.size>0?keys:undefined;
+    };
+    const seen=new Map<number,number>(),active=new Set<number>(),writes=new Map<number,number>();
+    const writeBlocks=new Set<number>(),groups:Array<Set<string>>=[];
+    let sink:number|undefined,endSlot:number|undefined,endBlock:number|undefined,remaining=148;
+    const visit=(id:number,count:number):boolean=>{
+      if(active.has(id)||seen.size>=32)return false;
+      const known=seen.get(id);
+      if(known!==undefined)return known===count;
+      const block=cfg.blocks[id];
+      if(!block||block.unreachable||!this.ir.dominators.dominates(origin,id))return false;
+      seen.set(id,count);active.add(id);
+      for(let at=0;at<block.instructions.length;at++){
+        const i=block.instructions[at]!;
+        if(id===origin&&i.pc<=allocation.pc)continue;
+        if(--remaining<0)return false;
+        if(i.opcode===Opcode.SETLIST&&i.a===reg){
+          const prev=block.instructions[at-1];
+          if(i.c!==0||i.aux!==1||i.b<=reg||!prev?.call||
+             prev.call.resultCount!=="multret"||prev.a<i.b||
+             sink!==undefined&&(sink!==i.pc||endSlot!==count))return false;
+          sink=i.pc;endSlot=count;endBlock=id;active.delete(id);return true;
+        }
+        if(i.defs.includes(reg)||i.call&&i.a<=reg||
+           i.opcode===Opcode.NATIVECALL||i.opcode===Opcode.BREAK||
+           i.opcode===Opcode.GETVARARGS&&i.b===0&&i.a<=reg||
+           i.opcode===Opcode.SETLIST&&i.c===0&&i.b<=reg)return false;
+        if(!i.uses.includes(reg))continue;
+        if(i.opcode!==Opcode.SETTABLE||i.b!==reg||i.a===reg||i.c===reg||count>=6)return false;
+        const keys=keysOf(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.c}`))??guardedKeys(i);
+        if(!keys)return false;
+        const group=groups[count]??(groups[count]=new Set<string>());
+        for(const key of keys)group.add(key);
+        if(group.size>4)return false;
+        writes.set(i.pc,count++);writeBlocks.add(id);
+      }
+      if(!block.successors.length||block.successors.length===2&&
+         ![Opcode.JUMPIF,Opcode.JUMPIFNOT].includes(block.instructions.at(-1)!.opcode))return false;
+      if(!block.successors.every(target=>visit(target,count)))return false;
+      active.delete(id);return true;
+    };
+    if(!visit(origin,0)||sink===undefined||endBlock===undefined||endSlot!==groups.length||
+       writes.size<=groups.length||writeBlocks.size<2||!this.ir.postDominators.postDominates(endBlock,origin))return;
+    for(const id of seen.keys())if(id!==origin&&cfg.blocks[id]!.predecessors.some(from=>
+       !cfg.blocks[from]!.unreachable&&!seen.has(from)))return;
+    const distinct=new Set<string>();
+    for(const group of groups)for(const key of group){
+      if(distinct.has(key))return; // Different ordered slots may not address the same string.
+      distinct.add(key);
+    }
+    const first=statements.length;
+    const slots=groups.map(group=>{
+      const dynamic=group.size!==1,snapshot=this.allocator.reserve("field");
+      const key=dynamic?this.allocator.reserve("fieldKey"):[...group][0]!;
+      this.declareInScope(snapshot);
+      if(dynamic)this.declareInScope(key);
+      statements.push({kind:"local",names:dynamic?[key,snapshot]:[snapshot],values:[]});
+      return {key,snapshot,dynamic};
+    });
+    const blocks=new Set(seen.keys());blocks.delete(endBlock);
+    table.branchFields={sink,blocks,writes,slots};
+    (this.branchStart??=new WeakMap()).set(statements[first]!,table.branchFields);
+  }
+
   private readonly openRecordLanes = new Map<number, ReadonlySet<number> | undefined>();
   private readonly ownedOpenRecordSinks = new Set<number>();
   private readonly ownedNamedRecordFields = new Set<number>();
@@ -3822,6 +4023,7 @@ class SourceBuilder {
   /** A skipped scalar load can split a mixed record/list constructor before
    * its last open CALL. Carry inert fields to the single common SETLIST. */
   private carriesOpenListAcrossGuard(table: PendingTable, basic: BasicBlock): boolean {
+    if (table.branchFields?.blocks.has(basic.id)) return true;
     if (!table.nested.length && this.openRecordConstruction(table)?.has(basic.id)) return true;
     if (table.nested.length || table.fields.some(field => field.value.kind !== "literal" ||
         (field.key && field.key.kind !== "literal"))) return false;
@@ -3941,7 +4143,7 @@ class SourceBuilder {
     return entry;
   }
 
-  private flushPending(pending: PendingTable): Statement[] {
+  private flushPending(pending: PendingTable,completeBranch=false): Statement[] {
     pending.flushed = true;
     const prefix: Statement[] = [];
     const fields = this.finishPendingFields(pending, prefix);
@@ -3990,6 +4192,7 @@ class SourceBuilder {
       ? { kind: "assign", targets: [ident(name)], values: [literal] }
       : { kind: "local", names: [name], values: [literal] }];
     statements.push(...liftedStatements);
+    if(pending.branchFields)this.branchFinish.set(literal,{plan:pending.branchFields,complete:completeBranch});
     this.pendingStack = this.pendingStack.filter((p) => p !== pending);
     return statements;
   }
@@ -4307,6 +4510,16 @@ class SourceBuilder {
         break;
       case Opcode.SETTABLE:
         if (pendingTable && pendingTable.register === insn.b) {
+          const index=pendingTable.branchFields?.writes.get(insn.pc);
+          if(index!==undefined){
+            const slot=pendingTable.branchFields!.slots[index]!;
+            const child=this.nestedChildOf(insn.a,pendingTable);
+            if(child)statements.push(...this.flushPending(child));
+            const value=singleValue(this.readRegister(insn.a,insn));
+            statements.push({kind:"assign",targets:slot.dynamic?[ident(slot.key),ident(slot.snapshot)]:[ident(slot.snapshot)],
+              values:slot.dynamic?[singleValue(this.readRegister(insn.c,insn)),value]:[value]});
+            return {statements};
+          }
           const key = this.readRegister(insn.c, insn);
           const validKey = key.kind === "literal" && key.value !== null &&
             (typeof key.value !== "number" || !Number.isNaN(key.value));
@@ -4457,8 +4670,10 @@ class SourceBuilder {
           statements.push(...this.define(insn.a, {kind: "table", fields}, insn));
           return {statements};
         }
-        return { statements, pendingTable: { register: insn.a, fields, nested: [], startPc: insn.pc,
-          role: this.tableRole(insn), flushed: false, templateKey } };
+        const pendingTable:PendingTable={register:insn.a,fields,nested:[],startPc:insn.pc,
+          role:this.tableRole(insn),flushed:false,templateKey};
+        this.stageBranchedStringRecord(pendingTable,insn,statements);
+        return {statements,pendingTable};
       }
       case Opcode.SETLIST: {
         const startIndex = insn.aux ?? 1;
@@ -4477,6 +4692,10 @@ class SourceBuilder {
           fields.push({ list: true, key: lit(startIndex + fixed), value: this.readRegister(insn.b + fixed, insn) });
         }
         if (pendingTable && pendingTable.register === insn.a) {
+          const branch=pendingTable.branchFields;
+          if(branch?.sink===insn.pc)for(const slot of branch.slots){
+            this.addField(pendingTable,{key:slot.dynamic?ident(slot.key):lit(slot.key),value:ident(slot.snapshot)});
+          }
           const fixed = insn.c !== 0 ? fields.length : fields.length - 1;
           let snapshotThrough = -1;
           for (let index = 0; index < fixed; index++) {
@@ -4492,7 +4711,8 @@ class SourceBuilder {
               this.addField(pendingTable, field);
             }
           }
-          if(this.ownedOpenRecordSinks.has(insn.pc))statements.push(...this.flushPending(pendingTable));
+          if(branch?.sink===insn.pc||this.ownedOpenRecordSinks.has(insn.pc))
+            statements.push(...this.flushPending(pendingTable,branch?.sink===insn.pc));
           return { statements };
         }
         if (insn.c !== 0) {
