@@ -4141,6 +4141,37 @@ function deadResults(proto: Prototype, insns: DecodedInstruction[], facts: Map<n
   return budget < 0 ? new Set() : dead;
 }
 
+/** A repeated entry with matching native lookup operands and a distinct
+ * retest of the same numeric index can still be recognized after layout.
+ * Other shared targets provide no such packet evidence. Never bypass a
+ * poll while locating the first packet. */
+export function hasRepeatedNumericLookupTruth(
+  original:readonly DecodedInstruction[], pcToIndex:ReadonlyMap<number,number>,
+  at:number, base:number, insn:DecodedInstruction,
+):boolean{
+  if(insn.opcode!==Opcode.JUMPIFNOT||insn.a!==base+2||insn.jumpTarget===undefined||
+     !original.some(i=>i.opcode===Opcode.FORNLOOP&&i.a===base&&i.jumpTarget===insn.jumpTarget))return false;
+  const warmAt=pcToIndex.get(insn.jumpTarget);
+  let coldAt:number|undefined=at+1;
+  const seen=new Set<number>();
+  while(coldAt!==undefined&&seen.size<8&&!seen.has(coldAt)){
+    seen.add(coldAt);
+    const cold:DecodedInstruction|undefined=original[coldAt];
+    if(cold?.opcode===Opcode.JUMP&&cold.jumpTarget!==undefined)coldAt=pcToIndex.get(cold.jumpTarget);
+    else if(cold?.opcode===Opcode.NOP)coldAt++;
+    else break;
+  }
+  if(warmAt===undefined||coldAt===undefined||warmAt===coldAt)return false;
+  const [warmRead,warmField,warmGuard]=original.slice(warmAt,warmAt+3);
+  const [coldRead,coldField]=original.slice(coldAt,coldAt+2);
+  return warmRead?.opcode===Opcode.GETTABLE&&warmRead.c===insn.a&&
+    warmField?.opcode===Opcode.GETTABLEKS&&warmField.b===warmRead.a&&
+    warmRead.a!==insn.a&&warmField.a!==insn.a&&
+    warmGuard?.opcode===insn.opcode&&warmGuard.a===insn.a&&
+    warmRead.rawWord===coldRead?.rawWord&&warmField.rawWord===coldField?.rawWord&&
+    warmField.aux===coldField?.aux;
+}
+
 function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], allocationSuffixesOnly = false): Prototype {
   if (proto.instructions.length === 0) return proto;
   // The allocation pass is a factoring-only cleanup of the already
@@ -4175,6 +4206,7 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
   // outcome, but only if no branch can enter it without that preparation.
   // Keep the prep (including its zero-trip exit and conversion errors).
   let directTargets: Set<number> | undefined;
+  let pcToIndex: Map<number, number> | undefined;
   const rewritten = facts === undefined ? [...original] : original.map((insn, at) => {
     let decision = branchOf(insn,facts.get(insn.pc)??new Map(),proto);
     const prep = original[at - 1];
@@ -4182,12 +4214,11 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
         (insn.opcode === Opcode.JUMPIF || insn.opcode === Opcode.JUMPIFNOT) &&
         prep?.opcode === Opcode.FORNPREP && insn.a === prep.a + 2) {
       directTargets ??= new Set(original.flatMap(i => i.jumpTarget === undefined ? [] : [i.jumpTarget]));
-      // A branch into the native re-entry block is also structural evidence
-      // for the numeric loop. Its predicate can be constant on this entry
-      // while the other entrance must still retain the loop and its exits.
-      const sharedLap = insn.jumpTarget !== undefined && original.some(i =>
-        i.opcode === Opcode.FORNLOOP && i.a === prep.a && i.jumpTarget === insn.jumpTarget);
-      if (!directTargets.has(insn.pc) && !sharedLap) decision = insn.opcode === Opcode.JUMPIF;
+      // Keep only independently identified evidence for a later exact
+      // lane rejoin, not every target that happens to repeat.
+      pcToIndex ??= new Map(original.map((op,i)=>[op.pc,i]));
+      const pairedLookup = hasRepeatedNumericLookupTruth(original,pcToIndex,at,prep.a,insn);
+      if (!directTargets.has(insn.pc) && !pairedLookup) decision = insn.opcode === Opcode.JUMPIF;
     }
     if(decision===undefined && numericCandidates.has(insn.pc)) {
       numericFacts ??= constantsAt(proto,joinedDivisions,true);
