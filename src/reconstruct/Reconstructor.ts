@@ -6236,14 +6236,105 @@ class SourceBuilder {
     return this.definitionUseInfo(register, fromPc).count;
   }
 
+  private definitionEventIndex = new Map<number, ReadonlyMap<number, {pc:number;count:number;kill:boolean}[]>>();
+  private definitionEventCount=0;
+  private definitionEventBudgetExhausted=false;
+
+  /** Index a register's reads and writes once per prototype. Speculative
+   * emission and different definitions then traverse CFG edges without
+   * rescanning all unrelated instructions on every query. */
+  private eventsForDefinition(register:number): ReadonlyMap<number,{pc:number;count:number;kill:boolean}[]> | undefined {
+    const cached=this.definitionEventIndex.get(register);
+    if(cached)return cached;
+    if(this.definitionEventBudgetExhausted||this.proto.instructions.length<128||
+       this.proto.instructions.length>60000)return undefined;
+    const index=new Map<number,{pc:number;count:number;kill:boolean}[]>();
+    let eventCount=this.definitionEventCount;
+    for(const b of this.ir.cfg.blocks){
+      if(b.unreachable)continue;
+      let events:{pc:number;count:number;kill:boolean}[]|undefined;
+      for(const i of b.instructions){
+        const kill=i.defs.includes(register);
+        const reads=(i.uses.includes(register)&&!isFakeUse(i.opcode))||
+          this.atFixedOpenArgument(i,register)||
+          ((i.opcode===Opcode.CALL||i.opcode===Opcode.CALLFB)&&i.b===0&&
+           !i.uses.some(slot=>slot>i.a)&&register>=i.a+1);
+        if(!reads&&!kill)continue;
+        if(++eventCount>200000){
+          this.definitionEventBudgetExhausted=true;
+          return undefined;
+        }
+        let count=0;
+        if(reads)for(const slot of i.uses)if(slot===register)count++;
+        (events??=[]).push({pc:i.pc,count:reads?Math.max(1,count):0,kill});
+      }
+      if(events)index.set(b.id,events);
+    }
+    this.definitionEventCount=eventCount;
+    this.definitionEventIndex.set(register,index);
+    return index;
+  }
+
   /** Follow this definition until a real overwrite on each executable path.
-   * Physical instruction order cannot describe a value's lifetime after block
-   * permutation. Cache the immutable CFG query across speculative walks. */
+   * The entry fragment starts after the definition; a backedge may still
+   * revisit the same block from its beginning. */
   private definitionUseInfo(register: number, fromPc: number): {count: number; outsideBlock: boolean} {
     const key = `${register}:${fromPc}`;
     const cached = this.definitionUses.get(key);
     if (cached) return cached;
     const home = this.ir.cfg.blockOfPc.get(fromPc);
+    let count = 0, outsideBlock = false;
+    if(home!==undefined){
+      const index=this.eventsForDefinition(register);
+      if(!index){
+        const direct=this.scanDefinitionUseInfo(register,fromPc,home);
+        this.definitionUses.set(key,direct);
+        return direct;
+      }
+      const pending=[~home], visited=new Set<number>(), readers=new Set<number>();
+      while(pending.length){
+        const item=pending.pop()!;
+        if(visited.has(item))continue;
+        visited.add(item);
+        const partial=item<0,id=partial?~item:item;
+        const basic=this.ir.cfg.blocks[id];
+        if(!basic||basic.unreachable)continue;
+        const events=index.get(id);
+        let overwritten=false;
+        if(events){
+          // The partial block is checked just once. Skip reads at its own
+          // defining instruction, but count them when revisiting on a loop.
+          let begin=0;
+          if(partial){
+            let hi=events.length;
+            while(begin<hi){
+              const middle=(begin+hi)>>>1;
+              if(events[middle]!.pc<=fromPc)begin=middle+1;else hi=middle;
+            }
+          }
+          for(let at=begin;at<events.length;at++){
+            const event=events[at]!;
+            if(event.count){
+              if(id!==home)outsideBlock=true;
+              // Only the home block may be visited in two distinct modes.
+              if(id!==home||!readers.has(event.pc)){
+                count+=event.count;
+                if(id===home)readers.add(event.pc);
+              }
+            }
+            if(event.kill){overwritten=true;break;}
+          }
+        }
+        if(!overwritten)for(const succ of basic.successors)pending.push(succ);
+      }
+    }
+    const result={count,outsideBlock};
+    this.definitionUses.set(key,result);
+    return result;
+  }
+
+  /** Exact uncached traversal when indexing would cost more memory than it saves. */
+  private scanDefinitionUseInfo(register:number,fromPc:number,home:number): {count:number;outsideBlock:boolean} {
     const readers = new Set<number>();
     let count = 0;
     let outsideBlock = false;
@@ -6281,9 +6372,7 @@ class SourceBuilder {
         if (!overwritten) pending.push(...basic.successors.map(id => ({id, after: -1})));
       }
     }
-    const result = {count, outsideBlock};
-    this.definitionUses.set(key, result);
-    return result;
+    return {count,outsideBlock};
   }
 
   private phiBinding(register: number, insn: DecodedInstruction, declarationPc?: number): string | undefined {

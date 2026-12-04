@@ -793,13 +793,16 @@ function mapNestedInline(statement: Statement): Statement {
 
 function inlineStatements(statements: Statement[]): Statement[] {
   let body: Block = {kind: "block", statements};
+  let exclusiveTree:boolean|undefined, treeChecks=2;
   let budget=100_000;
   for (;;) {
     const {bindings}=analyzeBindings(body);
-    const owners=new Map(bindings.flatMap(binding=>binding.reads.map(ref=>[ref.node,binding] as const)));
-    const positions=new Map(body.statements.map((statement,index)=>[statement,index]));
+    const owners=new Map<Expression,(typeof bindings)[number]>();
+    const positions=new Map<Statement,number>();
+    for(let i=0;i<body.statements.length;i++)positions.set(body.statements[i]!,i);
     const shadows=new Map<string,number[]>();
     for(const binding of bindings) {
+      for(const ref of binding.reads)owners.set(ref.node,binding);
       const position=positions.get(binding.declaration as Statement);
       if(binding.scope!==body || position===undefined)continue;
       const list=shadows.get(binding.name) ?? [];
@@ -838,18 +841,43 @@ function inlineStatements(statements: Statement[]): Statement[] {
       const use = binding.reads[0];
       const from=positions.get(s as Statement),to=use && positions.get(use.statement);
       return binding.scope === body && s.kind === "local" && s.names.length === 1 &&
+        s.values.length === 1 && s.values[0]?.kind === "table" && from!==undefined && to!==undefined && to>from &&
         (isGeneratedName(binding.name) || use?.statement.kind === "local" &&
           use.statement.values.some(value=>constructorField(value,use.node))) &&
-        s.values.length === 1 && s.values[0]?.kind === "table" && from!==undefined && to!==undefined && to>from &&
         stableTable(s.values[0],from,to) && binding.reads.length === 1 && binding.writes.length === 0 &&
         !binding.captured && use?.scope === body && use.statement.kind !== "while" &&
         use.statement.kind !== "repeat" && use.statement.kind !== "function-decl" && !tablePrefix(use.statement,use.node);
     });
     if (!candidate || candidate.declaration.kind !== "local") return body.statements;
-    const declaration = candidate.declaration;
-    const replacements = new Map<Expression, Expression>([[candidate.reads[0]!.node, declaration.values[0]!]]);
-    body = replaceReferences({kind: "block", statements: body.statements.filter(s => s !== declaration)}, replacements);
+    const declaration = candidate.declaration, use=candidate.reads[0]!;
+    const replacements = new Map<Expression, Expression>([[use.node, declaration.values[0]!]]);
+    exclusiveTree??=treeChecks-->0&&hasExclusiveNodes(body);
+    if(exclusiveTree){
+      // The one replaced identity occurs only in the resolved statement.
+      // The table expression moves out of the removed declaration, so the
+      // body remains an exclusive tree for subsequent replacements.
+      const replaced=replaceReferences(use.statement,replacements);
+      body={kind:"block",statements:body.statements.filter(s=>s!==declaration).map(s=>s===use.statement?replaced:s)};
+    }else{
+      // A shared AST node may be referenced in a different container.
+      // Preserve the whole-tree identity substitution in that case.
+      body=replaceReferences({kind:"block",statements:body.statements.filter(s=>s!==declaration)},replacements);
+      exclusiveTree=undefined;
+    }
   }
+}
+
+function hasExclusiveNodes(root:Block):boolean {
+  const stack:unknown[]=[root], seen=new WeakSet<object>();
+  let budget=250000;
+  while(stack.length){
+    const next=stack.pop();
+    if(!next||typeof next!=="object")continue;
+    if(--budget<0||seen.has(next))return false;
+    seen.add(next);
+    for(const child of Object.values(next))if(child&&typeof child==="object")stack.push(child);
+  }
+  return true;
 }
 
 interface Binding {

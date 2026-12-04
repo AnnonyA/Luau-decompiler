@@ -123,9 +123,18 @@ export function canIntroduceImplicitSelf(fn: {params: readonly string[]; body: B
  * parameter or miss a newly added statement/expression container. */
 export function replaceReferences<T>(tree: T, replacements: ReadonlyMap<object, object>): T {
   if(!tree || typeof tree!=='object')return tree;
-  if(replacements.has(tree as object))return replacements.get(tree as object) as T;
+  const hit=replacements.get(tree as object);
+  if(hit!==undefined)return hit as T;
   if(Array.isArray(tree))return tree.map(value=>replaceReferences(value,replacements)) as T;
-  return Object.fromEntries(Object.entries(tree).map(([key,value])=>[key,replaceReferences(value,replacements)])) as T;
+  // Copy the same enumerable own entries without allocating two arrays and
+  // a pair object per property. AST rewrites still get independent nodes.
+  const from=tree as Record<string,unknown>, copy:Record<string,unknown>={};
+  for(const key of Object.keys(from)){
+    const value=replaceReferences(from[key],replacements);
+    if(key==="__proto__")Object.defineProperty(copy,key,{value,writable:true,enumerable:true,configurable:true});
+    else copy[key]=value;
+  }
+  return copy as T;
 }
 
 /** Rename only references resolved to parameters outside this body. Seed their
