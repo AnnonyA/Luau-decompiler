@@ -304,3 +304,11 @@ candidates are left intact. A nested closure needs an uninterrupted
 packet of materialized numeric values from which its own VAL slots are
 drawn. The tests execute the reconstructed closures and compare typed
 signatures where the input supplies the complete proof.
+
+A distinct non-folded case occurs when both native branches compute a
+scalar, then a join fetches the consumer from a captured slot, then the
+consumer receives a materialized equality. Nesting those branches inside
+the consumer call would fetch that captured value first. The renderer
+restores a short-lived explicit scalar only for the exact joined native
+packet. The early/late rebinding controls exercise both orders without
+losing the unused nil and extra return values.
