@@ -9,6 +9,7 @@ import type {
   TableField,
 } from "../ast/Ast.js";
 import { block, ident, lit } from "../ast/Ast.js";
+import { foldTemporaries } from "../ast/TempFolding.js";
 import { analyzeBindings, canIntroduceImplicitSelf, renameFreeBindings } from "../analysis/Bindings.js";
 import { effectOf } from "../analysis/SideEffects.js";
 import { buildControlFlowGraph, type BasicBlock, type ControlFlowGraph } from "../cfg/ControlFlowGraph.js";
@@ -2535,8 +2536,11 @@ class SourceBuilder {
         const tests = new Map<number,Expression>([[basic.id,this.conditionFrom(basic.instructions.at(-1)!,true)]]);
         for (const part of fork.guards.slice(1)) {
           try {
-            if (this.emitStraight(part).length) break;
-            tests.set(part.id,this.conditionFrom(part.instructions.at(-1)!,true));
+            const setup=this.emitStraight(part);
+            const condition=this.conditionFrom(part.instructions.at(-1)!,true);
+            const test=setup.length ? foldSingleGuardScratch(setup,condition) : condition;
+            if (!test) break;
+            tests.set(part.id,test);
           } finally {
             this.restoreValueIf(savedEnv,savedOpen,savedConsumed,savedPending,savedPendingState,savedNames,
               savedScopes,savedPhis,savedDeclared);
@@ -6783,6 +6787,34 @@ function captureDefine(statements: Statement[], _register: number): Expression |
     }
   }
   return undefined;
+}
+
+/** A prepared guard may pin a table receiver before evaluating its key.
+ * Fold only one unnamed native scratch, and only when the first evaluated
+ * leaf is the scratch itself: no prior operand can observe the move. */
+export function foldSingleGuardScratch(setup: readonly Statement[], test: Expression): Expression | undefined {
+  const statement=setup[0];
+  if (setup.length!==1 || statement?.kind!=="local" || statement.names.length!==1 ||
+      statement.values.length!==1 || !statement.definition || statement.definition.debugName!==undefined ||
+      statement.debugDeclaration || statement.slotDefinitions || statement.preserveEvaluationOrder ||
+      statement.syntheticLoopTail) return;
+  const name=statement.names[0]!;
+  let first=test;
+  for(let steps=0;steps<12;steps++){
+    if(first.kind==="unary")first=first.argument;
+    else if(first.kind==="paren")first=first.expression;
+    else if(first.kind==="index")first=first.table;
+    else if(first.kind==="property")first=first.object;
+    else if(first.kind==="binary"&&!first.nativeReadOrder)first=first.left;
+    else break;
+  }
+  if(first.kind!=="identifier" || first.name!==name || "unresolvedRegisterOwner" in first)return;
+  // The regular single-use folder still rejects intervening evaluation,
+  // multiple reads, shadowing and any change to the scalar use.
+  const guard:Statement={kind:"if",test,consequent:block([]),branches:[]};
+  const folded=foldTemporaries({kind:"chunk",body:block([statement,guard])});
+  const result=folded.body.statements[0];
+  return folded.body.statements.length===1 && result?.kind==="if" ? result.test : undefined;
 }
 
 function makeIfExpr(test: Expression, consequent: Expression, alternate: Expression): Expression {
