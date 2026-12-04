@@ -48,6 +48,12 @@ Observed had four unusable originals and the separate exact-call metric was
 1,236/1,262. Malformed measures completion without a crash or timeout on
 invalid input, not semantic equivalence. See the
 [reproduction details](benchmarks/results/rosetta6/maintenance-d282d96/README.md).
+
+[Matrix reached 952/952](benchmarks/results/rosetta6/matrix-d282d96/luvex-matrix.json)
+on the same engine, using Luau compilers 545, 609, 624, 663 and 701. Rosetta
+excluded 308 originals; the separate exact-call metric was 931/952. See
+[Matrix reproduction details](benchmarks/results/rosetta6/matrix-d282d96/README.md).
+
 Rosetta 6 Obfuscated is outside the current benchmark scope.
 
 ## Rosetta 5 results
