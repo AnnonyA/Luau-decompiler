@@ -375,3 +375,20 @@ those field reads. If every actual upvalue is a verified immutable VAL
 capture of an exact literal template and is used only by corresponding
 native key reads, lexical aliases retain those captures without rebuilding
 or writing to the tables. Escapes and dynamic keys are left alone.
+
+## Reference cells opened by a closure choice
+
+Luau 0.747 [NEWCLOSURE](https://github.com/luau-lang/luau/blob/0.747/VM/src/lvmexecute.cpp#L877)
+allocates a fresh closure then consumes the prototype's exact capture vector.
+VAL copies the register; REF opens or finds a cell on that physical stack slot.
+The pinned Tovek lifter above distinguishes those same modes; neither this
+normalization nor its cell-ownership tracking copies Tovek source.
+
+We share only identical fresh-closure packets on predecessors of the same
+continuation. We do not share distinct registers, capture modes, prototypes,
+or paths that would bypass an interrupting backedge. Earlier arm-specific
+initializers remain where they ran. When a direct closure choice must stay
+separate, an already declared outer binding may become an open cell on only
+one of its arms. Later assignments still use that binding; register aliases
+from before the choice retain their saved values. Tests verify the two
+condition outcomes, REF-versus-VAL, different cells and trailing nils.

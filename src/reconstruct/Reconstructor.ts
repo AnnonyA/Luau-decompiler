@@ -2453,6 +2453,7 @@ class SourceBuilder {
     const statements = this.emitStraight(basic);
     this.declareJoinPhis(join, statements);
     this.bindSharedOpenBranchCells(basic.id, thenId, elseId, join);
+    statements.push(...this.pinCaptureOnlyDiamond(basic.id, thenId, elseId, join));
     // Copies made before the split keep the old value on either path. Taking
     // separate snapshots inside each arm loses them when branchEnv is restored
     // at the join, and those branch locals cannot be referenced afterward.
@@ -2812,6 +2813,40 @@ class SourceBuilder {
     return false;
   }
 
+  /** When the choice itself allocates one closure, either arm may open an
+   * existing outer register. Keep that lexical cell through the join even
+   * though CAPTURE is not an SSA definition. No arm here rewrites or closes
+   * the slot. Pre-split aliases still own their old values. */
+  private pinCaptureOnlyDiamond(split:number, thenId:number, elseId:number, join:number):Statement[] {
+    if(thenId===elseId||thenId===join||elseId===join)return [];
+    const captureSlots=new Set<number>();
+    for(const id of [thenId,elseId]){
+      const arm=this.ir.cfg.blocks[id];
+      if(!arm||arm.unreachable||arm.predecessors.length!==1||arm.predecessors[0]!==split||
+         arm.successors.length!==1||arm.successors[0]!==join||arm.instructions.length>10)return [];
+      const packet=arm.instructions.filter(i=>i.opcode!==Opcode.NOP&&i.opcode!==Opcode.JUMP);
+      const make=packet[0];
+      if(make?.opcode!==Opcode.NEWCLOSURE||
+         !packet.slice(1).every(i=>i.opcode===Opcode.CAPTURE&&i.capture&&
+           (i.capture.type===CaptureType.UPVAL||i.capture.source!==make.a)))return [];
+      const child=this.module.prototypes[this.proto.childProtoIds[make.d]??-1];
+      if(child?.numUpvalues!==packet.length-1)return [];
+      for(const cap of packet)if(cap.capture?.type===CaptureType.REF)captureSlots.add(cap.capture.source);
+    }
+    // The result register must not overwrite any selected cell before the
+    // corresponding CAPTURE packet reads it (including the other arm's slot).
+    if([thenId,elseId].some(id=>this.ir.cfg.blocks[id]!.instructions.some(i=>
+      i.opcode===Opcode.NEWCLOSURE&&captureSlots.has(i.a))))return [];
+    const out:Statement[]=[];
+    for(const register of captureSlots){
+      const owner=this.env.get(register);
+      if(!owner?.name||!owner.pinned||owner.alias||owner.forwardRef||!this.isDeclaredInScope(owner.name))continue;
+      out.push(...this.snapshotRegisterAliases(register,owner.name));
+      this.env.set(register,{...owner,forwardRef:true});
+    }
+    return out;
+  }
+
   /** Both branches can capture an existing outer slot before the final
    * reaching write. A nested phi must not introduce a new local when the
    * real cell stays open across the split and the join reads that slot. */
@@ -3038,6 +3073,7 @@ class SourceBuilder {
     // Branch dry runs reuse temporary registers, including BOTH operands of
     // the comparison. Capture the guard after its prelude, before either arm.
     const guardTest = this.conditionFrom(last, true);
+    basicWalk.statements.push(...this.pinCaptureOnlyDiamond(basic.id, thenId, elseId, join));
     const guardEnv = new Map(this.env);
     const restoreGuardEnv = (): void => {
       this.env.clear();
