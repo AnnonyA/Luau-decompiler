@@ -83,6 +83,7 @@ import { restoreNativeFoldedNumberCaptures } from "./reconstruct/NativeFoldedNum
 import { restoreNativeFoldedOperandRoles } from "./reconstruct/NativeFoldedOperandRoles.js";
 import { restoreNativeLateCapturedCallee } from "./reconstruct/NativeLateCapturedCallee.js";
 import { restoreNativeAppendedTableClosure } from "./reconstruct/NativeAppendedTableClosure.js";
+import { restoreNativeReturnArmOrder } from "./reconstruct/NativeReturnArmOrder.js";
 import { annotateNativeFormals, preserveNativeCapturedLocals } from "./reconstruct/NativeFormalTypes.js";
 import { restoreDebugShadowNames } from "./reconstruct/DebugShadowNames.js";
 import { recoverEqualitySearchContracts } from "./reconstruct/EqualitySearchContracts.js";
@@ -413,6 +414,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       ast = restoreNativeFoldedNumberCaptures(ast, decoded.module, reconstructionModule);
       ast = restoreNativeFoldedOperandRoles(ast, decoded.module, reconstructionModule);
       restoreNativeLateCapturedCallee(ast, decoded.module, reconstructionModule);
+      restoreNativeReturnArmOrder(ast, decoded.module, reconstructionModule);
       if (options.foldSingleUseTemps !== false)
         restoreNativeAppendedTableClosure(ast, decoded.module, reconstructionModule);
       restoreNativeCapturedRecordWrites(ast, decoded.module, reconstructionModule);

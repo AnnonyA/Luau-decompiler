@@ -321,3 +321,11 @@ reads or original closures, and the generated temporary has only that field
 use. The proof is independent of Tovek and preserves original REF and VAL
 sources. It does not move a store past a metatable installation or combine
 duplicate field writes.
+
+An early-return presentation transform can also invert two terminal arms
+and reverse the source order of their function literals. The native order
+restoration applies when both closure sites are in direct, single-entry
+terminal children of the same native guard, the earlier child has no
+captures, and the later child retains typed captures. The renderer then
+keeps both arms explicitly scoped, without moving or duplicating their
+arguments, callbacks, assignments, or return expressions.
