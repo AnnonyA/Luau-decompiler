@@ -1,3 +1,4 @@
+import {openTailsAt} from "../dataflow/OpenTails.js";
 import type { ControlFlowGraph } from "../cfg/ControlFlowGraph.js";
 import type { DominatorTree } from "../cfg/Dominators.js";
 import { computeLiveness } from "../dataflow/Liveness.js";
@@ -18,7 +19,27 @@ export interface SsaFunction {
 
 export function buildSsa(cfg: ControlFlowGraph, dominators: DominatorTree): SsaFunction {
   const useAt = new Map<string, number>();
-  const liveness = computeLiveness(cfg);
+  // Open calls, returns and list stores implicitly read their fixed scalar
+  // prefix. A known result-pack base bounds that prefix across incoming
+  // paths. Treat these as real SSA/liveness reads, without pretending that
+  // the dynamic part of the pack has statically known arity.
+  const implicitReads=new Map<number,number[]>();
+  const ops=cfg.prototype.instructions;
+  if(ops.some(i=>i.call?.argumentCount==="multret"||
+       i.opcode===Opcode.RETURN&&i.b===0||i.opcode===Opcode.SETLIST&&i.c===0)){
+    const tails=openTailsAt(ops);
+    for(const i of ops){
+      const start=i.call?.argumentCount==="multret"?i.a+1:
+        i.opcode===Opcode.RETURN&&i.b===0?i.a:
+        i.opcode===Opcode.SETLIST&&i.c===0?i.b:undefined;
+      const base=tails.get(i.pc);
+      if(start===undefined||base===undefined||base<start)continue;
+      const reads=[];
+      for(let r=start;r<=base&&r<cfg.prototype.maxStackSize;r++)if(!i.uses.includes(r))reads.push(r);
+      if(reads.length)implicitReads.set(i.pc,reads);
+    }
+  }
+  const liveness = computeLiveness(cfg,implicitReads);
   const values: SsaValue[] = [];
   const phis = new Map<number, PhiNode[]>();
   const versions = new Map<number, number>();
@@ -113,6 +134,11 @@ export function buildSsa(cfg: ControlFlowGraph, dominators: DominatorTree): SsaF
         useAt.set(`${blockId}:${insn.pc}:${register}`, value);
         return value;
       });
+      for(const register of implicitReads.get(insn.pc)??[]){
+        const value=lookup(register,blockId,insn.pc);
+        useAt.set(`${blockId}:${insn.pc}:${register}`,value);
+        produced.uses.push(value);
+      }
       for (const use of produced.uses) {
         values[use]?.uses.push(insn.pc);
       }

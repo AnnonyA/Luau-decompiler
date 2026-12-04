@@ -8,7 +8,9 @@ export interface Liveness {
   defs: Map<number, number[]>;
 }
 
-export function computeLiveness(cfg: ControlFlowGraph): Liveness {
+export function computeLiveness(
+  cfg: ControlFlowGraph, implicitReads?: ReadonlyMap<number,readonly number[]>,
+): Liveness {
   const n = cfg.blocks.length;
   const liveIn = Array.from({ length: n }, () => new Set<number>());
   const liveOut = Array.from({ length: n }, () => new Set<number>());
@@ -21,7 +23,8 @@ export function computeLiveness(cfg: ControlFlowGraph): Liveness {
     const g = new Set<number>();
     const k = new Set<number>();
     for (const insn of block.instructions) {
-      for (const register of insn.uses) {
+      const extra=implicitReads?.get(insn.pc);
+      for (const register of extra?[...insn.uses,...extra]:insn.uses) {
         if (!k.has(register)) {
           g.add(register);
         }
