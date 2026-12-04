@@ -958,6 +958,55 @@ class SourceBuilder {
     ];
   }
 
+  private readonly earlyReturnRepeatShapes = new Map<NaturalLoop, {
+    early: BasicBlock; check: BasicBlock; update: BasicBlock; follow: number;
+  } | undefined>();
+
+  /** A post-tested capture loop may be classified as while because its
+   * header's only exterior edge is an early function return. Its second
+   * guard, not the return, owns the completing iteration and continuation. */
+  private earlyReturnRepeatShape(loop: NaturalLoop): {
+    early: BasicBlock; check: BasicBlock; update: BasicBlock; follow: number;
+  } | undefined {
+    if (loop.kind !== "while" || loop.blocks.length !== 3 || loop.backEdges.length !== 1) return;
+    if (this.earlyReturnRepeatShapes.has(loop)) return this.earlyReturnRepeatShapes.get(loop);
+    this.earlyReturnRepeatShapes.set(loop, undefined);
+    const cfg=this.ir.cfg, header=cfg.blocks[loop.header]!, latch=cfg.blocks[loop.latch]!;
+    const guard=header.instructions.at(-1);
+    if (!guard || ![Opcode.JUMPIF,Opcode.JUMPIFNOT].includes(guard.opcode) ||
+        header.successors.length!==2 || loop.backEdges[0]!.from!==latch.id) return;
+    const early=cfg.blocks[header.successors.find(id=>!loop.blocks.includes(id))??-1];
+    const check=cfg.blocks[header.successors.find(id=>loop.blocks.includes(id))??-1];
+    if (!early || !check || check===latch || check.id===header.id ||
+        early.predecessors.length!==1 || early.predecessors[0]!==header.id ||
+        early.successors.length || check.predecessors.length!==1 || check.predecessors[0]!==header.id ||
+        check.successors.length!==2 || !check.successors.includes(latch.id) ||
+        !isCompare(check.instructions.at(-1)!.opcode)) return;
+    const update=cfg.blocks[check.successors.find(id=>!loop.blocks.includes(id))??-1];
+    if(!update || update===early || update.predecessors.length!==1 || update.predecessors[0]!==check.id ||
+       update.successors.length!==1 || loop.blocks.includes(update.successors[0]!))return;
+    const follow=update.successors[0]!, next=cfg.blocks[follow]!;
+    if(next===early||next.predecessors.length!==1||next.predecessors[0]!==update.id)return;
+    const content=(b:BasicBlock)=>b.instructions.filter(i=>i.opcode!==Opcode.NOP);
+    const terminal=content(early), cycle=content(latch), effect=content(update);
+    const [close,ret]=terminal, [latchClose,back]=cycle, [arithmetic,jump]=effect;
+    if(terminal.length!==2||close?.opcode!==Opcode.CLOSEUPVALS||ret?.opcode!==Opcode.RETURN||ret.b!==1||
+       cycle.length!==2||latchClose?.opcode!==Opcode.CLOSEUPVALS||latchClose.a!==close.a||
+       back?.opcode!==Opcode.JUMPBACK||latch.successors.length!==1||latch.successors[0]!==header.id||
+       effect.length!==2||arithmetic?.opcode!==Opcode.ADDK||arithmetic.a!==arithmetic.b||
+       arithmetic.a!==close.a||jump?.opcode!==Opcode.JUMP||
+       content(next)[0]?.opcode!==Opcode.CLOSEUPVALS||content(next)[0]!.a!==close.a)return;
+    const refs=header.instructions.filter(i=>i.capture?.type===CaptureType.REF&&i.capture.source>=close.a);
+    if(refs.length!==1||refs[0]!.capture!.source!==close.a||
+       !header.instructions.some(i=>i.pc<refs[0]!.pc&&i.defs.includes(close.a))||
+       check.instructions.slice(0,-1).some(i=>i.defs.includes(close.a)||i.capture))return;
+    this.liveness??=computeLiveness(cfg);
+    if(this.liveness.liveIn[follow]?.has(close.a))return;
+    const shape={early,check,update,follow};
+    this.earlyReturnRepeatShapes.set(loop,shape);
+    return shape;
+  }
+
   private emitLoop(loop: NaturalLoop, visited: Set<number>): Statement[] {
     // Read iterator inputs before exit-phi declarations reuse those VM
     // slots for values that exist only after the loop.
@@ -969,7 +1018,7 @@ class SourceBuilder {
       : loop.kind === "while" ? this.ir.cfg.blocks[loop.header]?.successors.find(id => !loop.blocks.includes(id))
       : loop.kind === "repeat" ? this.ir.cfg.blocks[loop.testBlock ?? loop.latch]?.successors.find(id => !loop.blocks.includes(id))
       : undefined;
-    const normal = this.terminalGenericFollow(loop) ??
+    const normal = this.earlyReturnRepeatShape(loop)?.follow ?? this.terminalGenericFollow(loop) ??
       (normalEdge === undefined ? undefined : followPureJumps(this.ir.cfg, normalEdge));
     const declarations: Statement[] = [];
     if (normal !== undefined && follow !== undefined && normal !== follow) {
@@ -1229,6 +1278,24 @@ class SourceBuilder {
       }
       if (loop.kind === "repeat") {
         return [...declarations, this.emitRepeat(loop, header, visited)];
+      }
+      const earlyRepeat=this.earlyReturnRepeatShape(loop);
+      if(earlyRepeat){
+        const {early,check,update}=earlyRepeat;
+        const first=header.instructions.at(-1)!, final=check.instructions.at(-1)!;
+        this.consumed.add(first.pc);
+        const prefix=this.emitStraight(header);
+        const returns=this.conditionFrom(first,header.fallthrough===early.id);
+        this.emitted.add(early.id);
+        this.consumed.add(final.pc);
+        const testSetup=this.emitStraight(check);
+        const finishes=this.conditionFrom(final,check.fallthrough===update.id);
+        const finalWrite=this.emitStraight(update);
+        this.emitted.add(loop.latch);
+        return [...declarations,{kind:"while",test:lit(true),body:block([
+          ...prefix,{kind:"if",test:returns,consequent:block([{kind:"return",values:[]}]),branches:[]},
+          ...testSetup,{kind:"if",test:finishes,consequent:block([...finalWrite,{kind:"break"}]),branches:[]},
+        ])}];
       }
       const last = header.instructions.at(-1);
       let test: Expression = lit(true);
@@ -1676,10 +1743,11 @@ class SourceBuilder {
   private emitStepLessNumericBody(header:BasicBlock, visited:Set<number>): {statements:Statement[];follow:number}|undefined {
     const prep=header.instructions.at(-1), arm=header.fallthrough, follow=header.branch;
     if (prep?.opcode!==Opcode.FORNPREP || arm===undefined || follow===undefined || arm===follow ||
-        this.proto.locals.length || this.proto.feedback.length || this.openPacks.size ||
+        this.proto.feedback.length || this.openPacks.size ||
         this.pendingStack.some(t=>!t.flushed)) return undefined;
     const cfg=this.ir.cfg;
     if (cfg.blocks[arm]?.predecessors.length!==1 || cfg.blocks[arm]?.predecessors[0]!==header.id) return undefined;
+    if (this.proto.locals.length && !this.nativeTerminalNumericPacket(prep,cfg.blocks[arm]!,cfg.blocks[follow]!)) return undefined;
     const controls=new Set([prep.a,prep.a+1,prep.a+2]), writes=new Set<number>();
     const active=new Set<number>(), checked=new Set<number>();
     let budget=100, reachesFollow=false;
@@ -1726,6 +1794,26 @@ class SourceBuilder {
     if(reachesFollow && body.at(-1)?.kind!=="return")body.push({kind:"break"});
     statements.push({kind:"numeric-for",name,start,stop:limit,step:isLiteralOne(stride)?undefined:stride,body:block(body)});
     return {statements,follow};
+  }
+
+  /** Debug-labelled native loops can have a compiler-emitted but
+   * unreachable FORNLOOP after the body's terminal return. Authenticate
+   * that packet before allowing the single-trip body recovery. */
+  private nativeTerminalNumericPacket(prep: DecodedInstruction, arm: BasicBlock, follow: BasicBlock): boolean {
+    const raw=normalizationSource(this.proto), tail=arm.instructions.at(-1);
+    if (arm.successors.length || tail?.opcode!==Opcode.RETURN || !tail.b ||
+        !arm.instructions.length || !follow.instructions.length) return false;
+    const origin=(i:DecodedInstruction)=>i.originalPc??i.pc;
+    const prepPc=origin(prep), bodyPc=origin(arm.instructions[0]!), returnPc=origin(tail);
+    const realPrep=raw.instructions[firstInstructionAtOrAfter(raw.instructions,prepPc)];
+    const end=firstInstructionAtOrAfter(raw.instructions,returnPc), ret=raw.instructions[end], step=raw.instructions[end+1];
+    if(realPrep?.pc!==prepPc || realPrep.opcode!==Opcode.FORNPREP || realPrep.a!==prep.a ||
+       realPrep.pc+realPrep.width!==bodyPc || realPrep.jumpTarget!==origin(follow.instructions[0]!) ||
+       ret?.pc!==returnPc || ret.opcode!==Opcode.RETURN || ret.a!==tail.a || ret.b!==tail.b ||
+       step?.opcode!==Opcode.FORNLOOP || step.a!==prep.a || step.jumpTarget!==bodyPc ||
+       step.pc!==returnPc+ret.width)return false;
+    const locals=raw.locals.filter(l=>l.register===prep.a+2&&l.startPc<step.pc&&l.endPc>bodyPc);
+    return locals.length===1&&locals[0]!.startPc===bodyPc&&locals[0]!.endPc===step.pc;
   }
 
   private noOpenCellsAtPrep(home: number, pc: number, cutoff: number): boolean {
@@ -1897,6 +1985,8 @@ class SourceBuilder {
   }
 
   private loopFollow(loop: NaturalLoop): number | undefined {
+    const capturedRepeat=this.earlyReturnRepeatShape(loop);
+    if(capturedRepeat)return capturedRepeat.follow;
     const terminal = this.terminalGenericFollow(loop);
     if (terminal !== undefined) return terminal;
     const structured = this.ir.structure.loopFollowByLoop.get(loop);
@@ -3410,9 +3500,90 @@ class SourceBuilder {
     return false;
   }
 
+  private readonly openRecordLanes = new Map<number, ReadonlySet<number> | undefined>();
+
+  /** Scalar selections can appear both in record keys and in the initial
+   * array values. When all stores address a private fresh table, preserve
+   * that one construction through the common open SETLIST. No operation
+   * before the sink may escape or otherwise observe that table. */
+  private openRecordConstruction(table: PendingTable): ReadonlySet<number> | undefined {
+    if (this.openRecordLanes.has(table.startPc)) return this.openRecordLanes.get(table.startPc);
+    this.openRecordLanes.set(table.startPc, undefined);
+    const reg=table.register,cfg=this.ir.cfg,originId=cfg.blockOfPc.get(table.startPc);
+    if(originId===undefined)return;
+    const origin=cfg.blocks[originId]!;
+    const allocation=origin.instructions.find(i=>i.pc===table.startPc);
+    if(allocation?.opcode!==Opcode.NEWTABLE||!allocation.b||origin.successors.length!==2||
+       this.referenceCaptureCanReach(reg,allocation.pc)&&!this.noOpenCellsAtPrep(originId,allocation.pc,reg))return;
+    const scalar=(id:number|undefined,strings:boolean,seen=new Set<number>()):boolean=>{
+      if(id===undefined||seen.has(id)||seen.size>=8)return false;
+      const op=this.ir.ssa.values[id]?.op;
+      if(op?.kind==="constant"){
+        const c=this.proto.constants[op.constantIndex];
+        return c?.kind==="string" || !strings&&
+          (c?.kind==="number"||c?.kind==="integer"||c?.kind==="boolean"||c?.kind==="nil");
+      }
+      if(op?.kind==="immediate")return !strings;
+      const next=new Set(seen); next.add(id);
+      if(op?.kind==="move")return scalar(op.source,strings,next);
+      return op?.kind==="phi"&&op.operands.length>=2&&op.operands.length<=4&&
+        op.operands.every(x=>x.pred>=0&&scalar(x.value,strings,next));
+    };
+    const blocks=new Set<number>(),stores=new Set<number>(), pending=[originId];
+    let sink:number|undefined, instructions=0;
+    while(pending.length){
+      const id=pending.pop()!;
+      if(blocks.has(id))continue;
+      if(blocks.size>=10)return;
+      const b=cfg.blocks[id]!;
+      if(b.unreachable||!this.ir.dominators.dominates(originId,id))return;
+      blocks.add(id);
+      let foundSink=false;
+      for(let n=0;n<b.instructions.length;n++){
+        const i=b.instructions[n]!;
+        if(id===originId&&i.pc<=table.startPc)continue;
+        if(++instructions>85)return;
+        if(i.opcode===Opcode.SETLIST&&i.a===reg){
+          const producer=b.instructions[n-1];
+          if(i.c!==0||i.aux!==1||i.b<=reg||producer?.call?.resultCount!=="multret"||
+             producer.a<i.b||sink!==undefined&&sink!==id)return;
+          const after=b.instructions.slice(n+1).find(x=>x.uses.includes(reg)||x.defs.includes(reg));
+          if (!after || after.defs.includes(reg) || [Opcode.SETTABLE,Opcode.SETTABLEKS,Opcode.SETTABLEN,
+            Opcode.SETUDATAKS,Opcode.SETLIST].includes(after.opcode)) return;
+          sink=id; foundSink=true; break;
+        }
+        if(i.defs.includes(reg)||i.call?.argumentCount==="multret"&&i.a<reg||
+           i.call?.resultCount==="multret"&&i.a<=reg||i.opcode===Opcode.GETVARARGS&&i.b===0&&i.a<=reg||
+           i.opcode===Opcode.SETLIST&&i.c===0&&i.b<=reg) return;
+        if(!i.uses.includes(reg))continue;
+        if(i.opcode!==Opcode.SETTABLE||i.b!==reg||i.a===reg||i.c===reg||
+           !scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.a}`),false)||
+           !scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.c}`),true))return;
+        stores.add(id);
+      }
+      if(foundSink)continue;
+      if(!b.successors.length||b.successors.some(to=>cfg.blocks[to]!.startPc<=b.startPc))return;
+      if(b.successors.length===2&&
+        ![Opcode.JUMPIF,Opcode.JUMPIFNOT].includes(b.instructions.at(-1)!.opcode))return;
+      pending.push(...b.successors);
+    }
+    if(sink===undefined||stores.size<2||!this.ir.postDominators.postDominates(sink,originId))return;
+    for(const id of blocks){
+      const b=cfg.blocks[id]!;
+      if(id!==originId&&b.predecessors.some(from=>!cfg.blocks[from]!.unreachable&&!blocks.has(from)))return;
+      if(!this.ir.dominators.dominates(id,sink)&&
+          (stores.has(id)||b.instructions.some(i=>![Opcode.LOADN,Opcode.LOADK,Opcode.LOADKX,Opcode.LOADB,
+            Opcode.LOADNIL,Opcode.MOVE,Opcode.NOP,Opcode.JUMP].includes(i.opcode))))return;
+    }
+    blocks.delete(sink);
+    this.openRecordLanes.set(table.startPc,blocks);
+    return blocks;
+  }
+
   /** A skipped scalar load can split a mixed record/list constructor before
    * its last open CALL. Carry inert fields to the single common SETLIST. */
   private carriesOpenListAcrossGuard(table: PendingTable, basic: BasicBlock): boolean {
+    if (!table.nested.length && this.openRecordConstruction(table)?.has(basic.id)) return true;
     if (table.nested.length || table.fields.some(field => field.value.kind !== "literal" ||
         (field.key && field.key.kind !== "literal"))) return false;
     const origin = this.ir.cfg.blockOfPc.get(table.startPc);
@@ -3897,6 +4068,24 @@ class SourceBuilder {
         break;
       case Opcode.SETTABLE:
         if (pendingTable && pendingTable.register === insn.b) {
+          const key = this.readRegister(insn.c, insn);
+          const validKey = key.kind === "literal" && key.value !== null &&
+            (typeof key.value !== "number" || !Number.isNaN(key.value));
+          // A fresh table rules out __newindex, not an invalid key.
+          // Before a fixed mixed record/list sink the lowering can
+          // materialize later fields before the record prefix is flushed.
+          // Commit a potentially throwing key before that staging happens.
+          // Open packs use their own table identity and arity proof.
+          if (!validKey && this.hasFutureSetList(pendingTable, insn.pc) &&
+              !this.hasFutureSetList(pendingTable, insn.pc, true)) {
+            statements.push(...this.flushPending(pendingTable));
+            statements.push({
+              kind:"assign",
+              targets:[{kind:"index",table:this.readRegister(insn.b,insn),key:this.readRegister(insn.c,insn)}],
+              values:[this.readRegister(insn.a,insn)],
+            });
+            return {statements};
+          }
           const nested = this.nestedChildOf(insn.a, pendingTable);
           if (nested) {
             this.removePureField(pendingTable, { key: this.readRegister(insn.c, insn), value: lit(null) });

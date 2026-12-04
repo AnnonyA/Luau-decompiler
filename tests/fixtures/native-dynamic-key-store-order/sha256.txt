@@ -1,0 +1,2 @@
+91cfe099606d7b94c9c20d7be4add6c2c57f7da8ca86e5c95818ba8b1410a926  fixed.luauc
+20ecf5db8ebdb0a0e9e597dabff7a23b768c0a591db6f920a7c6acc25cbd9e1c  lookup-then-call.luauc
