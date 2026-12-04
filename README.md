@@ -39,8 +39,16 @@ The official runner excludes originals it cannot execute. A separate local
 Quick run on the same engine reported 1,262/1,263: the VM hit its memory limit
 on a rebuilt stress case that passed on the GitHub runner. Neither the suite
 nor the VM's memory limit was changed. See [PR #100](https://github.com/AnnonyA/Luau-decompiler/pull/100)
-for the pinned reports and the local discrepancy. This table does not claim
-100% for the other tiers. Rosetta 6 Obfuscated is outside the current benchmark scope.
+for the pinned reports and the local discrepancy.
+
+Separate complete runs on `main` at `d282d96` measured
+[Observed at 1,262/1,262](benchmarks/results/rosetta6/maintenance-d282d96/luvex-observed.json)
+and [Malformed at 1,230/1,230](benchmarks/results/rosetta6/maintenance-d282d96/luvex-malformed.json).
+Observed had four unusable originals and the separate exact-call metric was
+1,236/1,262. Malformed measures completion without a crash or timeout on
+invalid input, not semantic equivalence. See the
+[reproduction details](benchmarks/results/rosetta6/maintenance-d282d96/README.md).
+Rosetta 6 Obfuscated is outside the current benchmark scope.
 
 ## Rosetta 5 results
 
