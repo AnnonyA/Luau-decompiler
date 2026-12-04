@@ -361,3 +361,10 @@ boolean exits, not just the spelling of the operands. If literal loads
 were reversed by the presented comparison, use their native order, with
 the corresponding comparison spelling, so exception messages still
 identify the same operand. Compound return regions are not matched.
+
+A one-parameter pure iterator factory can leave the same closure
+prototype at an inlined lexical site. Reconstruct its call only for the
+same ordered REF cell and VAL scalar argument, matching local seed,
+actual close, and the native iterator's nil state and control. The
+temporary cell must be used exclusively by that closure. Factories with
+observable work or a non-nil iterator state are never substituted.

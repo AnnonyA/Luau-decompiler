@@ -85,6 +85,7 @@ import { restoreNativeFoldedScalarLeaves } from "./reconstruct/NativeFoldedScala
 import { restoreNativeLateCapturedCallee } from "./reconstruct/NativeLateCapturedCallee.js";
 import { restoreNativeAppendedTableClosure } from "./reconstruct/NativeAppendedTableClosure.js";
 import { restoreNativeReturnArmOrder } from "./reconstruct/NativeReturnArmOrder.js";
+import { restoreNativeRefValIteratorFactory } from "./reconstruct/NativeRefValIteratorFactory.js";
 import { annotateNativeFormals, preserveNativeCapturedLocals } from "./reconstruct/NativeFormalTypes.js";
 import { restoreDebugShadowNames } from "./reconstruct/DebugShadowNames.js";
 import { recoverEqualitySearchContracts } from "./reconstruct/EqualitySearchContracts.js";
@@ -409,6 +410,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       reuseFreshClosureFactories(ast,reconstructionModule);
       restoreNativeClosureTuples(ast,reconstructionModule);
       restoreNativeTableClosureFactories(ast,reconstructionModule);
+      restoreNativeRefValIteratorFactory(ast,decoded.module,reconstructionModule);
     }
     ast = recoverNativeRootLifetimes(ast, reconstructionModule, decoded.module);
     if (options.typeAnnotations !== "off") {
