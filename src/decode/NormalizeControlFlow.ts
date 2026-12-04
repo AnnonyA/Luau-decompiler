@@ -1,3 +1,4 @@
+import { rejoinRepeatedFirstTrip } from "./RepeatedFirstTrip.js";
 import {rejoinCopiedTableLatch} from "./CopiedTableLatch.js";
 import {shareNumericFirstEntryPackets} from "./NumericFirstEntryPackets.js";
 import { openTailsAt } from "../dataflow/OpenTails.js";
@@ -49,7 +50,9 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const sharedLookups = rejoinCopiedTableLatch(shareRepeatedLookupGuards(prior));
     const placed = sharedLookups === prior ? prior : layoutControlFlow(sharedLookups);
     const numericEntries = shareNumericFirstEntryPackets(placed);
-    const normalized = numericEntries === placed ? placed : layoutControlFlow(numericEntries);
+    const numericLayout = numericEntries === placed ? placed : layoutControlFlow(numericEntries);
+    const sharedFirstTrip = laidOut !== compact ? rejoinRepeatedFirstTrip(numericLayout) : numericLayout;
+    const normalized = sharedFirstTrip === numericLayout ? numericLayout : layoutControlFlow(sharedFirstTrip);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
