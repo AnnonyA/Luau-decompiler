@@ -132,13 +132,27 @@ class Printer {
       case "if": {
         this.write(`if ${this.scalarExpression(statement.test)} then`);
         this.printBlock(statement.consequent, true);
-        for (const branch of statement.branches) {
-          this.write(`elseif ${this.scalarExpression(branch.test)} then`);
-          this.printBlock(branch.body, true);
-        }
-        if (statement.alternate) {
-          this.write("else");
-          this.printBlock(statement.alternate, true);
+        // Late reconstruction can leave another if as the sole statement
+        // in else. No statements or bindings exist in the intervening block;
+        // the next condition and each branch therefore keep the same scope.
+        let chain = statement;
+        for (;;) {
+          for (const branch of chain.branches) {
+            this.write(`elseif ${this.scalarExpression(branch.test)} then`);
+            this.printBlock(branch.body, true);
+          }
+          const next = chain.alternate?.statements[0];
+          if (chain.alternate?.statements.length === 1 && next?.kind === "if") {
+            this.write(`elseif ${this.scalarExpression(next.test)} then`);
+            this.printBlock(next.consequent, true);
+            chain = next;
+            continue;
+          }
+          if (chain.alternate) {
+            this.write("else");
+            this.printBlock(chain.alternate, true);
+          }
+          break;
         }
         this.write("end");
         break;
