@@ -4180,7 +4180,12 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
         (insn.opcode === Opcode.JUMPIF || insn.opcode === Opcode.JUMPIFNOT) &&
         prep?.opcode === Opcode.FORNPREP && insn.a === prep.a + 2) {
       directTargets ??= new Set(original.flatMap(i => i.jumpTarget === undefined ? [] : [i.jumpTarget]));
-      if (!directTargets.has(insn.pc)) decision = insn.opcode === Opcode.JUMPIF;
+      // A branch into the native re-entry block is also structural evidence
+      // for the numeric loop. Its predicate can be constant on this entry
+      // while the other entrance must still retain the loop and its exits.
+      const sharedLap = insn.jumpTarget !== undefined && original.some(i =>
+        i.opcode === Opcode.FORNLOOP && i.a === prep.a && i.jumpTarget === insn.jumpTarget);
+      if (!directTargets.has(insn.pc) && !sharedLap) decision = insn.opcode === Opcode.JUMPIF;
     }
     if(decision===undefined && numericCandidates.has(insn.pc)) {
       numericFacts ??= constantsAt(proto,joinedDivisions,true);
