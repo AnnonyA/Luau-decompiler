@@ -124,9 +124,12 @@ export function joinCopiedNumericCallBody(proto:Prototype):Prototype {
     const a=b.instructions.at(-1)?.opcode===Opcode.JUMP?b.instructions.slice(0,-1):b.instructions;
     if(a.length<2||a.length>12||a.some(i=>covered(i.pc)||i.jumpTarget!==undefined))return;
     const call=a.at(-1)!;
-    if((call.opcode!==Opcode.CALL&&call.opcode!==Opcode.CALLFB)||call.b<2||call.c!==1||
-      !a.slice(0,-1).every(i=>setup.has(i.opcode)))return;
-    return {b,body:a,tail:through(b.successors[0])};
+    if((call.opcode!==Opcode.CALL&&call.opcode!==Opcode.CALLFB)||call.b<2||call.c===0)return;
+    const namecall=a.at(-2)!;
+    const method=call.opcode===Opcode.CALL && namecall.opcode===Opcode.NAMECALL &&
+      namecall.a===call.a && call.c===2 && a.slice(0,-2).every(i=>setup.has(i.opcode));
+    if(!method && (call.c!==1||!a.slice(0,-1).every(i=>setup.has(i.opcode))))return;
+    return {b,body:a,tail:through(b.successors[0]),method};
   };
   const origins=new Map(insns.map(i=>[i.pc,i.originalPc??i.pc]));
   let words:Uint32Array|undefined;
@@ -139,12 +142,25 @@ export function joinCopiedNumericCallBody(proto:Prototype):Prototype {
     const x=lane(chooser.fallthrough), y=lane(chooser.branch);
     if(!x||!y||x.b===y.b||x.tail===undefined||x.tail!==y.tail||x.body.length!==y.body.length||
        !x.body.every((i,j)=>i.rawWord===y.body[j]!.rawWord&&i.aux===y.body[j]!.aux))continue;
-    const latch=cfg.blocks[x.tail]!, step=latch.instructions[0];
-    const exit=through(latch.fallthrough);
-    if(latch.instructions.length!==1||step?.opcode!==Opcode.FORNLOOP||step.a!==prep.a||
-       exit===undefined||exit!==through(blockAt(prep.jumpTarget)?.id))continue;
-    const selected=through(latch.branch);
-    if(selected!==x.b.id&&selected!==y.b.id)continue;
+    const skip=through(blockAt(prep.jumpTarget)?.id);
+    if(skip===undefined)continue;
+    // For an exact packet with a fixed method result, the common successor
+    // can consume the value before returning to the latch. Both lanes
+    // still execute the same lookup/call and have the same continuation.
+    // Do not bypass any of the continuation or the native loop poll.
+    const latchFor = (latch:typeof cfg.blocks[number]) => {
+      const step=latch.instructions[0], selected=through(latch.branch);
+      if(latch.unreachable||latch.instructions.length!==1||step?.opcode!==Opcode.FORNLOOP||
+         step.a!==prep.a||through(latch.fallthrough)!==skip||
+         (selected!==x.b.id&&selected!==y.b.id))return undefined;
+      return selected;
+    };
+    if(x.method && y.method && cfg.blocks.length>512)continue;
+    const matches=x.method && y.method ? cfg.blocks.flatMap(b=>{
+      const lane=latchFor(b);return lane===undefined?[]:[lane];
+    }) : [latchFor(cfg.blocks[x.tail]!)];
+    if(matches.length!==1 || matches[0]===undefined)continue;
+    const selected=matches[0];
     const offset=cfg.blocks[selected]!.startPc-test.pc-1;
     if(offset<-32768||offset>32767)continue;
     words??=proto.code.slice(); words[test.pc]=encodeAd(Opcode.JUMP,0,offset);

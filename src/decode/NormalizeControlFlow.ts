@@ -1,3 +1,6 @@
+import {linkDualLaneNumericPrep} from "./DualLaneNumericPrep.js";
+import { rejoinRepeatedFirstTrip } from "./RepeatedFirstTrip.js";
+import {rejoinCopiedTableLatch} from "./CopiedTableLatch.js";
 import {shareNumericFirstEntryPackets} from "./NumericFirstEntryPackets.js";
 import { openTailsAt } from "../dataflow/OpenTails.js";
 import { successors, unconditional } from "./InstructionEdges.js";
@@ -45,10 +48,13 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const linked = splitLinearOpenConsumer(shareUpvalueLoopHeader(shareKnownFirstRepeatGuard(shareRepeatTableTail(shareNumericLatchTests(linkInvariantNumericGuard(factorCompleteOpenArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes)))))))));
     const callBodies = joinCopiedNumericCallBody(restoreFirstCapturedRepeatGuard(restoreKnownRepeatBreakTest(threadFirstNumericComparison(splitLoopEntryGuards(shareLengthLoopHeader(shareLoopLengthSetup(shareCallSetupPrefix(shareLiteralCounterEntry(shareRefResetRepeat(sharePollingLoopEntry(shareInlinedLoopExitGuard(shareInitialCapturedTableCell(linked))), module.prototypes))))))))));
     const prior = restorePeeledCapturedWhileEntry(joinCopiedNumericPrepStepAdapters(callBodies), module.prototypes);
-    const sharedLookups = shareRepeatedLookupGuards(prior);
+    const sharedLookups = rejoinCopiedTableLatch(shareRepeatedLookupGuards(prior));
     const placed = sharedLookups === prior ? prior : layoutControlFlow(sharedLookups);
     const numericEntries = shareNumericFirstEntryPackets(placed);
-    const normalized = numericEntries === placed ? placed : layoutControlFlow(numericEntries);
+    const numericLayout = numericEntries === placed ? placed : layoutControlFlow(numericEntries);
+    const sharedFirstTrip = laidOut !== compact ? rejoinRepeatedFirstTrip(numericLayout) : numericLayout;
+    const latest = sharedFirstTrip === numericLayout ? numericLayout : layoutControlFlow(sharedFirstTrip);
+    const normalized = linkDualLaneNumericPrep(latest);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
@@ -4164,8 +4170,25 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
       return (i.opcode===Opcode.JUMPIF || i.opcode===Opcode.JUMPIFNOT) &&
         move?.opcode===Opcode.MOVE && move.a===i.a ? [i.pc] : [];
     }) : []);
-  const rewritten = facts === undefined ? [...original] : original.map(insn => {
+  // FORNPREP validates or converts its three control slots before entering
+  // the first trip. A direct truth test on the index therefore has one
+  // outcome, but only if no branch can enter it without that preparation.
+  // Keep the prep (including its zero-trip exit and conversion errors).
+  let directTargets: Set<number> | undefined;
+  const rewritten = facts === undefined ? [...original] : original.map((insn, at) => {
     let decision = branchOf(insn,facts.get(insn.pc)??new Map(),proto);
+    const prep = original[at - 1];
+    if (decision === undefined && !proto.locals.length && !proto.feedback.length &&
+        (insn.opcode === Opcode.JUMPIF || insn.opcode === Opcode.JUMPIFNOT) &&
+        prep?.opcode === Opcode.FORNPREP && insn.a === prep.a + 2) {
+      directTargets ??= new Set(original.flatMap(i => i.jumpTarget === undefined ? [] : [i.jumpTarget]));
+      // A branch into the native re-entry block is also structural evidence
+      // for the numeric loop. Its predicate can be constant on this entry
+      // while the other entrance must still retain the loop and its exits.
+      const sharedLap = insn.jumpTarget !== undefined && original.some(i =>
+        i.opcode === Opcode.FORNLOOP && i.a === prep.a && i.jumpTarget === insn.jumpTarget);
+      if (!directTargets.has(insn.pc) && !sharedLap) decision = insn.opcode === Opcode.JUMPIF;
+    }
     if(decision===undefined && numericCandidates.has(insn.pc)) {
       numericFacts ??= constantsAt(proto,joinedDivisions,true);
       if(numericFacts.get(insn.pc)?.get(insn.a)===numericJoin) decision=insn.opcode===Opcode.JUMPIF;
@@ -4277,6 +4300,24 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
         if (!a || !b || a.opcode === Opcode.CAPTURE || b.opcode === Opcode.CAPTURE) return false;
         mutableCaptures.push(refs);
         pending.push([a.pc, b.pc]);
+        continue;
+      }
+      // An exact method packet can be the first action on both entries.
+      // NAMECALL and its fixed CALL are one unit; comparing the lookup
+      // alone would risk separating receiver setup or skipping an effect.
+      if (pureForks && l.opcode===Opcode.NAMECALL && r.opcode===Opcode.NAMECALL) {
+        const a=rewritten[li+1], b=rewritten[ri+1];
+        if (original[li]!.opcode!==Opcode.NAMECALL || original[ri]!.opcode!==Opcode.NAMECALL ||
+            l.rawWord!==r.rawWord || l.aux!==r.aux || a?.opcode!==Opcode.CALL || b?.opcode!==Opcode.CALL ||
+            original[li+1]?.opcode!==Opcode.CALL || original[ri+1]?.opcode!==Opcode.CALL ||
+            a.pc!==l.pc+l.width || b.pc!==r.pc+r.width || a.a!==l.a || b.a!==r.a ||
+            a.b<2 || a.c!==2 || a.rawWord!==b.rawWord) return false;
+        explicitTargets ??= new Set([...original, ...rewritten].flatMap(insn=>
+          insn.jumpTarget===undefined ? [] : [insn.jumpTarget]));
+        if (explicitTargets.has(a.pc) || explicitTargets.has(b.pc)) return false;
+        const x=original[li+2], y=original[ri+2];
+        if (!x || !y || --budget<0) return false;
+        pending.push([x.pc,y.pc]);
         continue;
       }
       if (pureForks && (l.opcode !== r.opcode || l.a !== r.a)) {
@@ -4541,6 +4582,19 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
     // predecessor's straight instructions rather than a separate block.
     const heads = new Set(rewritten.flatMap(insn => insn.opcode === Opcode.JUMPBACK &&
       insn.jumpTarget !== undefined ? [insn.jumpTarget] : []));
+    // A first-trip selector can enter a copied prefix on one arm and the
+    // actual polled loop header on the other. Keep the witnessed JUMPBACK
+    // untouched. Only discard the selector when both full prefixes have
+    // the same ordered effects and rejoin the same real continuations.
+    if (!proto.feedback.length && heads.size) for (const [at, selector] of rewritten.entries()) {
+      if (selector.opcode !== Opcode.JUMPIF && selector.opcode !== Opcode.JUMPIFNOT) continue;
+      const raw = original[at]!, next = original[at + 1]?.pc;
+      if (raw.opcode !== selector.opcode || raw.a !== selector.a || next === undefined ||
+          raw.jumpTarget === undefined || pinned.has(selector.pc) || shortWindowPcs.has(selector.pc)) continue;
+      const fall = threadWithoutPoll(next), taken = threadWithoutPoll(raw.jumpTarget);
+      if (fall === taken || fall !== thread(next) || taken !== selector.jumpTarget || heads.has(fall) === heads.has(taken)) continue;
+      if (equivalentEntries(fall, taken, undefined, true)) redirectEntry(selector.pc, heads.has(fall) ? fall : taken);
+    }
     const comparisonPrefix = (start: number): number[] | undefined => {
       const index = indexOf.get(start);
       if (index === undefined) return undefined;
