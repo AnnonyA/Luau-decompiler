@@ -657,6 +657,27 @@ export function shareRefResetRepeat(proto: Prototype, prototypes: readonly Proto
         return {inc:init,init,ops:[init],before:b.instructions[end-2]};
     }
   };
+  // Unoptimized bytecode can materialize both arithmetic literals.
+  // Keep the preceding close on the backedge before sharing the reset.
+  const beforeMaterializedCapture = (b: (typeof cfg.blocks)[number], header: (typeof cfg.blocks)[number]) => {
+    const end = b.instructions.length - (b.instructions.at(-1)?.opcode === Opcode.JUMP ? 1 : 0);
+    if (end < 4) return;
+    const ops = b.instructions.slice(end - 4, end);
+    const [step, add, factor, init] = ops;
+    if (step?.opcode !== Opcode.LOADK || factor?.opcode !== Opcode.LOADK ||
+        add?.opcode !== Opcode.ADD || add.a !== add.b || add.c !== step.a ||
+        init?.opcode !== Opcode.MUL || init.b !== add.a || init.c !== factor.a ||
+        init.a === add.a || step.a === add.a || factor.a === add.a ||
+        proto.constants[step.d]?.kind !== "number" || proto.constants[factor.d]?.kind !== "number" ||
+        ops.some(i => pinned.has(i.pc))) return;
+    for (let n = 0; n < Math.min(12, header.instructions.length - 1); n++) {
+      const current = header.instructions[n]!, cap = header.instructions[n + 1];
+      if (current.defs.includes(init.a) || current.jumpTarget !== undefined) break;
+      if (current.opcode === Opcode.NEWCLOSURE && cap?.capture?.type === CaptureType.REF &&
+          cap.capture.source === init.a && prototypes[proto.childProtoIds[current.d] ?? -1]?.numUpvalues === 1)
+        return {inc: step, init, ops, before: b.instructions[end - 5]};
+    }
+  };
   let code: Uint32Array | undefined;
   for (const header of cfg.blocks) {
     if (header.unreachable || header.predecessors.length !== 2) continue;
@@ -666,8 +687,10 @@ export function shareRefResetRepeat(proto: Prototype, prototypes: readonly Proto
     if (!backedge || !entry || incoming.some(b => b.unreachable ||
         b.successors.length !== 1 || b.successors[0] !== header.id) ||
         backedge.instructions.at(-1)?.opcode !== Opcode.JUMP) continue;
-    const first = suffix(entry) ?? beforeSharedClosure(entry, header) ?? beforeInitializedCapture(entry,header);
-    const repeated = suffix(backedge) ?? beforeSharedClosure(backedge, header) ?? beforeInitializedCapture(backedge,header);
+    const first = suffix(entry) ?? beforeSharedClosure(entry, header) ?? beforeInitializedCapture(entry, header) ??
+      beforeMaterializedCapture(entry, header);
+    const repeated = suffix(backedge) ?? beforeSharedClosure(backedge, header) ?? beforeInitializedCapture(backedge, header) ??
+      beforeMaterializedCapture(backedge, header);
     if (!first || !repeated || repeated.before?.opcode !== Opcode.CLOSEUPVALS ||
         repeated.before.a !== repeated.init.a || first.ops.length !== repeated.ops.length ||
         first.ops.some((i, n) => i.rawWord !== repeated.ops[n]?.rawWord || i.aux !== repeated.ops[n]?.aux))
