@@ -919,9 +919,9 @@ class SourceBuilder {
 
   /** A natural loop excludes arms that never reach its backedge. They can
    * return, or perform writes and effects before the shared follow. Preserve
-   * that work when a linear, acyclic exit path proves it. Pure adapters to
-   * the follow keep the immediate-break fast path; branches and reentry
-   * remain outside this bounded proof. */
+   * that work on a linear exit or when a bounded acyclic suffix converges
+   * at the same follow. Pure adapters retain the immediate-break fast path;
+   * reentry is excluded. */
   private hasExternalExitWork(start: number, loop: NaturalLoop): boolean {
     const follow = this.loopFollow(loop), seen = new Set<number>();
     let current = start;
@@ -934,7 +934,12 @@ class SourceBuilder {
       if (!basic || basic.unreachable) return false;
       if (basic.instructions.at(-1)?.opcode === Opcode.RETURN) return true;
       hasWork ||= basic.instructions.some(insn => insn.opcode !== Opcode.NOP && !isControlOnly(insn.opcode));
-      if (basic.successors.length !== 1) return this.isTerminalLoopArm(start, loop, follow);
+      if (basic.successors.length !== 1) {
+        const suffix=follow===undefined?undefined:this.sharedLoopCompletionBlocks(loop,start,follow,40);
+        return Boolean(suffix&&[...suffix].some(id=>this.ir.cfg.blocks[id]!.instructions
+          .some(insn=>insn.opcode!==Opcode.NOP&&!isControlOnly(insn.opcode))))||
+          this.isTerminalLoopArm(start,loop,follow);
+      }
       current = basic.successors[0]!;
     }
     return false;
@@ -1123,12 +1128,12 @@ class SourceBuilder {
     return [...declarations, ...statements];
   }
 
-  private sharedLoopCompletionBlocks(loop: NaturalLoop, entry: number, follow: number): Set<number> | undefined {
+  private sharedLoopCompletionBlocks(loop: NaturalLoop, entry: number, follow: number, limit=24): Set<number> | undefined {
     const checked = new Map<number, "visiting" | "done">();
     const visit = (id: number): boolean => {
       if (id === follow) return true;
       if (checked.has(id)) return checked.get(id) === "done";
-      if (checked.size >= 24 || loop.blocks.includes(id)) return false;
+      if (checked.size >= limit || loop.blocks.includes(id)) return false;
       const block = this.ir.cfg.blocks[id];
       if (!block || block.unreachable) return false;
       checked.set(id, "visiting");
@@ -1726,12 +1731,34 @@ class SourceBuilder {
     return this.emitRange(start, follow, inner);
   }
 
+  /** A truth test whose jump target is its physical fallthrough performs
+   * no observable work. It can still separate a FORNPREP from its body. */
+  private numericPrepEntry(start:number):number {
+    const cfg=this.ir.cfg, seen=new Set<number>();
+    let id=start;
+    while(seen.size<8&&!seen.has(id)){
+      seen.add(id);
+      id=followPureJumps(cfg,id);
+      const b=cfg.blocks[id]!,last=b.instructions.at(-1);
+      if(b.fallthrough===undefined||b.fallthrough!==b.branch||
+        (last?.opcode!==Opcode.JUMPIF&&last?.opcode!==Opcode.JUMPIFNOT)||
+        b.instructions.slice(0,-1).some(i=>i.opcode!==Opcode.NOP))break;
+      const value=this.ir.ssa.useAt.get(`${id}:${last.pc}:${last.a}`);
+      const kind=value===undefined?undefined:this.ir.ssa.values[value]?.op.kind;
+      // An otherwise unused call or lookup could be deferred to this one
+      // read. Skip only values already held in a join/parameter slot or inert.
+      if(kind!=="phi"&&kind!=="parameter"&&kind!=="constant"&&kind!=="immediate"&&kind!=="undefined")break;
+      id=b.fallthrough;
+    }
+    return id;
+  }
+
   private preparedLoop(block: BasicBlock): NaturalLoop | undefined {
     const last = block.instructions.at(-1);
     if (last?.opcode === Opcode.FORNPREP && block.fallthrough !== undefined) {
       // An always-breaking body can itself be a pure jump. Its explicit
       // zero-or-one-iteration region takes precedence over adapter skipping.
-      for (const header of [block.fallthrough, followPureJumps(this.ir.cfg, block.fallthrough)]) {
+      for (const header of [block.fallthrough, this.numericPrepEntry(block.fallthrough)]) {
         const loop = this.loopsByHeader.get(header)?.find(loop => loop.kind === "numeric-for" &&
           this.ir.cfg.blocks[loop.latch]?.instructions.at(-1)?.a === last.a);
         if (loop) return loop;
@@ -1938,7 +1965,7 @@ class SourceBuilder {
     for (const block of this.ir.cfg.blocks) {
       const last = block.instructions.at(-1);
       if (last?.opcode === Opcode.FORNPREP && block.fallthrough !== undefined &&
-          (block.fallthrough === loop.header || followPureJumps(this.ir.cfg, block.fallthrough) === loop.header) &&
+          (block.fallthrough === loop.header || this.numericPrepEntry(block.fallthrough) === loop.header) &&
           this.ir.cfg.blocks[loop.latch]?.instructions.at(-1)?.a === last.a) {
         return last;
       }

@@ -11,7 +11,7 @@ function nodes<T extends {kind: string}>(node: unknown, kind: T["kind"]): T[] {
     ...Object.values(node).flatMap(value => nodes<T>(value, kind))];
 }
 
-function exitArm(opcode: Opcode.JUMP | Opcode.JUMPX, effect: boolean, copy: boolean) {
+function exitArm(opcode: Opcode.JUMP | Opcode.JUMPX, effect: boolean, copy: boolean, fork = false) {
   const code = [
     abc(Opcode.LOADNIL, 8, 0, 0), ad(Opcode.LOADN, 7, 2), abc(Opcode.MOVE, 5, 0, 0),
     ad(Opcode.LOADN, 6, 1), 0,
@@ -27,6 +27,11 @@ function exitArm(opcode: Opcode.JUMP | Opcode.JUMPX, effect: boolean, copy: bool
   const latch = code.length;
   code.push(ad(Opcode.FORNLOOP, 5, 5 - latch - 1), 0);
   const work = code.length;
+  if (fork) code.push(
+    ad(Opcode.JUMPIFNOT, 2, 4), abc(Opcode.MOVE, 3, 1, 0),
+    ad(Opcode.LOADN, 4, 17), abc(Opcode.CALL, 3, 2, 1), ad(Opcode.JUMP, 0, 3),
+    abc(Opcode.MOVE, 3, 1, 0), ad(Opcode.LOADN, 4, 23), abc(Opcode.CALL, 3, 2, 1),
+  );
   if (copy) code.push(abc(Opcode.MOVE, 8, 7, 0));
   const follow = code.length;
   code.push(abc(Opcode.RETURN, 8, 2, 0));
@@ -36,7 +41,7 @@ function exitArm(opcode: Opcode.JUMP | Opcode.JUMPX, effect: boolean, copy: bool
   code[adapter] = opcode === Opcode.JUMPX ? encodeE(opcode, work - adapter - 1)
     : ad(opcode, 0, work - adapter - 1);
   code[latch + 1] = ad(Opcode.JUMP, 0, follow - latch - 2);
-  const {module} = decode(proto({numParams: effect ? 2 : 1, maxStackSize: 9, instructions: code}));
+  const {module} = decode(proto({numParams: fork ? 3 : effect ? 2 : 1, maxStackSize: 9, instructions: code}));
   return reconstructFunction(module, module.prototypes[module.mainProtoId]!).body;
 }
 
@@ -59,4 +64,12 @@ it.each([Opcode.JUMP, Opcode.JUMPX] as const)("retains a pure %s exit as a break
   const loop = nodes<NumericForStatement>(body, "numeric-for")[0]!;
   expect(nodes<Assignment>(loop.body, "assign")).toHaveLength(0);
   expect(nodes<{kind: "break"}>(loop.body, "break")).toHaveLength(1);
+});
+
+
+it("keeps both guarded effects in a detached exit that reconverges at the loop follow", () => {
+  const body = exitArm(Opcode.JUMP, false, false, true);
+  const loop = nodes<NumericForStatement>(body, "numeric-for")[0]!;
+  expect(nodes<CallExpression>(loop.body, "call").map(call => call.args[0]))
+    .toEqual(expect.arrayContaining([{ kind: "literal", value: 17 }, { kind: "literal", value: 23 }]));
 });
