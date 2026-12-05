@@ -472,3 +472,57 @@ print(run(object,2,data),data.k1,data.k2)
     }finally{rmSync(dir,{recursive:true,force:true});}
   },
 );
+
+it.each(["same reader", "different upvalue", "observed scratch"] as const)(
+  "shares copied upvalue loads only at their common nullary call (%s)", variant => {
+    const words:number[]=[];
+    const labels=new Map<string,number>(), patches:Array<[number,Opcode,number,string]>=[];
+    const label=(name:string)=>labels.set(name,words.length);
+    const jump=(opcode:Opcode,a:number,to:string)=>{
+      patches.push([words.length,opcode,a,to]);words.push(0);
+    };
+    words.push(abc(Opcode.MOVE,3,1),ad(Opcode.LOADN,5,1),ad(Opcode.LOADN,4,1));
+    jump(Opcode.FORNPREP,3,"exit");
+    label("cold");jump(Opcode.JUMPIF,0,"hot");
+    words.push(abc(Opcode.GETUPVAL,7,variant==="different upvalue"?1:0));
+    jump(Opcode.JUMP,0,"invoke");
+    label("hot");jump(Opcode.JUMPIFNOT,2,"load");
+    words.push(abc(Opcode.GETUPVAL,9,0),abc(Opcode.MOVE,7,9));
+    jump(Opcode.JUMP,0,"invoke");
+    label("load");words.push(abc(Opcode.GETUPVAL,7,0));
+    label("invoke");words.push(abc(Opcode.CALL,7,1,2));
+    words.push(abc(Opcode.SETTABLE,variant==="observed scratch"?9:7,2,5));
+    jump(Opcode.FORNLOOP,3,"hot");
+    label("exit");words.push(abc(Opcode.RETURN,2,2));
+    for(const [pc,op,a,to] of patches)words[pc]=ad(op,a,labels.get(to)!-pc-1);
+    const loop=proto({numParams:3,numUpvalues:2,maxStackSize:10,instructions:words});
+    const before=decode(loop).module.prototypes[0]!;
+    const after=shareNumericFirstEntryPackets(before);
+    if(variant!=="same reader"){expect(after).toBe(before);return;}
+    expect(after.instructions.find(i=>i.pc===labels.get("cold")))
+      .toMatchObject({opcode:Opcode.JUMP,jumpTarget:labels.get("hot")});
+    expect([...before.code].flatMap((word,i)=>word===after.code[i]?[]:[i])).toEqual([labels.get("cold")]);
+    const vm=process.env.LUVEX_NATIVE_LUAU;
+    if(!vm)return;
+    const factory=proto({numParams:2,children:[loop],instructions:[
+      ad(Opcode.NEWCLOSURE,2,0),abc(Opcode.CAPTURE,0,0),abc(Opcode.CAPTURE,0,1),abc(Opcode.RETURN,2,2),
+    ]});
+    const src=sourceOf(proto({children:[factory],instructions:[ad(Opcode.NEWCLOSURE,0,0),abc(Opcode.RETURN,0,2)]}));
+    const dir=mkdtempSync(join(tmpdir(),"luvex-shared-upvalue-callee-"));
+    try{
+      const file=join(dir,"reader.luau");
+      writeFileSync(file,`local make=assert(loadstring(${JSON.stringify(src)}))()
+for _, flag in ipairs({false,true}) do
+  local n=0
+  local run=make(function() n+=1;print("read",n);return n*10 end,function() error("wrong reader") end)
+  print(#run(flag,0,{}),n)
+  local result=run(flag,2,{})
+  print(result[1],result[2],n)
+end
+`);
+      expect(execFileSync(vm,[file],{encoding:"utf8",timeout:5000})).toBe(
+        "0\t0\nread\t1\nread\t2\n10\t20\t2\n".repeat(2),
+      );
+    }finally{rmSync(dir,{recursive:true,force:true});}
+  },
+);

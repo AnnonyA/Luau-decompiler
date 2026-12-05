@@ -244,12 +244,18 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
     for(let k=0;k<work.length;k++){
       if(k>=40)return false;
       const pair=work[k]!, l=scan(pair.left,pair.facts), r=scan(pair.right,pair.facts);
-      const common=[...l.trace].some(([pc,a])=>{
+      const common=[...l.trace].find(([pc,a])=>{
         const b=r.trace.get(pc);
         return b!==undefined&&a.every((v,j)=>v===b[j]||!pinned.has(pc)&&!refs.has(j)&&isDead(pc,j));
       });
       if(common){
         if(pair.renamedWrite&&!pair.comparedMember&&mode!=="paired-native-exit")return false;
+        // A copied upvalue load can join immediately before its one shared
+        // nullary call. The effect is not duplicated, and equality here
+        // was proved on both complete incoming frames.
+        const [pc,state]=common, consumer=get(pc);
+        if(duplicatedReader&&consumer?.opcode===Opcode.CALL&&consumer.b===1&&consumer.c===2&&
+          state[consumer.a]?.startsWith("up:"))matchedEffect=true;
         continue;
       }
       const split=l.split??r.split;
