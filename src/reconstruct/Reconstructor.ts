@@ -516,8 +516,15 @@ class SourceBuilder {
         if (tail?.opcode === Opcode.JUMPBACK) break;
         // JUMP / JUMPX are not rewritten or removed from the CFG. No source
         // operation can run between the fixed frame's pack read and return.
-        const producer = tail?.opcode === Opcode.JUMP || tail?.opcode === Opcode.JUMPX
-          ? block.instructions.at(-2) : tail;
+        let index = block.instructions.length - 1;
+        if (tail?.opcode === Opcode.JUMP || tail?.opcode === Opcode.JUMPX) index--;
+        // A terminal close has no source effect of its own: a source return
+        // evaluates the pack before the frame closes its cells. Only skip
+        // these here for a direct return, not before a further call.
+        if (directReturn) {
+          while (block.instructions[index]?.opcode === Opcode.CLOSEUPVALS) index--;
+        }
+        const producer = block.instructions[index];
         if (!producer || producer.a < base ||
             !(producer.call?.resultCount === "multret" ||
               (this.proto.isVararg && producer.opcode === Opcode.GETVARARGS && producer.b === 0))) break;
