@@ -3590,12 +3590,42 @@ class SourceBuilder {
         !this.noOpenCellsAtPrep(home, sink.pc, sink.a))) return undefined;
     const alloc=value.instruction;
     const guard=cfg.blocks[value.block]!;
-    if (guard.successors.length!==2 || !guard.successors.includes(home!)) return undefined;
     const observes=(i:DecodedInstruction)=>i.uses.includes(sink.a)||i.defs.includes(sink.a)||
       (i.call?.argumentCount==="multret" && i.a<sink.a) ||
       (i.call?.resultCount==="multret" && i.a<=sink.a) ||
       (i.opcode===Opcode.GETVARARGS && i.b===0 && i.a<=sink.a) ||
       (i.opcode===Opcode.SETLIST && i.c===0 && i.b<=sink.a);
+    // Scratch guards can split the two fills into more than a diamond.
+    // Replacing the source local here is safe only when *every* incoming
+    // path to this fill still holds the same, empty and unseen allocation.
+    if(alloc?.opcode===Opcode.NEWTABLE&&alloc.a===sink.a&&home!==guard.id&&
+      this.ir.dominators.dominates(guard.id,home)&&
+      (!this.referenceCaptureCanReach(sink.a,alloc.pc)||this.noOpenCellsAtPrep(guard.id,alloc.pc,sink.a))){
+      const visited=new Set<number>(),todo=[home];
+      let valid=true, instructions=0;
+      while(todo.length&&valid){
+        const id=todo.pop()!, b=cfg.blocks[id]!;
+        if(visited.has(id))continue;
+        if(visited.size>=12||b.unreachable||!this.ir.dominators.dominates(guard.id,id)){
+          valid=false;break;
+        }
+        visited.add(id);
+        for(const i of b.instructions){
+          if(id===guard.id&&i.pc<=alloc.pc)continue;
+          if(id===home&&i.pc>=sink.pc)break;
+          if(++instructions>100||observes(i)||isFastCall(i.opcode)||
+            i.opcode===Opcode.CLOSEUPVALS&&i.a<=sink.a){
+            valid=false;break;
+          }
+        }
+        if(id===guard.id)continue;
+        const prev=b.predecessors.filter(from=>!cfg.blocks[from]!.unreachable);
+        if(!prev.length||prev.some(from=>cfg.blocks[from]!.startPc>=b.startPc))valid=false;
+        else todo.push(...prev);
+      }
+      if(valid&&visited.has(guard.id))return owner.name;
+    }
+    if (guard.successors.length!==2 || !guard.successors.includes(home)) return undefined;
     if (alloc) {
       if (alloc.opcode !== Opcode.NEWTABLE || alloc.a !== sink.a ||
           guard.instructions.some(i => i.pc > alloc.pc && observes(i))) return undefined;

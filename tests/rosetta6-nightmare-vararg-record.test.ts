@@ -59,3 +59,68 @@ it.each([false,true])("keeps the keyed count and open tail when allocation is at
     expect(run(output)).toBe(original);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+function arrayProgram(fixed:boolean) {
+  const instructions:number[]=[], labels=new Map<string,number>();
+  const jumps:Array<[number,Opcode,number,string]>=[];
+  const emit=(...code:number[])=>instructions.push(...code);
+  const mark=(name:string)=>labels.set(name,instructions.length);
+  const jump=(op:Opcode,reg:number,label:string)=>{
+    jumps.push([instructions.length,op,reg,label]); emit(0);
+  };
+  // The initial scratch guard is distinct from the two arms that fill the array.
+  emit(abc(Opcode.NEWTABLE,3,0,0),0);
+  jump(Opcode.JUMPIFNOT,0,"select-arm");
+  emit(abc(Opcode.MOVE,8,1,0));
+  mark("select-arm");
+  jump(Opcode.JUMPIFNOT,0,"second");
+  for(const first of [true,false]){
+    if(!first)mark("second");
+    emit(abc(Opcode.MOVE,4,2,0),ad(Opcode.LOADN,5,first?17:23),abc(Opcode.CALL,4,2,fixed?4:0),
+      abc(Opcode.SETLIST,3,4,fixed?4:0),1);
+    if(first)jump(Opcode.JUMP,0,"read");
+  }
+  mark("read");
+  jump(Opcode.JUMPIFNOT,1,"same-table");
+  emit(abc(Opcode.MOVE,8,3,0));
+  jump(Opcode.JUMP,0,"use");
+  mark("same-table");
+  emit(abc(Opcode.MOVE,8,3,0));
+  mark("use");
+  emit(abc(Opcode.GETTABLEN,4,8,0),abc(Opcode.GETTABLEN,5,8,1),abc(Opcode.GETTABLEN,6,8,2),abc(Opcode.RETURN,4,4,0));
+  for(const [at,op,reg,label] of jumps)instructions[at]=ad(op,reg,labels.get(label)!-at-1);
+  const fill=proto({maxStackSize:9,numParams:3,instructions});
+  const callback=proto({maxStackSize:4,numParams:1,constants:strings("print"),instructions:[
+    abc(Opcode.GETGLOBAL,1,0,0),0,abc(Opcode.MOVE,2,0,0),abc(Opcode.CALL,1,2,1),
+    abc(Opcode.LOADNIL,1,0,0),ad(Opcode.LOADN,2,29),abc(Opcode.RETURN,0,4,0),
+  ]});
+  const root=[ad(Opcode.NEWCLOSURE,0,0),ad(Opcode.NEWCLOSURE,1,1)];
+  for(const f of [0,1])for(const g of [0,1]){
+    root.push(abc(Opcode.GETGLOBAL,2,0,0),0,abc(Opcode.MOVE,3,0,0),abc(Opcode.LOADB,4,f,0),
+      abc(Opcode.LOADB,5,g,0),abc(Opcode.MOVE,6,1,0),abc(Opcode.CALL,3,4,4),abc(Opcode.CALL,2,4,1));
+  }
+  root.push(abc(Opcode.RETURN,0,1,0));
+  return proto({maxStackSize:7,children:[fill,callback],constants:strings("print"),instructions:root});
+}
+
+it.each([false,true])("mutates the same array across scratch guards (fixed tail: %s)",fixed=>{
+  const input=arrayProgram(fixed);
+  const emitted=sourceOf(input);
+  if(!fixed){
+    const owner=/\blocal (\w+)\s*=\s*\{\}/.exec(emitted)?.[1];
+    expect(owner).toBeDefined();
+    expect(emitted).toMatch(new RegExp(`\\n\\s*${owner}\\s*=\\s*(?:if\\b|\\{)`));
+  }
+  const vm=process.env.LUVEX_NATIVE_LUAU;
+  if(!vm)return;
+  const dir=mkdtempSync(join(tmpdir(),"luvex-native-array-owner-"));
+  try{
+    const native=join(dir,"input.luauc"),output=join(dir,"output.luau");
+    writeFileSync(native,compile(input));
+    writeFileSync(output,emitted);
+    const run=(path:string)=>execFileSync(vm,[path],{encoding:"utf8",timeout:5000});
+    const original=run(native);
+    expect(original).toBe("23\n23\tnil\t29\n23\n23\tnil\t29\n17\n17\tnil\t29\n17\n17\tnil\t29\n");
+    expect(run(output)).toBe(original);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
