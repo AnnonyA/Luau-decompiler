@@ -54,7 +54,9 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const numericLayout = numericEntries === placed ? placed : layoutControlFlow(numericEntries);
     const sharedFirstTrip = laidOut !== compact ? rejoinRepeatedFirstTrip(numericLayout) : numericLayout;
     const latest = sharedFirstTrip === numericLayout ? numericLayout : layoutControlFlow(sharedFirstTrip);
-    const inner = shareCopiedInnerPretests(linkDualLaneNumericPrep(latest));
+    const singleTrip = resolveSingleTripWhile(latest);
+    const singleTripLayout = singleTrip === latest ? latest : normalizePrototype(layoutControlFlow(singleTrip), module.prototypes);
+    const inner = shareCopiedInnerPretests(linkDualLaneNumericPrep(singleTripLayout));
     const refresh = shareCopyOfLoopRefresh(inner);
     const entry = shareCopiedCycleEntryLookup(refresh);
     const lookupLayout = entry === refresh ? entry : layoutControlFlow(entry);
@@ -65,6 +67,111 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
   });
   return prototypes.some((prototype, index) => prototype !== module.prototypes[index])
     ? { ...module, prototypes } : module;
+}
+
+/** A bounded scalar proof can show that a syntactic while never takes
+ * its backedge. Keep the exact updates, effects and exit edges; only fold
+ * a branch when every feasible first-trip visit agrees on its outcome. */
+export function resolveSingleTripWhile(proto: Prototype): Prototype {
+  const ops = proto.instructions;
+  if (proto.locals.length || proto.feedback.length || ops.length > 4096 ||
+      !ops.some(i => i.opcode === Opcode.JUMPBACK)) return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const dom = computeDominators(cfg);
+  const byPc = new Map(ops.map((i, ix) => [i.pc, ix]));
+  const captures = new Set(ops.flatMap(i => i.capture?.type === CaptureType.REF ? [i.capture.source] : []));
+  const pinned = new Set<number>();
+  for (const i of ops) if (i.jumpTarget !== undefined &&
+      (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT)) {
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  }
+  for (const loop of findNaturalLoops(cfg, dom)) {
+    if (loop.kind !== "while" || loop.blocks.length > 16) continue;
+    const members = new Set(loop.blocks), head = cfg.blocks[loop.header]!;
+    if (head.startPc === ops[0]?.pc) continue;
+    const entries = loop.blocks.flatMap(id => cfg.blocks[id]!.predecessors.filter(
+      p => !members.has(p) && !cfg.blocks[p]!.unreachable).map(p => [id,p]));
+    if (entries.length !== 1 || entries[0]![0] !== head.id) continue;
+    const from = cfg.blocks[entries[0]![1]!]!;
+    const last = from.instructions.at(-1)!;
+    if (from.successors.length !== 1 || last.opcode === Opcode.FORNLOOP || last.opcode === Opcode.FORGLOOP ||
+        last.opcode === Opcode.FORNPREP || pinned.has(last.pc)) continue;
+    // Use only literal initializers in this unique predecessor. Do not
+    // assume initial values for uninitialized or captured stack slots.
+    const initializers: DecodedInstruction[] = [];
+    for (const op of from.instructions.slice(-12).reverse()) {
+      if (pinned.has(op.pc) || !(op.opcode === Opcode.LOADN || op.opcode === Opcode.LOADK ||
+          op.opcode === Opcode.LOADNIL || op.opcode === Opcode.MOVE ||
+          op.opcode === Opcode.NOP || op === last && unconditional(op))) break;
+      initializers.push(op);
+    }
+    const initial: Facts = new Map();
+    for (const op of initializers.reverse()) transfer(op, initial, proto, captures);
+    if (!initial.size) continue;
+    const work = [{pc:head.startPc, state:initial, truth:new Map<number,boolean>(), visit:new Set<number>()}];
+    const decisions = new Map<number, boolean | undefined>();
+    let safe = true, budget = 192;
+    for (let n=0; safe && n<work.length; n++) {
+      let {pc,state,truth,visit} = work[n]!;
+      while (members.has(cfg.blockOfPc.get(pc) ?? -1)) {
+        if (--budget < 0 || visit.has(pc) || pinned.has(pc)) {safe=false;break;}
+        const at = byPc.get(pc)!;
+        const op = ops[at]!;
+        const test = op.opcode === Opcode.JUMPIF || op.opcode === Opcode.JUMPIFNOT;
+        const truthy = truth.get(op.a);
+        const decision = branchOf(op, state, proto) ??
+          (test && truthy !== undefined ? truthy === (op.opcode === Opcode.JUMPIF) : undefined);
+        if (op.jumpTarget !== undefined && !unconditional(op)) {
+          decisions.set(pc, !decisions.has(pc) || decisions.get(pc) === decision ? decision : undefined);
+        }
+        // This proof is limited to scalar, control-only paths. Do not
+        // cross any call, capture mutation, stack protocol or heap effect.
+        const addBase = state.get(op.b);
+        const addConstant = op.opcode === Opcode.ADDK ? constant(proto.constants[op.c]) : unknown;
+        const immediateSum = typeof addBase === "number" && typeof addConstant === "number"
+          ? addBase + addConstant : undefined;
+        if (!isInert(op.opcode) && immediateSum === undefined && resultOf(op,state,proto) === unknown &&
+            !(op.jumpTarget !== undefined && decision !== undefined)) { safe=false; break; }
+        if (op.opcode === Opcode.CAPTURE || op.opcode === Opcode.CLOSEUPVALS) {safe=false;break;}
+        const copiedTruth = op.opcode === Opcode.MOVE ? truth.get(op.b) : undefined;
+        for (const r of op.defs) truth.delete(r);
+        if (copiedTruth !== undefined) truth.set(op.a,copiedTruth);
+        transfer(op,state,proto,captures);
+        if (immediateSum !== undefined) state.set(op.a,immediateSum);
+        const edges = successors(op,ops[at+1]?.pc,decision);
+        if (!edges.length) break;
+        visit.add(pc);
+        if (edges.length > 1) {
+          const alternate = new Map(truth);
+          if (test) {
+            alternate.set(op.a,op.opcode===Opcode.JUMPIF);
+            truth.set(op.a,op.opcode===Opcode.JUMPIFNOT);
+          }
+          work.push({pc:edges[1]!,state:new Map(state),truth:alternate,visit:new Set(visit)});
+        }
+        pc=edges[0]!;
+      }
+    }
+    if (!safe) continue;
+    const code = proto.code.slice();
+    let changed = false;
+    for (const [pc,taken] of decisions) {
+      if (taken === undefined) continue;
+      const insn = ops[byPc.get(pc)!]!;
+      const dest = taken ? insn.jumpTarget! : pc + insn.width;
+      const offset = dest-pc-1;
+      if (offset < -32768 || offset > 32767) continue;
+      code[pc] = encodeAd(Opcode.JUMP,0,offset);
+      if (insn.width === 2) code[pc+1] = encodeAbc(Opcode.NOP,0,0,0);
+      changed = true;
+    }
+    if (!changed) continue;
+    const instructions = decodeCodeStream(code,proto.constants.length);
+    for (const i of instructions) i.originalPc = ops[byPc.get(i.pc) ?? -1]?.originalPc ??
+      (byPc.has(i.pc) ? i.pc : undefined);
+    return {...proto,code,instructions};
+  }
+  return proto;
 }
 
 /** A cyclic dispatcher can enter either at the shared field read or
