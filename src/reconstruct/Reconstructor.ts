@@ -956,12 +956,33 @@ class SourceBuilder {
    * it transactional like a linear early return, so shared return blocks
    * can still be emitted from the normal continuation. */
   private isTerminalLoopArm(start: number, loop: NaturalLoop, follow: number | undefined): boolean {
+    // An open pack with a single owning return may have several
+    // separate argument-setup diamonds. Admit a larger bounded proof
+    // only when a real postdominating block owns that exact producer.
+    let bound = 12;
+    let join = start;
+    const chain = new Set<number>();
+    while (!chain.has(join) && chain.size < 12) {
+      chain.add(join);
+      const b = this.ir.cfg.blocks[join];
+      if (!b || join === follow || loop.blocks.includes(join)) break;
+      const terminal = b.instructions.at(-1);
+      const producer = b.instructions.at(-2);
+      if (terminal?.opcode === Opcode.RETURN && terminal.b === 0 &&
+          producer?.call?.resultCount === "multret" && producer.a === terminal.a) {
+        bound = 24;
+        break;
+      }
+      const parent = this.ir.postDominators.ipdom[join];
+      if (parent === undefined || parent < 0) break;
+      join = parent;
+    }
     const state = new Map<number, "visiting" | "returned">();
     const visit = (id: number): boolean => {
       if (id === follow || loop.blocks.includes(id)) return false;
       const known = state.get(id);
       if (known) return known === "returned";
-      if (state.size >= 12) return false;
+      if (state.size >= bound) return false;
       const b = this.ir.cfg.blocks[id];
       if (!b || b.unreachable) return false;
       state.set(id, "visiting");
