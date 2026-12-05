@@ -570,23 +570,39 @@ export function shareCopyOfLoopRefresh(proto: Prototype): Prototype {
         (suffix.length !== 0 && !shortMove && !fieldReload) || head.instructions.some(pinnedOp) ||
         head.successors.length !== 1 || !inner ||
         !dom.dominates(head.id, inner.id)) continue;
-    const copies = inner.predecessors.flatMap(id => {
+    const copies = inner.predecessors.flatMap<{refresh:number;incomingStore:DecodedInstruction|undefined}>(id => {
       const copy = cfg.blocks[id]!;
-      const [store, fetch, ...tail] = copy.instructions;
+      const hasStore = copy.instructions[0]?.opcode === Opcode.SETTABLEKS;
+      const [fetch, ...tail] = copy.instructions.slice(hasStore ? 1 : 0);
       const jump = tail.pop();
-      return tail.length === suffix.length && dom.dominates(inner.id, id) &&
-        !copy.instructions.some(pinnedOp) && store?.opcode === Opcode.SETTABLEKS &&
-        fetch?.rawWord === lookup.rawWord &&
-        tail.every((i,n) => i.rawWord === suffix[n]!.rawWord && i.aux === suffix[n]!.aux) &&
-        jump?.opcode === Opcode.JUMP && jump.jumpTarget === inner.startPc ? [fetch] : [];
+      if (tail.length !== suffix.length || !dom.dominates(inner.id, id) ||
+          copy.instructions.some(pinnedOp) || fetch?.rawWord !== lookup.rawWord ||
+          tail.some((i,n) => i.rawWord !== suffix[n]!.rawWord || i.aux !== suffix[n]!.aux) ||
+          jump?.opcode !== Opcode.JUMP || jump.jumpTarget !== inner.startPc) return [];
+      if (hasStore) return [{refresh:fetch.pc, incomingStore:undefined}];
+      // The state writes may already join before the copied lookup. In
+      // that shape every incoming edge must commit the same state field.
+      if (suffix.length !== 0) return [];
+      const writes = copy.predecessors.filter(p => !cfg.blocks[p]!.unreachable).map(p => {
+        const pred = cfg.blocks[p]!;
+        if (pred.successors.length !== 1) return undefined;
+        const tail = pred.instructions.at(-1);
+        const store = tail?.opcode === Opcode.JUMP || tail?.opcode === Opcode.JUMPX
+          ? pred.instructions.at(-2) : tail;
+        return store?.opcode === Opcode.SETTABLEKS && !pinnedOp(store) ? store : undefined;
+      });
+      const store = writes[0];
+      return store && writes.every(op => op?.rawWord === store.rawWord && op.aux === store.aux)
+        ? [{refresh:fetch.pc,incomingStore:store}] : [];
     });
     if (copies.length !== 1) continue;
-    const refresh = copies[0]!.pc;
+    const {refresh,incomingStore} = copies[0]!;
     for (const id of head.predecessors) {
       const pred = cfg.blocks[id]!;
       const jump = pred.instructions.at(-1), write = pred.instructions.at(-2);
       if (jump?.opcode !== Opcode.JUMPBACK || jump.jumpTarget !== head.startPc ||
-          !dom.dominates(inner.id, id) || write?.opcode !== Opcode.SETTABLEKS || pinnedOp(jump)) continue;
+          !dom.dominates(inner.id, id) || write?.opcode !== Opcode.SETTABLEKS || pinnedOp(jump) ||
+          incomingStore && (write.rawWord !== incomingStore.rawWord || write.aux !== incomingStore.aux)) continue;
       const delta = refresh - jump.pc - 1;
       if (delta < -32768 || delta > 32767) continue;
       code ??= proto.code.slice();
