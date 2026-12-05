@@ -8,7 +8,7 @@ import { isReservedKeyword } from "../reconstruct/Naming.js";
 import { findNaturalLoops, type NaturalLoop } from "../cfg/NaturalLoops.js";
 import { computeDominators, computePostDominators } from "../cfg/Dominators.js";
 import { computeLiveness } from "../dataflow/Liveness.js";
-import { findCyclicBlocks } from "../cfg/Cycles.js";
+import { findCyclicBlocks, findCyclicComponents } from "../cfg/Cycles.js";
 import { buildControlFlowGraph } from "../cfg/ControlFlowGraph.js";
 import { joinCopiedNumericCallBody, joinCopiedNumericPrepStepAdapters, splitLoopEntryGuards } from "./LoopEntryGuards.js";
 import {shareRepeatedLookupGuards} from "./RepeatedLookupGuards.js";
@@ -55,12 +55,119 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const sharedFirstTrip = laidOut !== compact ? rejoinRepeatedFirstTrip(numericLayout) : numericLayout;
     const latest = sharedFirstTrip === numericLayout ? numericLayout : layoutControlFlow(sharedFirstTrip);
     const inner = shareCopiedInnerPretests(linkDualLaneNumericPrep(latest));
-    const normalized = shareCopyOfLoopRefresh(inner);
+    const refresh = shareCopyOfLoopRefresh(inner);
+    const entry = shareCopiedCycleEntryLookup(refresh);
+    const lookupLayout = entry === refresh ? entry : layoutControlFlow(entry);
+    const pretest = shareCopiedCycleComparison(lookupLayout);
+    const normalized = pretest === lookupLayout ? pretest : normalizePrototype(layoutControlFlow(pretest), module.prototypes);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
   return prototypes.some((prototype, index) => prototype !== module.prototypes[index])
     ? { ...module, prototypes } : module;
+}
+
+/** A cyclic dispatcher can enter either at the shared field read or
+ * after an identical read on an incoming edge. Redirect the copied read,
+ * not the edge before it, so each execution still reads the field once. */
+export function shareCopiedCycleEntryLookup(proto: Prototype): Prototype {
+  const ops = proto.instructions;
+  if (proto.locals.length || proto.feedback.length || ops.length > 4096 ||
+      !ops.some(i => i.jumpTarget !== undefined && i.jumpTarget < i.pc)) return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const pinned = new Set<number>();
+  for (const i of ops) if (i.jumpTarget !== undefined &&
+      (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT)) {
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  }
+  for (const component of findCyclicComponents(cfg)) {
+    const inside = new Set(component);
+    const outside = (id: number) => cfg.blocks[id]!.predecessors.filter(parent =>
+      !inside.has(parent) && !cfg.blocks[parent]!.unreachable);
+    const entries = component.filter(id => outside(id).length > 0);
+    if (entries.length !== 2) continue;
+    for (const landing of entries) {
+      const body = entries.find(id => id !== landing)!;
+      const block = cfg.blocks[landing]!;
+      const lookup = block.instructions[0];
+      if (lookup?.opcode !== Opcode.GETTABLEKS || block.instructions.length !== 1 ||
+          pinned.has(lookup.pc) || pinned.has(lookup.pc + 1) ||
+          block.successors.length !== 1 || block.successors[0] !== body) continue;
+      const copies: Array<[DecodedInstruction, number]> = [];
+      const parents = outside(body);
+      for (const id of parents) {
+        const before = cfg.blocks[id]!;
+        const jump = before.instructions.at(-1);
+        const candidate = jump?.opcode === Opcode.JUMP || jump?.opcode === Opcode.JUMPX
+          ? before.instructions.at(-2) : jump;
+        if (before.successors.length !== 1 || !candidate ||
+            candidate.rawWord !== lookup.rawWord || candidate.aux !== lookup.aux ||
+            pinned.has(candidate.pc) || pinned.has(candidate.pc + 1)) break;
+        const delta = lookup.pc - candidate.pc - 1;
+        if (delta < -32768 || delta > 32767) break;
+        copies.push([candidate, delta]);
+      }
+      if (copies.length !== parents.length) continue;
+      const code = proto.code.slice();
+      for (const [copy, delta] of copies) {
+        code[copy.pc] = encodeAd(Opcode.JUMP, 0, delta);
+        code[copy.pc + 1] = encodeAbc(Opcode.NOP, 0, 0, 0);
+      }
+      const instructions = decodeCodeStream(code, proto.constants.length);
+      const original = new Map(ops.map(i => [i.pc, i.originalPc ?? i.pc]));
+      for (const i of instructions) i.originalPc = original.get(i.pc) ?? i.pc;
+      return {...proto, code, instructions};
+    }
+  }
+  return proto;
+}
+
+/** Rejoin cloned ordered predicates while preserving their two edges. */
+export function shareCopiedCycleComparison(proto: Prototype): Prototype {
+  const ops = proto.instructions;
+  const ordered = (i: DecodedInstruction) => i.opcode === Opcode.JUMPIFLT ||
+    i.opcode === Opcode.JUMPIFNOTLT || i.opcode === Opcode.JUMPIFLE || i.opcode === Opcode.JUMPIFNOTLE;
+  if (proto.locals.length || proto.feedback.length || ops.length > 4096 || !ops.some(ordered)) return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const pinned = new Set<number>();
+  for (const i of ops) if (i.jumpTarget !== undefined &&
+      (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT)) {
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  }
+  const destination = (id: number | undefined) => {
+    for (let n = 0; n < 8 && id !== undefined; n++) {
+      const block = cfg.blocks[id]!;
+      const op = block.instructions[0]!;
+      if (block.instructions.length !== 1 || (op.opcode !== Opcode.JUMP && op.opcode !== Opcode.JUMPX) ||
+          pinned.has(op.pc)) return id;
+      id = block.successors[0];
+    }
+    return undefined;
+  };
+  for (const component of findCyclicComponents(cfg)) {
+    const inside = new Set(component);
+    const entries = component.filter(id => cfg.blocks[id]!.predecessors.some(parent =>
+      !inside.has(parent) && !cfg.blocks[parent]!.unreachable)).map(id => cfg.blocks[id]!);
+    if (entries.length !== 2) continue;
+    const [a,b] = entries.sort((a,b)=>a.startPc-b.startPc);
+    const first = a!.instructions[0]!, copy = b!.instructions[0]!;
+    if (a!.instructions.length !== 1 || b!.instructions.length !== 1 || !ordered(first) ||
+        first.opcode !== copy.opcode || first.a !== copy.a || first.aux !== copy.aux ||
+        pinned.has(first.pc) || pinned.has(copy.pc) || pinned.has(copy.pc + 1)) continue;
+    const taken = destination(a!.branch), skipped = destination(a!.fallthrough);
+    if (taken === undefined || skipped === undefined || taken !== destination(b!.branch) ||
+        skipped !== destination(b!.fallthrough)) continue;
+    const distance = first.pc - copy.pc - 1;
+    if (distance < -32768 || distance > 32767) continue;
+    const code = proto.code.slice();
+    code[copy.pc] = encodeAd(Opcode.JUMP, 0, distance);
+    code[copy.pc + 1] = encodeAbc(Opcode.NOP, 0, 0, 0);
+    const instructions = decodeCodeStream(code, proto.constants.length);
+    const original = new Map(ops.map(i => [i.pc, i.originalPc ?? i.pc]));
+    for (const i of instructions) i.originalPc = original.get(i.pc) ?? i.pc;
+    return {...proto, code, instructions};
+  }
+  return proto;
 }
 
 /** A native backedge can reach a header that only reloads the current
