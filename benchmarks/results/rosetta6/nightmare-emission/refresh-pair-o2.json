@@ -1,0 +1,48 @@
+{
+  "generator": "typed-v3",
+  "cases": 2,
+  "profiles": [
+    "O2g2+x7+o4"
+  ],
+  "totals": {
+    "base": {
+      "mismatch": 2
+    },
+    "candidate": {
+      "pass": 1,
+      "mismatch": 1
+    }
+  },
+  "by_profile": {
+    "base": {
+      "O2g2+x7+o4": 2
+    },
+    "candidate": {
+      "O2g2+x7+o4": 1
+    }
+  },
+  "failures": {
+    "base": [
+      {
+        "case": "dead_code",
+        "profile": "O2g2+x7+o4",
+        "kind": "mismatch",
+        "detail": "printed 0 lines, want 1"
+      },
+      {
+        "case": "numbers",
+        "profile": "O2g2+x7+o4",
+        "kind": "mismatch",
+        "detail": "printed 0 lines, want 6"
+      }
+    ],
+    "candidate": [
+      {
+        "case": "numbers",
+        "profile": "O2g2+x7+o4",
+        "kind": "mismatch",
+        "detail": "printed 0 lines, want 6"
+      }
+    ]
+  }
+}

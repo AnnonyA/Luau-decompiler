@@ -54,12 +54,58 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const numericLayout = numericEntries === placed ? placed : layoutControlFlow(numericEntries);
     const sharedFirstTrip = laidOut !== compact ? rejoinRepeatedFirstTrip(numericLayout) : numericLayout;
     const latest = sharedFirstTrip === numericLayout ? numericLayout : layoutControlFlow(sharedFirstTrip);
-    const normalized = shareCopiedInnerPretests(linkDualLaneNumericPrep(latest));
+    const inner = shareCopiedInnerPretests(linkDualLaneNumericPrep(latest));
+    const normalized = shareCopyOfLoopRefresh(inner);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
   return prototypes.some((prototype, index) => prototype !== module.prototypes[index])
     ? { ...module, prototypes } : module;
+}
+
+/** A native backedge can reach a header that only reloads the current
+ * record and then joins an inner dispatcher. If the inner latch repeats
+ * that exact refresh, both targets execute the same VM instructions.
+ * Keep the backedge poll and all state writes on their original edges. */
+export function shareCopyOfLoopRefresh(proto: Prototype): Prototype {
+  const ops = proto.instructions;
+  if (proto.locals.length || proto.feedback.length || ops.length > 4096 ||
+      !ops.some(op => op.opcode === Opcode.JUMPBACK)) return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const dom = computeDominators(cfg);
+  let code: Uint32Array | undefined;
+  for (const head of cfg.blocks) {
+    const [lookup, move] = head.instructions;
+    const into = head.successors[0];
+    const inner = into === undefined ? undefined : cfg.blocks[into];
+    if (head.unreachable || head.instructions.length !== 2 || lookup?.opcode !== Opcode.GETTABLE ||
+        move?.opcode !== Opcode.MOVE || head.successors.length !== 1 || !inner ||
+        !dom.dominates(head.id, inner.id)) continue;
+    const copies = inner.predecessors.flatMap(id => {
+      const copy = cfg.blocks[id]!;
+      const [store, fetch, load, jump] = copy.instructions;
+      return copy.instructions.length === 4 && dom.dominates(inner.id, id) &&
+        store?.opcode === Opcode.SETTABLEKS && fetch?.rawWord === lookup.rawWord &&
+        load?.rawWord === move.rawWord && jump?.opcode === Opcode.JUMP &&
+        jump.jumpTarget === inner.startPc ? [fetch] : [];
+    });
+    if (copies.length !== 1) continue;
+    const refresh = copies[0]!.pc;
+    for (const id of head.predecessors) {
+      const pred = cfg.blocks[id]!;
+      const jump = pred.instructions.at(-1), write = pred.instructions.at(-2);
+      if (jump?.opcode !== Opcode.JUMPBACK || jump.jumpTarget !== head.startPc ||
+          !dom.dominates(inner.id, id) || write?.opcode !== Opcode.SETTABLEKS) continue;
+      const delta = refresh - jump.pc - 1;
+      if (delta < -32768 || delta > 32767) continue;
+      code ??= proto.code.slice();
+      code[jump.pc] = encodeAd(Opcode.JUMPBACK, jump.a, delta);
+    }
+  }
+  if (!code) return proto;
+  const instructions = decodeCodeStream(code, proto.constants.length);
+  for (const [i, op] of instructions.entries()) op.originalPc = ops[i]!.originalPc ?? ops[i]!.pc;
+  return {...proto, code, instructions};
 }
 
 /** A split inner loop may enter its ordered pretest through two copies of

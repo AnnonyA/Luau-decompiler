@@ -157,3 +157,60 @@ end
     }
   },
 );
+
+it.each(["numeric guard", "parameter guard", "distinct exit"] as const)(
+  "bypasses a first-entry branch only when its register is native numeric (%s)", variant => {
+    const body = proto({numParams: 3, maxStackSize: 9, instructions: [
+      abc(Opcode.MOVE, 3, 1),
+      ad(Opcode.LOADN, 5, 1),
+      ad(Opcode.LOADN, 4, 1),
+      ad(Opcode.FORNPREP, 3, 11),                      // zero trip -> 15
+      ad(Opcode.JUMPIF, variant === "parameter guard" ? 0 : 3, 4), // first trip -> 9 if true
+      abc(Opcode.MOVE, 7, 2),
+      ad(Opcode.LOADN, 8, -1),
+      abc(Opcode.CALL, 7, 2, 1),
+      ad(Opcode.JUMP, 0, 3),
+      abc(Opcode.MOVE, 7, 2),
+      abc(Opcode.MOVE, 8, 5),
+      abc(Opcode.CALL, 7, 2, 1),
+      ad(Opcode.FORNLOOP, 3, -4),                      // native backedge -> 9
+      ad(Opcode.LOADN, 7, 11),
+      ad(Opcode.JUMP, 0, 1),
+      ad(Opcode.LOADN, 7, variant === "distinct exit" ? 22 : 11),
+      abc(Opcode.RETURN, 7, 2),
+    ]});
+    const before = decode(body).module.prototypes[0]!;
+    const after = shareNumericFirstEntryPackets(before);
+    if (variant !== "numeric guard") {
+      expect(after).toBe(before);
+      return;
+    }
+    expect(after.instructions.find(i => i.pc === 4))
+      .toMatchObject({opcode: Opcode.JUMP, jumpTarget: 9});
+    expect(after.instructions.find(i => i.pc === 3)?.jumpTarget).toBe(13);
+    expect(after.instructions.find(i => i.pc === 12)?.jumpTarget).toBe(9);
+
+    const vm = process.env.LUVEX_NATIVE_LUAU;
+    if (!vm) return;
+    const program = sourceOf(proto({children: [body], instructions: [
+      ad(Opcode.NEWCLOSURE, 0, 0), abc(Opcode.RETURN, 0, 2),
+    ]}));
+    const dir = mkdtempSync(join(tmpdir(), "luvex-native-first-guard-"));
+    try {
+      const file = join(dir, "guard.luau");
+      writeFileSync(file, `
+local run = (function()
+${program}
+end)()
+local function mark(index) print("iteration", index) end
+print(run(false, "2", mark))
+print(run(true, 0, mark))
+`);
+      expect(execFileSync(vm, [file], {encoding: "utf8", timeout: 5000})).toBe(
+        "iteration\t1\niteration\t2\n11\n11\n",
+      );
+    } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
+  },
+);
