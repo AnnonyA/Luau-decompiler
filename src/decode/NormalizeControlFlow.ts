@@ -136,6 +136,59 @@ export function shareCopiedInnerPretests(proto: Prototype): Prototype {
     for (const i of instructions) i.originalPc = get(i.pc)?.originalPc ?? i.pc;
     return { ...proto, code, instructions };
   }
+
+  // A pretest can instead be copied ahead of a pure register/guard prefix.
+  // Some layouts also keep a third copy at the entry the body actually
+  // reuses. Sharing just the two first-entry copies would leave two entries.
+  const pretest = (pc: number | undefined) => {
+    const compare=plain(pc);
+    if(compare?.opcode!==Opcode.JUMPIFNOTLE||compare.aux===undefined)return;
+    const exit=plain(compare.jumpTarget), move=plain(next(compare)?.pc);
+    if(!exit||move?.opcode!==Opcode.MOVE)return;
+    const guard=plain(next(move)?.pc);
+    if(!guard||(guard.opcode!==Opcode.JUMPIF&&guard.opcode!==Opcode.JUMPIFNOT)||guard.a!==move.a)return;
+    const jump=plain(guard.jumpTarget), fall=plain(next(guard)?.pc);
+    if(!jump||!fall||jump===fall||jump===exit||fall===exit)return;
+    return {compare,exit,move,guard,jump,fall};
+  };
+  type Pretest=NonNullable<ReturnType<typeof pretest>>;
+  const equivalent=(a:Pretest,b:Pretest)=>
+    a.compare.a===b.compare.a&&a.compare.aux===b.compare.aux&&a.exit===b.exit&&
+    a.move.rawWord===b.move.rawWord&&a.guard.opcode===b.guard.opcode&&a.jump===b.jump&&a.fall===b.fall;
+  const copies=ops.filter(i=>i.opcode===Opcode.JUMPIFNOTLE)
+    .flatMap(i=>{const p=pretest(i.pc);return p?[p]:[];});
+  if(copies.length<3)return proto;
+  for(const select of ops){
+    if((select.opcode!==Opcode.JUMPIF&&select.opcode!==Opcode.JUMPIFNOT)||pinned.has(select.pc))continue;
+    const a=pretest(next(select)?.pc), b=pretest(select.jumpTarget);
+    if(!a||!b||a.compare===b.compare||!equivalent(a,b))continue;
+    const alternatives=copies.filter(p=>p.compare!==a.compare&&p.compare!==b.compare&&equivalent(a,p));
+    if(!alternatives.length)continue;
+    cfg??=buildControlFlowGraph(proto);
+    const at=(i:DecodedInstruction)=>cfg!.blockOfPc.get(i.pc);
+    const sel=at(select), exit=at(a.exit), left=at(a.compare), right=at(b.compare);
+    if(sel===undefined||exit===undefined||left===undefined||right===undefined||cfg.blocks[sel]?.unreachable)continue;
+    const seen=new Set<number>(), pending=[at(a.jump),at(a.fall)];
+    while(pending.length&&seen.size<640){
+      const id=pending.pop();
+      if(id===undefined||id===sel||id===exit||seen.has(id))continue;
+      seen.add(id);
+      pending.push(...cfg.blocks[id]!.successors);
+    }
+    if(pending.length||seen.has(left)||seen.has(right))continue;
+    const reached=alternatives.filter(p=>{
+      const id=at(p.compare);
+      return id!==undefined&&cfg!.blocks[id]!.startPc===p.compare.pc&&seen.has(id);
+    });
+    if(reached.length!==1)continue;
+    const delta=reached[0]!.compare.pc-select.pc-1;
+    if(delta<-32768||delta>32767)continue;
+    const code=proto.code.slice();
+    code[select.pc]=encodeAd(Opcode.JUMP,0,delta);
+    const instructions=decodeCodeStream(code,proto.constants.length);
+    for(const i of instructions)i.originalPc=get(i.pc)?.originalPc??i.pc;
+    return {...proto,code,instructions};
+  }
   return proto;
 }
 

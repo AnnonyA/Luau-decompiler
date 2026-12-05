@@ -3357,6 +3357,11 @@ class SourceBuilder {
       if (this.consumed.has(insn.pc) || isControlOnly(insn.opcode)) {
         continue;
       }
+      // A fixed-result call may be present only for its effects. The
+      // dry-run define does not emit discard statements, so it cannot
+      // represent this instruction in the arm's one surviving value.
+      if (insn.call?.resultCount === 1 && this.useCount(insn.a, insn.pc) === 0 &&
+          !this.usedOutsideBlock(insn.a, insn)) return fail();
       const target = this.writeTargetOf(insn);
       if (insn.defs.includes(t)) {
         const before = new Map(this.env);
