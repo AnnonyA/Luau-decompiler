@@ -1,0 +1,39 @@
+{
+  "generator": "typed-v3",
+  "cases": 3,
+  "profiles": [
+    "O1g1+x6+o4"
+  ],
+  "totals": {
+    "candidate": {
+      "mismatch": 3
+    }
+  },
+  "by_profile": {
+    "candidate": {
+      "O1g1+x6+o4": 3
+    }
+  },
+  "failures": {
+    "candidate": [
+      {
+        "case": "captured_args",
+        "profile": "O1g1+x6+o4",
+        "kind": "mismatch",
+        "detail": "printed 0 lines, want 8"
+      },
+      {
+        "case": "dead_code",
+        "profile": "O1g1+x6+o4",
+        "kind": "mismatch",
+        "detail": "printed 0 lines, want 1"
+      },
+      {
+        "case": "strings",
+        "profile": "O1g1+x6+o4",
+        "kind": "mismatch",
+        "detail": "printed 0 lines, want 8"
+      }
+    ]
+  }
+}

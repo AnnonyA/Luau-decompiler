@@ -1,6 +1,10 @@
+import {execFileSync} from "node:child_process";
+import {mkdtempSync,rmSync,writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import {expect,it} from "vitest";
 import {shareNumericFirstEntryPackets} from "../src/decode/NumericFirstEntryPackets.js";
-import {abc,ad,decode,Opcode,proto} from "./helpers.ts";
+import {abc,ad,CaptureType,decode,Opcode,proto,sourceOf} from "./helpers.ts";
 
 it.each(["same lookup","different key","retained scratch","extra lookup","ascending"] as const)(
   "routes only a proved copied first iteration to the actual native step (%s)",variant=>{
@@ -78,3 +82,78 @@ it.each(["matched fresh cell","different following guard","different product","m
     expect(after.instructions.find(i=>i.pc===boundaries.get("cold"))).toMatchObject({opcode:Opcode.JUMP,jumpTarget:boundaries.get("hot")});
     expect([...before.code].filter((op,n)=>op!==after.code[n])).toHaveLength(1);
   });
+
+it.each(["same reader", "different reader", "different comparison", "different bypass", "different arity"] as const)(
+  "shares only the same upvalue call, numeric comparison and exits (%s)", variant => {
+    const words: number[] = [], labels = new Map<string, number>();
+    const patches: Array<[number, Opcode, number, string]> = [];
+    const label = (name: string) => labels.set(name, words.length);
+    const jump = (op: Opcode, a: number, to: string, aux?: number) => {
+      patches.push([words.length, op, a, to]);
+      words.push(0);
+      if (aux !== undefined) words.push(aux);
+    };
+    const packet = (hot: boolean) => {
+      words.push(abc(Opcode.GETUPVAL, 7, hot && variant === "different reader" ? 1 : 0));
+      words.push(abc(Opcode.CALL, 7, 1, hot && variant === "different arity" ? 3 : 2));
+      jump(Opcode.JUMPXEQKN, 7, "hit", hot && variant === "different comparison" ? 1 : 0);
+      jump(Opcode.JUMP, 0, hot && variant === "different bypass" ? "hit" : "step");
+    };
+    words.push(ad(Opcode.LOADN, 3, 3), ad(Opcode.LOADN, 5, 1), ad(Opcode.LOADN, 4, 1));
+    jump(Opcode.FORNPREP, 3, "exhausted");
+    label("cold");
+    jump(Opcode.JUMPIF, 0, "hot");
+    packet(false);
+    label("hot");
+    packet(true);
+    label("hit");
+    words.push(abc(Opcode.SETTABLE, 7, 2, 5));
+    label("step");
+    jump(Opcode.FORNLOOP, 3, "hot");
+    label("exhausted");
+    words.push(abc(Opcode.RETURN, 2, 2));
+    for (const [pc, op, a, to] of patches) words[pc] = ad(op, a, labels.get(to)! - pc - 1);
+    const readerLoop = proto({numParams: 3, numUpvalues: 2, maxStackSize: 10, constants: [
+      {kind: "number", value: 3}, {kind: "number", value: 4},
+    ], instructions: words});
+    const before = decode(readerLoop).module.prototypes[0]!;
+    const after = shareNumericFirstEntryPackets(before);
+    if (variant !== "same reader") { expect(after).toBe(before); return; }
+    expect(after.instructions.find(i => i.pc === labels.get("cold")))
+      .toMatchObject({opcode: Opcode.JUMP, jumpTarget: labels.get("hot")});
+    expect([...before.code].filter((op, n) => op !== after.code[n])).toHaveLength(1);
+    const vm = process.env.LUVEX_NATIVE_LUAU;
+    if (!vm) return;
+    const factory = proto({numParams: 2, children: [readerLoop], instructions: [
+      ad(Opcode.NEWCLOSURE, 2, 0), abc(Opcode.CAPTURE, CaptureType.VAL, 0),
+      abc(Opcode.CAPTURE, CaptureType.VAL, 1), abc(Opcode.RETURN, 2, 2),
+    ]});
+    const source = sourceOf(proto({children: [factory], instructions: [
+      ad(Opcode.NEWCLOSURE, 0, 0), abc(Opcode.RETURN, 0, 2),
+    ]}));
+    const dir = mkdtempSync(join(tmpdir(), "luvex-first-entry-reader-"));
+    try {
+      const file = join(dir, "reader.luau");
+      writeFileSync(file, `
+local make = (function()
+${source}
+end)()
+for _, entry in ipairs({false, true}) do
+  local n = 0
+  local run = make(function()
+    n += 1
+    print("read", n)
+    if n == 2 then return 4 end
+    return 3
+  end, function() error("wrong reader") end)
+  local r = run(entry, nil, {})
+  print(n, r[1], r[2], r[3])
+end
+`);
+      const trace = "read\t1\nread\t2\nread\t3\n3\t3\tnil\t3\n";
+      expect(execFileSync(vm, [file], {encoding: "utf8", timeout: 5000})).toBe(trace.repeat(2));
+    } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
+  },
+);

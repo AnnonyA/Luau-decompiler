@@ -169,7 +169,8 @@ function shareEntry(proto:Prototype):Prototype {
   // Prove the entry copies together: align each observable instruction
   // and ensure continuations cannot read differing scratch slots. The
   // supported packets are a lookup and its scalar call or an ordered pretest.
-  const proveCopiedEntry = (cold:number, hot:number, compare=false, orderedPretest=false):boolean => {
+  const proveCopiedEntry = (cold:number, hot:number, mode:"lookup"|"compare"|"pretest"|"reader"="lookup"):boolean => {
+    const compare=mode==="compare", orderedPretest=mode==="pretest", upvalueTest=mode==="reader";
     if(refs.size)return false;
     type Lane = {pc:number; state:string[]};
     type Pair = {left:Lane; right:Lane; facts:ReadonlyMap<string,boolean>; effects:number};
@@ -228,7 +229,25 @@ function shareEntry(proto:Prototype):Prototype {
         work.push({...pair,left:{pc:xp,state:a},right:{pc:yp,state:b},effects:pair.effects+1});
         return true;
       };
-      if(orderedPretest&&pair.effects===0&&(x.opcode===Opcode.JUMPIFNOTLT||x.opcode===Opcode.JUMPIFNOTLE)){
+      if(upvalueTest){
+        // Both lanes must read the same callback and invoke it with no
+        // arguments and one result. Preserve both comparison successors.
+        if(pair.effects===2&&x.opcode===Opcode.JUMPXEQKN&&x.aux===y.aux&&
+          x.uses.some(r=>a[r]==="reader-result")){
+          if(!enqueue(x.jumpTarget,y.jumpTarget)||!enqueue(next(x),next(y)))return false;
+          continue;
+        }
+        if(x.rawWord!==y.rawWord||!(pair.effects===0&&x.opcode===Opcode.GETUPVAL||
+          pair.effects===1&&x.opcode===Opcode.CALL&&x.b===1&&x.c===2&&a[x.a]==="reader"))return false;
+        if(pair.effects===1){
+          for(let r=x.a+1;r<base.length;r++){
+            a[r]=`reader-scratch:${r}:${a[r]}`;
+            b[r]=`reader-scratch:${r}:${b[r]}`;
+          }
+          matchedEffect=true;
+        }
+        a[x.a]=b[y.a]=pair.effects===0?"reader":"reader-result";
+      }else if(orderedPretest&&pair.effects===0&&(x.opcode===Opcode.JUMPIFNOTLT||x.opcode===Opcode.JUMPIFNOTLE)){
         matchedEffect=true;
         if(!enqueue(x.jumpTarget,y.jumpTarget))return false;
       }else if(!orderedPretest&&compare&&pair.effects===2&&(x.opcode===Opcode.JUMPIFEQ||x.opcode===Opcode.JUMPIFNOTEQ)&&
@@ -312,12 +331,12 @@ function shareEntry(proto:Prototype):Prototype {
       }
       if(!captured){
         if(prepBlock===undefined||pinned.has(prep.pc)||!dom.dominates(prepBlock,latchBlock)||
-          !proveCopiedEntry(cold,hot,true))continue;
+          !proveCopiedEntry(cold,hot,"compare")&&!proveCopiedEntry(cold,hot,"reader"))continue;
         copiedCall=true;
       }
     }
     if(!copiedCall&&!prove(cold,hot,captured,copiedExit)&&
-      !(signed===1&&copiedExit&&sameTruthExit(next(latch),exit)&&proveCopiedEntry(cold,hot,false,true)))continue;
+      !(signed===1&&copiedExit&&sameTruthExit(next(latch),exit)&&proveCopiedEntry(cold,hot,"pretest")))continue;
     const delta=hot-cold-1;
     if(delta<-32768||delta>32767)continue;
     const code=proto.code.slice();code[cold]=encodeAd(Opcode.JUMP,0,delta);
