@@ -564,10 +564,10 @@ export function shareCopyOfLoopRefresh(proto: Prototype): Prototype {
     const into = head.successors[0];
     const inner = into === undefined ? undefined : cfg.blocks[into];
     const shortMove = suffix.length === 1 && suffix[0]?.opcode === Opcode.MOVE;
-    const fields = suffix.length >= 2 && suffix.length <= 4 && suffix.every(i =>
+    const fieldReload = suffix.length >= 2 && suffix.length <= 4 && suffix.every(i =>
       i.opcode === Opcode.GETTABLEKS && i.b === lookup?.a && i.a !== lookup.a);
     if (head.unreachable || lookup?.opcode !== Opcode.GETTABLE ||
-        (!shortMove && !fields) || head.instructions.some(pinnedOp) ||
+        (suffix.length !== 0 && !shortMove && !fieldReload) || head.instructions.some(pinnedOp) ||
         head.successors.length !== 1 || !inner ||
         !dom.dominates(head.id, inner.id)) continue;
     const copies = inner.predecessors.flatMap(id => {

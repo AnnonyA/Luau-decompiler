@@ -85,3 +85,26 @@ it.each(["both members match","different first member","different second member"
     expect(after.instructions.find(i=>i.pc===11)).toMatchObject({opcode:Opcode.JUMPBACK,jumpTarget:14});
     expect([...before.code].flatMap((word,pc)=>word===after.code[pc]?[]:[pc])).toEqual([11]);
   });
+
+it.each(["same index","different index"] as const)(
+  "retains the poll while redirecting a copied single record lookup (%s)", variant=>{
+    const fixture=proto({numParams:3,maxStackSize:5,constants:[
+      {kind:"string",value:"position"},{kind:"number",value:1},
+    ],instructions:[
+      abc(Opcode.GETTABLE,3,1,2),
+      ad(Opcode.JUMPXEQKNIL,3,10),0,                         // 1 -> 12
+      abc(Opcode.ADDK,2,2,1),
+      ad(Opcode.JUMPIF,3,3),                                // 4 -> 8
+      abc(Opcode.SETTABLEKS,2,0),0,
+      ad(Opcode.JUMPBACK,0,-8),                             // 7 -> 0
+      abc(Opcode.SETTABLEKS,2,0),0,
+      abc(Opcode.GETTABLE,3,1,variant==="different index"?4:2),
+      ad(Opcode.JUMP,0,-11),                                // 11 -> 1
+      abc(Opcode.RETURN,2,2),
+    ]});
+    const before=decode(fixture).module.prototypes[0]!;
+    const after=shareCopyOfLoopRefresh(before);
+    if(variant!=="same index"){expect(after).toBe(before);return;}
+    expect(after.instructions.find(i=>i.pc===7)).toMatchObject({opcode:Opcode.JUMPBACK,jumpTarget:10});
+  },
+);
