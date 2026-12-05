@@ -1,0 +1,30 @@
+{
+  "generator": "typed-v3",
+  "cases": 1,
+  "profiles": [
+    "O1g1+x6+o4"
+  ],
+  "totals": {
+    "base": {
+      "mismatch": 1
+    },
+    "candidate": {
+      "pass": 1
+    }
+  },
+  "by_profile": {
+    "base": {
+      "O1g1+x6+o4": 1
+    }
+  },
+  "failures": {
+    "base": [
+      {
+        "case": "module_graph",
+        "profile": "O1g1+x6+o4",
+        "kind": "mismatch",
+        "detail": "printed 0 lines, want 1"
+      }
+    ]
+  }
+}

@@ -16,3 +16,7 @@ The normalizer can now share a copied nullary reader when the result comparisons
 Reference consulted: [Luau 0.747 VM](https://github.com/luau-lang/luau/blob/0.747/VM/src/lvmexecute.cpp#L2519) for native numeric-step and interrupt behavior; [Tovek at ce2ea332](https://github.com/Kiet1308/Tovek/blob/ce2ea3325547fa3896f274b68013386338039040/luau-lifter/src/lifter.rs#L1572) for pairing native initialization and step while retaining distinct continuations. The proofs here are independent TypeScript, not adapted source.
 
 Validation: TypeScript build, whitespace check, and 228 tests in 17 files with native Luau execution enabled. New fixtures cover nullary call ordering and count, a real method call with receiver and arguments, zero-trip effects, different upvalue/member/lookup, distinct exits and unknown guards. No previous pass was lost. This is not the official complete Nightmare run or a similarity result. No separate Obfuscated run, timeout or scoring changes, or merge.
+
+## Independent module-graph check
+
+On the same before and after engine builds, the stock `module_graph/O1g1+x6+o4` check compared all [nine frozen bytecodes](module-graph-o1-inputs.sha256) before either decompilation. It moved from **0/1 (0 of 1 expected output lines) to 1/1** with the full observation matching. [Separate paired report](module-graph-o1-paired.json). Together with the cases above, the focused sample is **15/17 → 17/17**.
