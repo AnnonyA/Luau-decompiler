@@ -18,7 +18,11 @@ export function cloneAst<T extends AstNode>(root: T): T {
   const result = copy(root);
   while (pending.length) {
     const { source, target } = pending.pop()!;
-    for (const [key, value] of Object.entries(source)) {
+    // Avoid allocating a two-element entry array for every enumerable key
+    // in large reconstructed chunks. Object.keys preserves the same key
+    // order, sparse-array holes, and own-enumerable property boundary.
+    for (const key of Object.keys(source)) {
+      const value = (source as Record<string, unknown>)[key];
       const child = value && typeof value === "object" ? copy(value) : value;
       if (key === "__proto__") {
         Object.defineProperty(target, key, { value: child, enumerable: true, configurable: true, writable: true });

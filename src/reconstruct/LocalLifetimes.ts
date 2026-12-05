@@ -81,6 +81,9 @@ function closeLifetimes(body: Block, fold: boolean, parameterCount?: number,
     coalesceAdjacentResultAliases(body);
     foldAdjacentFirstOperands(body);
     coalesceScalarResultChains(body);
+    releaseClosedIntegerLocals(body);
+    releaseImmutableAliases(body);
+    releasePrivateLiteralRows(body);
   }
   if (fold || pressure >= 128) {
     inlineArgumentLiterals(body);
@@ -90,6 +93,147 @@ function closeLifetimes(body: Block, fold: boolean, parameterCount?: number,
   const count = body.statements.reduce((n, s) => n + (s.kind === 'local' ? s.names.length : s.kind === 'function-decl' && s.local ? 1 : 0), 0);
   if (count < 128) return;
   closeCompletedIntervals(body);
+}
+
+/** An immutable local is already live in this same lexical frame. Using
+ * it directly avoids a second register for an inert copy, without moving
+ * calls or losing the old value of a mutable reference cell. */
+function releaseImmutableAliases(body:Block):void {
+  const pressure=body.statements.reduce((n,s)=>n+(s.kind==='local'?s.names.length:
+    s.kind==='function-decl'&&s.local?1:0),0);
+  if(pressure<=190)return;
+  const {bindings}=analyzeBindings(body);
+  const byRead=new Map<Expression,LexicalBinding>(), spellings=new Map<string,number>();
+  for(const binding of bindings) {
+    spellings.set(binding.name,(spellings.get(binding.name)??0)+1);
+    for(const ref of binding.reads)byRead.set(ref.node,binding);
+  }
+  const seen=identifierOccurrences(body);
+  if(!seen)return;
+  const candidates=new Map<Statement,{node:Expression;owner:LexicalBinding}>();
+  for(const alias of bindings) {
+    const s=alias.declaration;
+    if(alias.scope!==body || s.kind!=='local' || s.names.length!==1 ||
+      s.types?.[0]!==undefined || s.values.length!==1 || s.values[0]?.kind!=='identifier' ||
+      alias.captured || alias.writes.length || alias.reads.length!==1)continue;
+    const ref=alias.reads[0]!, initial=s.values[0];
+    if(ref.scope!==body || ref.declarationRoot || seen.get(ref.node)!==1 || seen.get(initial)!==1)continue;
+    const owner=byRead.get(initial);
+    if(!owner || owner.scope!==body || owner.writes.length || spellings.get(owner.name)!==1 ||
+      (owner.declaration.kind!=='local' && owner.declaration.kind!=='function-decl'))continue;
+    candidates.set(s,{node:ref.node,owner});
+  }
+  // Retain sources in an alias chain. No replacement can name a declaration
+  // that another replacement removed.
+  const retained=new Set([...candidates.values()].map(p=>p.owner.declaration));
+  const replacements=new Map<Expression,Expression>(), removed=new Set<Statement>();
+  for(const [s,{node,owner}] of candidates) {
+    if(retained.has(s))continue;
+    replacements.set(node,{kind:'identifier',name:owner.name});
+    removed.add(s);
+  }
+  if(removed.size)body.statements=replaceReferences(body.statements.filter(s=>!removed.has(s)),replacements);
+}
+
+/** Rebuild a large list constructor without keeping its private, literal
+ * rows as simultaneously live temporaries. A row is still allocated once
+ * and inserted into the same slot; no initializer observes another row,
+ * a mutable cell, or an intervening call. */
+function releasePrivateLiteralRows(body:Block):void {
+  const pressure=body.statements.reduce((n,s)=>n+(s.kind==='local'?s.names.length:
+    s.kind==='function-decl'&&s.local?1:0),0);
+  if(pressure<=190)return;
+  const {bindings}=analyzeBindings(body);
+  const occurrences=identifierOccurrences(body);
+  if(!occurrences)return;
+  const positions=new Map(body.statements.map((statement,i)=>[statement,i]));
+  const targets=new Map<Statement,Set<Expression>>();
+  const replacements=new Map<Expression,Expression>(), removed=new Set<Statement>();
+  for(const binding of bindings) {
+    const s=binding.declaration;
+    if(binding.scope!==body || s.kind!=='local' || s.names.length!==1 ||
+      s.types?.[0]!==undefined || s.values.length!==1 || binding.captured ||
+      binding.writes.length || binding.reads.length!==1)continue;
+    const row=s.values[0];
+    if(row?.kind!=='table' || row.fields.length>16 ||
+      !row.fields.every(f=>f.key===undefined && f.name===undefined && f.value.kind==='literal'))continue;
+    const read=binding.reads[0]!, dest=read.statement;
+    if(read.scope!==body || read.declarationRoot || occurrences.get(read.node)!==1 ||
+      dest.kind!=='local' || dest.names.length!==1 || dest.values.length!==1 ||
+      dest.values[0]?.kind!=='table' || (positions.get(dest)??-1)<=(positions.get(s)??-1))continue;
+    let fields=targets.get(dest);
+    if(!fields) {
+      fields=new Set(dest.values[0].fields.filter(f=>f.key===undefined && f.name===undefined).map(f=>f.value));
+      targets.set(dest,fields);
+    }
+    if(!fields.has(read.node))continue;
+    removed.add(s);replacements.set(read.node,row);
+  }
+  if(removed.size)body.statements=replaceReferences(body.statements.filter(s=>!removed.has(s)),replacements);
+}
+
+function identifierOccurrences(body:Block):Map<object,number>|undefined {
+  const visits=new Map<object,number>();
+  const pending:unknown[]=[body];
+  let budget=500_000;
+  while(pending.length){
+    const node=pending.pop();
+    if(!node||typeof node!=='object')continue;
+    if(--budget<0)return;
+    if((node as {kind?:string}).kind==='identifier')visits.set(node,(visits.get(node)??0)+1);
+    // Walk each edge. Shared parents can use the same identifier node at
+    // different lexical resolutions.
+    for(const child of Object.values(node))if(child&&typeof child==='object')pending.push(child);
+  }
+  return visits;
+}
+
+/** Spill only values proved to be immutable exact integer constants, and
+ * only in scopes that cannot keep all of their locals. A literal at a read
+ * cannot invoke a metamethod, participate in a closure capture, change
+ * result arity or move an effect across another operand. */
+function releaseClosedIntegerLocals(body: Block):void {
+  const pressure=body.statements.reduce((n,s)=>n+(s.kind==='local'?s.names.length:
+    s.kind==='function-decl'&&s.local?1:0),0);
+  if(pressure<=190)return;
+  const replacements=new Map<object,object>(), removed=new Set<Statement>();
+  const {bindings}=analyzeBindings(body);
+  // A shared identifier node may occur at multiple resolutions. Reject all
+  // substitutions involving that node, even when one binding is eligible.
+  const visits=identifierOccurrences(body);
+  if(!visits)return;
+  for(const binding of bindings){
+    const declaration=binding.declaration;
+    if(binding.scope!==body||declaration.kind!=='local'||declaration.names.length!==1||
+       declaration.values.length!==1||declaration.types?.[0]!==undefined||
+       binding.captured||binding.writes.length||binding.reads.some(r=>r.declarationRoot||visits.get(r.node)!==1))continue;
+    const value=exactInteger(declaration.values[0]!,12);
+    if(value===undefined)continue;
+    removed.add(declaration);
+    for(const ref of binding.reads)replacements.set(ref.node,{kind:'literal',value});
+  }
+  if(!removed.size)return;
+  body.statements=replaceReferences(body.statements.filter(s=>!removed.has(s)),replacements);
+}
+
+function exactInteger(e:Expression, remaining:number):number|undefined {
+  if(remaining<=0)return;
+  const bounded=(n:number)=>Number.isSafeInteger(n)&&!Object.is(n,-0)?n:undefined;
+  if(e.kind==='literal')return typeof e.value==='number'?bounded(e.value):undefined;
+  if(e.kind==='paren')return exactInteger(e.expression,remaining-1);
+  if(e.kind==='unary'&&e.op==='-'){
+    const value=exactInteger(e.argument,remaining-1);
+    return value===undefined?undefined:bounded(-value);
+  }
+  if(e.kind!=='binary'||!['+','-','*','%'].includes(e.op))return;
+  const a=exactInteger(e.left,remaining-1),b=exactInteger(e.right,remaining-1);
+  if(a===undefined||b===undefined)return;
+  if(e.op==='+')return bounded(a+b);
+  if(e.op==='-')return bounded(a-b);
+  if(e.op==='*')return bounded(a*b);
+  // Here Luau floor-mod and JS remainder agree. The operand bound keeps
+  // the integer quotient distinguishable from its closest noninteger.
+  if(a>=0&&b>0&&a<=2**40&&b<=2**40)return a%b;
 }
 
 /** A scalar result chain can keep using one lexical slot. The previous
@@ -179,7 +323,7 @@ function closeCompletedIntervals(body: Block): void {
         // itself has fewer than the entry threshold. Each region is a strict
         // subset; initializer order and escaping bindings stay unchanged.
         closeCompletedIntervals(nested);
-        result.push({kind: 'do', body: nested});
+        result.push({kind: 'do', body: nested, generatedLifetimeScope: true});
         i = end;
         continue;
       }

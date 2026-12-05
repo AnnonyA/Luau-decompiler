@@ -48,6 +48,34 @@ function onlyPrimitiveValues(binding: LexicalBinding): boolean {
  * lifetime and become observable through weak tables or garbage collection.
  */
 export function recoverLoopResultDefaults(ast: Chunk): Chunk {
+  // Analyze lexical ownership only when a structural candidate exists.
+  // Keep original nodes for the later proof and do not change traversal or
+  // replacement order when a candidate is found.
+  const nodesBelow = (root: unknown): Set<object> => {
+    const found = new Set<object>(), pending = [root];
+    while (pending.length) {
+      const value = pending.pop();
+      if (!value || typeof value !== "object" || found.has(value)) continue;
+      found.add(value);
+      for (const child of Object.values(value)) pending.push(child);
+    }
+    return found;
+  };
+  function candidates(): Array<[Block,number]> {
+    const selected: Array<[Block,number]> = [];
+    for (const node of nodesBelow(ast.body)) {
+      const body = node as Block;
+      if (body.kind !== "block") continue;
+      for (const [index,declaration] of body.statements.entries()) {
+        if (declaration.kind !== "local" || !declaration.syntheticLoopTail || declaration.names.length !== 1 ||
+            declaration.values.length !== 1 || !boolean(declaration.values[0],true)) continue;
+        selected.push([body,index]);
+      }
+    }
+    return selected;
+  }
+  const work = candidates();
+  if (!work.length) return ast;
   const {bindings} = analyzeBindings(ast.body);
   const references = new Map<Expression, LexicalBinding | null>();
   const declarations = new Map<Statement, LexicalBinding>();
@@ -60,74 +88,58 @@ export function recoverLoopResultDefaults(ast: Chunk): Chunk {
     }
   }
   const replacements = new Map<Statement, Statement[]>();
-  const nodesBelow = (root: unknown): Set<object> => {
-    const found = new Set<object>(), pending = [root];
-    while (pending.length) {
-      const value = pending.pop();
-      if (!value || typeof value !== "object" || found.has(value)) continue;
-      found.add(value);
-      pending.push(...Object.values(value));
-    }
-    return found;
-  };
   const writeTo = (statement: Statement | undefined, binding: LexicalBinding): boolean =>
     statement?.kind === "assign" && statement.targets.length === 1 &&
     statement.values.length === 1 && references.get(statement.targets[0]!) === binding;
 
-  for (const node of nodesBelow(ast.body)) {
-    const body = node as Block;
-    if (body.kind !== "block") continue;
+  for (const [body,index] of work) {
     const statements = body.statements;
-    for (let index = 0; index < statements.length; index++) {
-      const declaration = statements[index]!;
-      if (declaration.kind !== "local" || !declaration.syntheticLoopTail || declaration.names.length !== 1 ||
-          declaration.values.length !== 1 || !boolean(declaration.values[0], true)) continue;
-      const flag = declarations.get(declaration);
-      if (!flag || flag.captured || flag.reads.length !== 1 || flag.writes.length === 0) continue;
-      let loopIndex = index + 1;
-      // A result phi may be declared between the flag and loop. Keep those
-      // declarations in scope and insert the default after them.
-      while (statements[loopIndex]?.kind === "local" &&
-          (statements[loopIndex] as Extract<Statement, {kind: "local"}>).values.length === 0) loopIndex++;
-      const loop = statements[loopIndex], guard = statements[loopIndex + 1];
-      if (!isLoop(loop) || guard?.kind !== "if" || guard.branches.length || guard.alternate ||
-          guard.test !== flag.reads[0]!.node || references.get(guard.test) !== flag ||
-          guard.consequent.statements.length !== 1) continue;
-      const fallback = guard.consequent.statements[0]!;
-      if (fallback.kind !== "assign" || fallback.targets.length !== 1 || fallback.targets[0]!.kind !== "identifier" ||
-          fallback.values.length !== 1 || fallback.values[0]!.kind !== "literal") continue;
-      const result = references.get(fallback.targets[0]!);
-      if (!result || result === flag || result.captured || !onlyPrimitiveValues(result)) continue;
-      const within = nodesBelow(loop);
-      if (result.reads.some(reference => within.has(reference.node))) continue;
+    const declaration = statements[index]!;
+    const flag = declarations.get(declaration);
+    if (!flag || flag.captured || flag.reads.length !== 1 || flag.writes.length === 0) continue;
+    let loopIndex = index + 1;
+    // A result phi may be declared between the flag and loop. Keep those
+    // declarations in scope and insert the default after them.
+    while (statements[loopIndex]?.kind === "local" &&
+        (statements[loopIndex] as Extract<Statement, {kind: "local"}>).values.length === 0) loopIndex++;
+    const loop = statements[loopIndex], guard = statements[loopIndex + 1];
+    if (!isLoop(loop) || guard?.kind !== "if" || guard.branches.length || guard.alternate ||
+        guard.test !== flag.reads[0]!.node || references.get(guard.test) !== flag ||
+        guard.consequent.statements.length !== 1) continue;
+    const fallback = guard.consequent.statements[0]!;
+    if (fallback.kind !== "assign" || fallback.targets.length !== 1 || fallback.targets[0]!.kind !== "identifier" ||
+        fallback.values.length !== 1 || fallback.values[0]!.kind !== "literal") continue;
+    const result = references.get(fallback.targets[0]!);
+    if (!result || result === flag || result.captured || !onlyPrimitiveValues(result)) continue;
+    const within = nodesBelow(loop);
+    if (result.reads.some(reference => within.has(reference.node))) continue;
 
-      const flagStores = new Set<Statement>(), resultStores = new Set<Statement>();
-      const scanExits = (region: Block): void => {
-        for (let i = 0; i < region.statements.length; i++) {
-          const statement = region.statements[i]!;
-          if (writeTo(statement, flag) && statement.kind === "assign" && boolean(statement.values[0], false) &&
-              region.statements[i + 1]?.kind === "break" && writeTo(region.statements[i - 1], result)) {
-            flagStores.add(statement);
-            resultStores.add(region.statements[i - 1]!);
-          }
-          // Nested-loop breaks belong to that loop. Function bodies likewise
-          // never participate in this loop's exit proof.
-          if (statement.kind === "do") scanExits(statement.body);
-          if (statement.kind === "if") {
-            scanExits(statement.consequent);
-            statement.branches.forEach(branch => scanExits(branch.body));
-            if (statement.alternate) scanExits(statement.alternate);
-          }
+    const flagStores = new Set<Statement>(), resultStores = new Set<Statement>();
+    const scanExits = (region: Block): void => {
+      for (let i = 0; i < region.statements.length; i++) {
+        const statement = region.statements[i]!;
+        if (writeTo(statement, flag) && statement.kind === "assign" && boolean(statement.values[0], false) &&
+            region.statements[i + 1]?.kind === "break" && writeTo(region.statements[i - 1], result)) {
+          flagStores.add(statement);
+          resultStores.add(region.statements[i - 1]!);
         }
-      };
-      scanExits(loop.body);
-      if (!flagStores.size || flag.writes.some(reference => !flagStores.has(reference.statement)) ||
-          result.writes.some(reference => within.has(reference.node) && !resultStores.has(reference.statement))) continue;
-      replacements.set(declaration, []);
-      replacements.set(loop, [fallback, loop]);
-      replacements.set(guard, []);
-      for (const store of flagStores) replacements.set(store, []);
-    }
+        // Nested-loop breaks belong to that loop. Function bodies likewise
+        // never participate in this loop's exit proof.
+        if (statement.kind === "do") scanExits(statement.body);
+        if (statement.kind === "if") {
+          scanExits(statement.consequent);
+          statement.branches.forEach(branch => scanExits(branch.body));
+          if (statement.alternate) scanExits(statement.alternate);
+        }
+      }
+    };
+    scanExits(loop.body);
+    if (!flagStores.size || flag.writes.some(reference => !flagStores.has(reference.statement)) ||
+        result.writes.some(reference => within.has(reference.node) && !resultStores.has(reference.statement))) continue;
+    replacements.set(declaration, []);
+    replacements.set(loop, [fallback, loop]);
+    replacements.set(guard, []);
+    for (const store of flagStores) replacements.set(store, []);
   }
   if (!replacements.size) return ast;
   // Plans use original identities so nested successful rewrites cannot

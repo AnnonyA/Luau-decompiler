@@ -1,0 +1,29 @@
+{
+  "generator": "typed-v3",
+  "cases": 8,
+  "profiles": [
+    "O0g1+x7+o1"
+  ],
+  "totals": {
+    "candidate": {
+      "pass": 8
+    }
+  },
+  "by_profile": {},
+  "failures": {},
+  "quality": {
+    "round_trips": 8,
+    "by_decompiler": {
+      "candidate": {
+        "round_trips": 8,
+        "similarity": 28.477627155007212,
+        "size": 3.8484828046835906,
+        "locals": 5.174743361438477,
+        "nesting": 4.0,
+        "endless": 5,
+        "cpu_ms_median": 8194.527,
+        "cpu_ms_total": 63033.518
+      }
+    }
+  }
+}

@@ -1,3 +1,4 @@
+import { analyzeBindings } from "../analysis/Bindings.js";
 import type { Block, Chunk, Expression, Literal, Statement, TableField } from "../ast/Ast.js";
 import { isValidIdentifier } from "../reconstruct/Naming.js";
 import { escapedByte } from "../decode/BytecodeString.js";
@@ -33,24 +34,58 @@ export interface PrintOptions {
   functionLineComments?: boolean;
   preferConst?: boolean;
   interpolatedStrings?: boolean;
+  /** Physical source lines that precede the printed code in an export. */
+  nativeLinePrefix?: number;
 }
 
 export function printLuau(ast: Chunk, options: PrintOptions = {}): string {
   const bindings = analyzePrinterBindings(ast.body, options.preferConst ?? false, options.upvalueComments ?? false);
-  const printer = new Printer(options, bindings, analyzeCallBoundaries(ast.body));
-  printer.printBlock(ast.body, false);
+  const fixedCallbacks:Map<Expression,Extract<Expression,{kind:"function-expr"}>> = new Map();
+  const forwarders=new Map<Expression,number>();
+  if (options.nativeLinePrefix!==undefined) {
+    const lexical=analyzeBindings(ast.body);
+    for(const f of lexical.bindings){
+      const d=f.declaration;
+      if(d.kind!=="function-decl"||!d.local||!d.creationSite||f.declarationIndex!==undefined||
+         f.scope!==ast.body||f.writes.length||!d.isVararg)continue;
+      const first=d.body.statements[0];
+      const result=first?.kind==="local"&&first.names.length===1&&first.values.length===1?first.values[0]:undefined;
+      const c=result?.kind==="table"&&result.fields.length===1&&!result.fields[0]!.key&&!result.fields[0]!.name
+        ? result.fields[0]!.value : undefined;
+      if(c?.kind!=="call"||c.callee.kind!=="identifier"||c.callee.name!=="pcall"||!c.evaluation||
+         c.args.length!==2||c.args[0]?.kind!=="identifier"||c.args[1]?.kind!=="vararg"||
+         lexical.globalWrites.has("pcall")||
+         lexical.bindings.some(b=>[...b.reads,...b.writes].some(r=>r.node===c.callee)))continue;
+      const param=lexical.bindings.find(b=>b.declaration===d&&b.scope===d.body&&
+        b.declarationIndex!==undefined&&!b.writes.length&&b.reads.some(r=>r.node===c.args[0]));
+      if(param?.declarationIndex===undefined)continue;
+      for(const r of f.reads)forwarders.set(r.node,param.declarationIndex);
+    }
+    for (const binding of lexical.bindings) {
+      const declaration=binding.declaration;
+      if (binding.captured || binding.writes.length || declaration.kind!=="local" ||
+          declaration.names.length!==1 || declaration.values.length!==1 ||
+          declaration.values[0]?.kind!=="function-expr") continue;
+      for (const use of binding.reads) fixedCallbacks.set(use.node,declaration.values[0]);
+    }
+  }
+  const printer = new Printer(options, bindings, analyzeCallBoundaries(ast.body),fixedCallbacks,forwarders);
+  printer.printBlock(ast.body, false, true);
   return printer.finish();
 }
 
 class Printer {
   private readonly lines: string[] = [];
+  private readonly absoluteAnchors: Array<{line:number;index:number}> = [];
   private indentLevel = 0;
   private exprDepth = 0;
   private pendingBlank = false;
   private readonly unit: string;
 
   constructor(private readonly options: PrintOptions, private readonly bindings: PrinterBindings,
-    private readonly callBoundaries: CallBoundaryPresentation) {
+    private readonly callBoundaries: CallBoundaryPresentation,
+    private readonly fixedCallbacks:ReadonlyMap<Expression,Extract<Expression,{kind:"function-expr"}>>=new Map(),
+    private readonly forwarders:ReadonlyMap<Expression,number>=new Map()) {
     const indent = options.indent ?? 4;
     this.unit = indent === "tab" ? "\t" : " ".repeat(indent);
   }
@@ -62,25 +97,175 @@ class Printer {
     return `${this.lines.join("\n")}\n`;
   }
 
-  printBlock(body: Block, wrap: boolean): void {
+  printBlock(body: Block, wrap: boolean, root = false): void {
     if (wrap) {
       this.indentLevel += 1;
     }
     let previous:Statement|undefined;
+    const keepLines = root && !this.options.functionLineComments && !this.options.upvalueComments;
+    const anchors: Array<{line:number; owner:number; index:number}> = [];
+    const compactable = new Set<number>();
     for (const statement of body.statements) {
       if (this.indentLevel === 0 && previous && topLevelBoundary(previous,statement)) this.pendingBlank = true;
       const before=this.lines.length;
       this.printStatement(statement, previous !== undefined);
+      let packed = false;
       if (previous && before>0 && this.lines.length===before+1 && !this.options.functionLineComments &&
           !this.options.upvalueComments && this.canShareNativeLine(previous,statement) &&
           !this.lines[before]!.includes("\n")) {
         this.lines[before-1] = this.lines[before-1]!.replace(/;$/u,"") + "; " + this.lines.pop()!.trimStart();
+        packed = true;
+      } else if (keepLines) {
+        const index = this.lines[before] === "" ? before + 1 : before;
+        const line = nativeCallbackLine(statement);
+        if (line) anchors.push({...line,index});
+        if (this.lines.length === index + 1 && isPortableLocal(statement) && !this.lines[index]!.includes("\n"))
+          compactable.add(index);
+      }
+      if (this.options.nativeLinePrefix!==undefined && !this.options.functionLineComments && !this.options.upvalueComments) {
+        const index = packed ? before-1 : this.lines[before]==="" ? before+1 : before;
+        const native = protectedSingleLine(statement,packed?this.fixedCallbacks:undefined);
+        if (this.lines.length===index+1 && native!==undefined && !this.lines[index]!.includes("\n"))
+          this.absoluteAnchors.push({line:native,index});
+        else if(this.lines.length===index+1&&!packed){
+          const forwarded=forwardedCallbackLine(statement,this.forwarders,this.lines[index]!);
+          if(forwarded!==undefined)this.absoluteAnchors.push({line:forwarded,index});
+        }
       }
       previous=statement;
     }
+    if (keepLines && !this.alignProtectedCallOrigins() && anchors.length >= 3) this.alignNativeCallbackLines(anchors,compactable);
     if (wrap) {
       this.indentLevel -= 1;
     }
+  }
+
+  /** Line breaks between constructed printer rows are lexical whitespace.
+   * Align directly protected one-line callbacks with proved native origins;
+   * never split a row or change token text (including strings and comments). */
+  private alignProtectedCallOrigins():boolean {
+    const prefix=this.options.nativeLinePrefix;
+    if (prefix===undefined || prefix<0 || prefix>8 || this.absoluteAnchors.length<3) return false;
+    // Keep the ordinary layout whenever it fits. Try a denser fallback
+    // with the same line-origin and lexical checks only if it does not.
+    return this.tryProtectedCallLayout(prefix,640,224,256) ||
+      this.tryProtectedCallLayout(prefix,1280,384,416);
+  }
+
+  private tryProtectedCallLayout(prefix:number,budget:number,rowWidth:number,suffixWidth:number):boolean {
+    let start=0, current=prefix+1;
+    const layout:string[]=[];
+    const prefixes=new Map<number,string>();
+    for (const {line,index} of this.absoluteAnchors) {
+      if (line<current || line>4096 || index<start || index>=this.lines.length) return false;
+      let section=this.lines.slice(start,index);
+      if(section.length&&prefixes.has(start))section[0]=prefixes.get(start)!+section[0]!.trimStart();
+      // Intermediate structured rows may be split at lexical whitespace.
+      // Keep the preceding anchor indivisible, including its body rows.
+      section=section.flatMap((row,i)=>i===0&&start>0?[row]:safeLayoutRows(row));
+      const visual=section.reduce((n,row)=>n+row.split("\n").length,0);
+      const target=line-current, delta=visual-target;
+      if (Math.abs(delta)>budget) return false;
+      budget-=Math.abs(delta);
+      if(target===0&&section.length){
+        // An early protected line can have a synthetic blank budget of zero
+        // (for example the first source callback already follows the header
+        // comments). Pack only single physical rows that contain no comment.
+        // If this is a later anchor on the same line, it must not have other
+        // proved native rows in its prefix.
+        if(start!==0||section.some(row=>row.includes("--")||row.includes("\n")))return false;
+        const before=section.map(row=>row.trim()).filter(Boolean).join(" ");
+        if(before.length+this.lines[index]!.trim().length>256)return false;
+        if(before)prefixes.set(index,before+" ");
+        section.length=0;
+      } else if (delta>0) {
+        for (let remaining=delta;remaining>0;remaining--) {
+          let best=-1,score=Infinity;
+          for (let j=1;j<section.length;j++) {
+            const left=section[j-1]!,right=section[j]!;
+            if (left.includes("--") || left.includes("\n") || right.includes("\n")) continue;
+            const n=!left.trim()||!right.trim()?0:left.trim().length+right.trim().length;
+            if (n>rowWidth || n>=score) continue;
+            best=j;score=n;if(n===0)break;
+          }
+          if(best<0){
+            // When the preceding protected callback occupies the entire
+            // budget, the final ordinary row can share the next header.
+            // Never remove the prior anchor or cross a multiline/comment row.
+            if(section.length<=(start===0?0:1))return false;
+            const row=section.at(-1)!, first=this.lines[index]!.split("\n",1)[0]!;
+            const combined=row.trim()+" "+(prefixes.get(index)??"");
+            if(row.includes("--")||row.includes("\n")||combined.length+first.trim().length>suffixWidth)return false;
+            section.pop();
+            prefixes.set(index,combined.trimStart());
+            continue;
+          }
+          const a=section[best-1]!,b=section[best]!;
+          section.splice(best-1,2,a.trim()&&b.trim()?a.trimEnd()+" "+b.trimStart():a.trim()?a:b);
+        }
+      } else for (let n=0;n<-delta;n++) section.push("");
+      layout.push(...section);
+      start=index;
+      current=line;
+    }
+    const rest=this.lines.slice(start);
+    if(rest.length&&prefixes.has(start))rest[0]=prefixes.get(start)!+rest[0]!.trimStart();
+    layout.push(...rest);
+    this.lines.splice(0,this.lines.length,...layout);
+    return true;
+  }
+
+  /** Preserve relative native lines of adjacent callback invocations. Only
+   * edit statement boundaries, never literal or argument text. Existing
+   * neutral locals can share the call's line when the compiler split one
+   * original source line into more than one reconstructed declaration. */
+  private alignNativeCallbackLines(
+    anchors: ReadonlyArray<{line:number; owner:number; index:number}>,
+    compactable: ReadonlySet<number>,
+  ): void {
+    const offset = [0];
+    for (const line of this.lines) {
+      let width = 1;
+      for (const ch of line) if (ch === "\n") width++;
+      offset.push(offset.at(-1)! + width);
+    }
+    const insert = new Map<number,number>(), remove = new Set<number>(), prefix = new Map<number,string>();
+    let budget = 72;
+    for (let i=1;i<anchors.length && budget>0;i++) {
+      const last=anchors[i-1]!, next=anchors[i]!;
+      const span=next.line-last.line, rendered=offset[next.index]!-offset[last.index]!;
+      if (last.owner!==next.owner || span<=0 || span>48 || rendered<=0) continue;
+      const delta=span-rendered;
+      if (!delta || Math.abs(delta)>Math.min(10,budget)) continue;
+      if (delta>0) {
+        insert.set(next.index,delta); budget-=delta;
+        continue;
+      }
+      const blanks:number[]=[];
+      for (let j=next.index-1;j>last.index && blanks.length < -delta;j--)
+        if (this.lines[j] === "") blanks.push(j);
+      const pack = -delta-blanks.length;
+      let merged:string|undefined, at=next.index-1;
+      if (pack===1) {
+        while (blanks.includes(at)) at--;
+        const local=this.lines[at], first=this.lines[next.index]!.split("\n",1)[0]!;
+        if (at>last.index && compactable.has(at) && local && local.length+first.length<=120)
+          merged=`${local.replace(/;$/u,"")}; `;
+      }
+      if (pack!==0 && merged===undefined) continue;
+      for (const j of blanks) remove.add(j);
+      if (merged!==undefined) {remove.add(at);prefix.set(next.index,merged);}
+      budget+=delta;
+    }
+    if (!insert.size && !remove.size) return;
+    const layout:string[]=[];
+    for (let i=0;i<this.lines.length;i++) {
+      const gap=insert.get(i) ?? 0;
+      if (gap) layout.push(...Array<string>(gap).fill(""));
+      if (!remove.has(i)) layout.push((prefix.has(i)?prefix.get(i)!+this.lines[i]!.trimStart():this.lines[i]!));
+    }
+    this.lines.length=0;
+    for (const line of layout) this.lines.push(line);
   }
 
   private write(text: string, followsStatement = false): void {
@@ -191,11 +376,24 @@ class Printer {
       case "expression-stmt":
         this.write(this.expr(statement.expression), followsStatement);
         break;
-      case "do":
+      case "do": {
         this.write("do");
+        const header=this.lines.length-1;
         this.printBlock(statement.body, true);
+        const first=this.lines[header+1];
+        if (statement.generatedLifetimeScope && !this.options.functionLineComments && !this.options.upvalueComments &&
+            first && !first.includes("\n") && beginsNativeSingleLineCallback(statement.body.statements[0])) {
+          // The reconstructed scope saves registers, not a source line.
+          // Keep it without adding a line before the proved callback.
+          this.lines[header] += " " + first.trimStart();
+          this.lines.splice(header+1,1);
+          // This merges the first actual callback row into the generated
+          // header. Retarget its anchor and shift all later nested anchors.
+          for (const anchor of this.absoluteAnchors) if (anchor.index>header) anchor.index--;
+        }
         this.write("end");
         break;
+      }
     }
   }
 
@@ -470,7 +668,7 @@ class Printer {
   }
 
   private nested(fn: PrintedFunction): string {
-    const nested = new Printer(this.options, this.bindings, this.callBoundaries);
+    const nested = new Printer(this.options, this.bindings, this.callBoundaries, this.fixedCallbacks, this.forwarders);
     // Function fields begin at their record's field depth, not at the
     // surrounding statement. Keep both body and end aligned to that field.
     const expressionLevel = this.indentLevel + this.exprDepth;
@@ -480,6 +678,83 @@ class Printer {
     const body = nested.lines.length === 0 ? "" : nested.lines.join("\n") + "\n";
     return body + this.unit.repeat(expressionLevel);
   }
+}
+
+/** Protect comments, long brackets and interpolated strings conservatively.
+ * A quoted string's newline is not a separator, even after a continuation. */
+function safeLayoutRows(row:string):string[]{
+  if(!row.includes("\n"))return [row];
+  let quoted:string|undefined;
+  for(let i=0;i<row.length;i++){
+    const c=row[i]!;
+    if(quoted){
+      if(c==="\n"||c==="\r")return [row];
+      if(c==="\\"){
+        i++;
+        if(row[i]==="\n"||row[i]==="\r")return [row];
+      }else if(c===quoted)quoted=undefined;
+      continue;
+    }
+    if(c==='"'||c==="'"){quoted=c;continue;}
+    if(c==="`"||row.startsWith("--",i))return [row];
+    if(c==="["){
+      let next=i+1;
+      while(row[next]==="=")next++;
+      if(row[next]==="[")return [row];
+    }
+  }
+  return quoted?[row]:row.split("\n");
+}
+
+/** Preserve the line of a single native body row handed to a proved
+ * lexically bound protected-call wrapper. Keep the entire function row
+ * indivisible so its interior offset is unchanged by the global layout. */
+function forwardedCallbackLine(statement:Statement,forwarders:ReadonlyMap<Expression,number>,row:string):number|undefined{
+  const c=statement.kind==="expression-stmt"?statement.expression:undefined;
+  if(c?.kind!=="call"||!c.evaluation||row.split("\n").length!==3)return;
+  const index=forwarders.get(c.callee);
+  if(index===undefined||!c.args.slice(0,index).every(a=>a.kind==="literal"||a.kind==="identifier"))return;
+  const f=c.args[index], line=c.nativeSourceLine;
+  if(line===undefined||!Number.isSafeInteger(line)||line<=0||f?.kind!=="function-expr"||
+     f.line!==line||f.creationSite?.ownerProtoId!==c.evaluation.ownerProtoId||
+     f.body.statements.length!==1||f.nativeLastBodyLine!==line+1)return;
+  return line;
+}
+
+function protectedSingleLine(statement:Statement,fixed?:ReadonlyMap<Expression,Extract<Expression,{kind:"function-expr"}>>):number|undefined {
+  const call=statement.kind==="local" && statement.values.length===1 ? statement.values[0]
+    : statement.kind==="expression-stmt" ? statement.expression : undefined;
+  if (call?.kind!=="call" || !call.evaluation || call.callee.kind!=="identifier" ||
+      !["pcall","xpcall"].includes(call.callee.name)) return;
+  const callback=call.args[0], fn=callback?.kind==="identifier"?fixed?.get(callback):callback, source=call.nativeSourceLine;
+  if (source===undefined || !Number.isSafeInteger(source) || source<=0 || fn?.kind!=="function-expr" ||
+      !fn.nativeSingleLineBody || fn.line!==source || fn.creationSite?.ownerProtoId!==call.evaluation.ownerProtoId) return;
+  return source;
+}
+
+function nativeCallbackLine(statement:Statement): {line:number; owner:number} | undefined {
+  const call = statement.kind==="expression-stmt" ? statement.expression : undefined;
+  if (call?.kind!=="call" || !call.evaluation || !Number.isSafeInteger(call.nativeSourceLine) ||
+      call.nativeSourceLine!<=0 || call.callee.kind!=="identifier") return;
+  const callbacks = call.args.filter(expr => expr.kind === "function-expr");
+  const callback = callbacks.length===1 ? callbacks[0] : undefined;
+  if (!callback?.creationSite || callback.creationSite.ownerProtoId!==call.evaluation.ownerProtoId ||
+      callback.line!==call.nativeSourceLine || callback.nativeLastBodyLine===undefined) return;
+  return {line:call.nativeSourceLine!,owner:call.evaluation.ownerProtoId};
+}
+
+function beginsNativeSingleLineCallback(statement:Statement|undefined): boolean {
+  const call=statement?.kind==="local" && statement.values.length===1 ? statement.values[0] :
+    statement?.kind==="expression-stmt" ? statement.expression : undefined;
+  if (call?.kind!=="call" || !call.evaluation || !Number.isSafeInteger(call.nativeSourceLine) || call.nativeSourceLine!<=0) return false;
+  const callbacks=call.args.filter(expr=>expr.kind==="function-expr");
+  return callbacks.length>0 && callbacks.every(fn=>fn.nativeSingleLineBody &&
+    fn.line===call.nativeSourceLine && fn.creationSite?.ownerProtoId===call.evaluation!.ownerProtoId);
+}
+
+function isPortableLocal(statement:Statement): boolean {
+  return statement.kind==="local" && statement.values.length>0 && statement.values.every(
+    value => value.kind==="literal" || (value.kind==="table" && value.fields.length===0));
 }
 
 /** Whitespace groups existing statements; it never sorts declarations or moves

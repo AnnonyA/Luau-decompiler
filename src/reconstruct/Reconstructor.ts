@@ -34,6 +34,7 @@ import { ClosureEffects } from "./ClosureEffects.js";
 import { analyzeClosureCachePriming, closureCacheKey, type CaptureIdentity } from "./ClosureCachePriming.js";
 import { groupDebugDeclarations, parallelLocalDefinitions } from "./DebugDeclarations.js";
 import { sharedGuardShape, sharedGuardRegion, twoSidedGuardRegion } from "./SharedGuards.js";
+import { nativeUpvalueTypes } from "./NativeFormalTypes.js";
 import { restoreTemplateFieldOrder } from "./TemplateFieldOrder.js";
 
 export interface FunctionIr {
@@ -185,7 +186,14 @@ export function reconstructFunction(
   parentContext?: ChildContext,
 ): ReconstructedFunction {
   const allocator = parentContext ? new NameAllocator(parentContext.allocator) : moduleNameAllocator(module);
-  const names = new ReconstructionNames(analyzeClosureCachePriming(module));
+  const seen = new Set<number>(), reusable = new Set<number>();
+  for (const owner of module.prototypes) for (const instruction of owner.instructions) {
+    const id = instruction.opcode===Opcode.NEWCLOSURE ? owner.childProtoIds[instruction.d] : undefined;
+    if (id===undefined) continue;
+    if (seen.has(id)) reusable.add(id);
+    else seen.add(id);
+  }
+  const names = new ReconstructionNames(analyzeClosureCachePriming(module), reusable);
   const result = buildFunction(module, proto, allocator, parentContext?.captures ?? new Map(), names);
   names.finish();
   return result;
@@ -194,7 +202,8 @@ export function reconstructFunction(
 /** Cleanup still consumes chunk-wide spelling hints. Keep a suffix hint only
  * when every function that produced that spelling agrees on its origin. */
 class ReconstructionNames {
-  constructor(readonly closureCachePrimes: ReadonlyMap<string, readonly CaptureIdentity[]>) {}
+  constructor(readonly closureCachePrimes: ReadonlyMap<string, readonly CaptureIdentity[]>,
+    readonly reusableCaptureProtos: ReadonlySet<number>) {}
   readonly closureIdentityDiagnostics: Diagnostic[] = [];
   private readonly identityNotes = new Set<string>();
   identityDiagnostic(code: string, prototypeId: number, pc: number, message: string): void {
@@ -336,6 +345,11 @@ interface ValuePath {
   value?: Expression;
 }
 
+interface BlockRegisterUse {
+  count: number;
+  firstWrite: number;
+}
+
 interface PrototypeFactories {
   table: string;
   members: ReadonlySet<number>;
@@ -357,6 +371,7 @@ class SourceBuilder {
   private cyclicBlocks?: Set<number>;
   private readonly loopTails = new Map<NaturalLoop, {entry: number; follow: number; flag: string}>();
   private readonly consumed = new Set<number>();
+  private readonly blockRegisterUses = new Map<number, Map<number, BlockRegisterUse>>();
   private readonly definitionUses = new Map<string, {count: number; outsideBlock: boolean}>();
   private readonly phiNames = new Map<string, string>();
   private readonly phiInputs = new Map<number, string[]>();
@@ -508,8 +523,15 @@ class SourceBuilder {
         if (tail?.opcode === Opcode.JUMPBACK) break;
         // JUMP / JUMPX are not rewritten or removed from the CFG. No source
         // operation can run between the fixed frame's pack read and return.
-        const producer = tail?.opcode === Opcode.JUMP || tail?.opcode === Opcode.JUMPX
-          ? block.instructions.at(-2) : tail;
+        let index = block.instructions.length - 1;
+        if (tail?.opcode === Opcode.JUMP || tail?.opcode === Opcode.JUMPX) index--;
+        // A terminal close has no source effect of its own: a source return
+        // evaluates the pack before the frame closes its cells. Only skip
+        // these here for a direct return, not before a further call.
+        if (directReturn) {
+          while (block.instructions[index]?.opcode === Opcode.CLOSEUPVALS) index--;
+        }
+        const producer = block.instructions[index];
         if (!producer || producer.a < base ||
             !(producer.call?.resultCount === "multret" ||
               (this.proto.isVararg && producer.opcode === Opcode.GETVARARGS && producer.b === 0))) break;
@@ -873,7 +895,11 @@ class SourceBuilder {
             statements.push({ kind: "continue" });
             break;
           }
-          if (!this.loopTails.has(loop) && !loop.blocks.includes(successor) && !this.hasExternalExitWork(successor, loop)) {
+          // An enclosing diamond can own a detached exit suffix. Jumping
+          // to its exclusive stop is a join, not an early break; the caller
+          // still has to emit the work between that join and the loop exit.
+          const joinsDetachedArm = successor === stop && successor !== this.loopFollow(loop);
+          if (!this.loopTails.has(loop) && !joinsDetachedArm && !loop.blocks.includes(successor) && !this.hasExternalExitWork(successor, loop)) {
             statements.push({ kind: "break" });
             current = undefined;
             continue;
@@ -907,9 +933,9 @@ class SourceBuilder {
 
   /** A natural loop excludes arms that never reach its backedge. They can
    * return, or perform writes and effects before the shared follow. Preserve
-   * that work when a linear, acyclic exit path proves it. Pure adapters to
-   * the follow keep the immediate-break fast path; branches and reentry
-   * remain outside this bounded proof. */
+   * that work on a linear exit or when a bounded acyclic suffix converges
+   * at the same follow. Pure adapters retain the immediate-break fast path;
+   * reentry is excluded. */
   private hasExternalExitWork(start: number, loop: NaturalLoop): boolean {
     const follow = this.loopFollow(loop), seen = new Set<number>();
     let current = start;
@@ -922,7 +948,12 @@ class SourceBuilder {
       if (!basic || basic.unreachable) return false;
       if (basic.instructions.at(-1)?.opcode === Opcode.RETURN) return true;
       hasWork ||= basic.instructions.some(insn => insn.opcode !== Opcode.NOP && !isControlOnly(insn.opcode));
-      if (basic.successors.length !== 1) return this.isTerminalLoopArm(start, loop, follow);
+      if (basic.successors.length !== 1) {
+        const suffix=follow===undefined?undefined:this.sharedLoopCompletionBlocks(loop,start,follow,40);
+        return Boolean(suffix&&[...suffix].some(id=>this.ir.cfg.blocks[id]!.instructions
+          .some(insn=>insn.opcode!==Opcode.NOP&&!isControlOnly(insn.opcode))))||
+          this.isTerminalLoopArm(start,loop,follow);
+      }
       current = basic.successors[0]!;
     }
     return false;
@@ -932,12 +963,33 @@ class SourceBuilder {
    * it transactional like a linear early return, so shared return blocks
    * can still be emitted from the normal continuation. */
   private isTerminalLoopArm(start: number, loop: NaturalLoop, follow: number | undefined): boolean {
+    // An open pack with a single owning return may have several
+    // separate argument-setup diamonds. Admit a larger bounded proof
+    // only when a real postdominating block owns that exact producer.
+    let bound = 12;
+    let join = start;
+    const chain = new Set<number>();
+    while (!chain.has(join) && chain.size < 12) {
+      chain.add(join);
+      const b = this.ir.cfg.blocks[join];
+      if (!b || join === follow || loop.blocks.includes(join)) break;
+      const terminal = b.instructions.at(-1);
+      const producer = b.instructions.at(-2);
+      if (terminal?.opcode === Opcode.RETURN && terminal.b === 0 &&
+          producer?.call?.resultCount === "multret" && producer.a === terminal.a) {
+        bound = 24;
+        break;
+      }
+      const parent = this.ir.postDominators.ipdom[join];
+      if (parent === undefined || parent < 0) break;
+      join = parent;
+    }
     const state = new Map<number, "visiting" | "returned">();
     const visit = (id: number): boolean => {
       if (id === follow || loop.blocks.includes(id)) return false;
       const known = state.get(id);
       if (known) return known === "returned";
-      if (state.size >= 12) return false;
+      if (state.size >= bound) return false;
       const b = this.ir.cfg.blocks[id];
       if (!b || b.unreachable) return false;
       state.set(id, "visiting");
@@ -1047,6 +1099,9 @@ class SourceBuilder {
         this.env.set(register, {...binding, alias: true});
       }
     }
+    const tail = this.loopTails.get(loop);
+    const completion = tail && this.sharedLoopCompletionBlocks(loop, tail.entry, tail.follow);
+    const previouslyEmitted = completion && new Set([...completion].filter(id => this.emitted.has(id)));
     this.emittingLoops.push(loop);
     const entryEnv = new Map(this.env);
     let statements: Statement[];
@@ -1078,8 +1133,15 @@ class SourceBuilder {
     } finally {
       this.emittingLoops.pop();
     }
-    const tail = this.loopTails.get(loop);
     if (tail) {
+      // A bypass can have emitted a common completion block inside the
+      // loop body, where it also clears runTail. Native exhaustion still
+      // owns that block on its disjoint path. Reopen the bounded tail
+      // region instead of treating those previously emitted writes as done.
+      for (const id of completion ?? []) {
+        if (previouslyEmitted?.has(id) || !this.emitted.delete(id)) continue;
+        for (const op of this.ir.cfg.blocks[id]!.instructions) this.consumed.delete(op.pc);
+      }
       const previousExhaustion = this.iteratorExhaustion;
       const latch = this.ir.cfg.blocks[loop.latch]?.instructions.at(-1);
       this.iteratorExhaustion = loop.kind === "generic-for" && latch?.opcode === Opcode.FORGLOOP
@@ -1099,6 +1161,22 @@ class SourceBuilder {
       }
     }
     return [...declarations, ...statements];
+  }
+
+  private sharedLoopCompletionBlocks(loop: NaturalLoop, entry: number, follow: number, limit=24): Set<number> | undefined {
+    const checked = new Map<number, "visiting" | "done">();
+    const visit = (id: number): boolean => {
+      if (id === follow) return true;
+      if (checked.has(id)) return checked.get(id) === "done";
+      if (checked.size >= limit || loop.blocks.includes(id)) return false;
+      const block = this.ir.cfg.blocks[id];
+      if (!block || block.unreachable) return false;
+      checked.set(id, "visiting");
+      if (block.successors.length === 0 || !block.successors.every(visit)) return false;
+      checked.set(id, "done");
+      return true;
+    };
+    return visit(entry) ? new Set(checked.keys()) : undefined;
   }
 
   /** Lowest cell closed on a path that can reach the continuation. Natural
@@ -1445,22 +1523,28 @@ class SourceBuilder {
     }
     const tail = cfg.blocks[follow]!;
     const ops = tail.instructions.filter(i => i.opcode !== Opcode.NOP);
-    const [constant, add] = ops;
-    if (!constant || !add || this.consumed.has(constant.pc) || this.consumed.has(add.pc) ||
-        (constant.opcode !== Opcode.LOADK && constant.opcode !== Opcode.LOADN) ||
-        add.opcode !== Opcode.ADD || add.a !== add.b || add.c !== constant.a || add.a === constant.a) return;
+    const immediate = ops[0]?.opcode === Opcode.ADDK;
+    const constant = immediate ? undefined : ops[0];
+    const add = ops[immediate ? 0 : 1];
+    if (!add || this.consumed.has(add.pc) || add.a !== add.b ||
+        (!immediate && (!constant || this.consumed.has(constant.pc) ||
+          ![Opcode.LOADK, Opcode.LOADKX, Opcode.LOADN].includes(constant.opcode) ||
+          add.opcode !== Opcode.ADD || add.c !== constant.a || add.a === constant.a))) return;
     const register = add.a, binding = this.env.get(register);
     if (!binding?.name || !binding.pinned || binding.alias || !binding.forwardRef ||
         !this.scopeStack.at(-1)!.has(binding.name) ||
         !header.instructions.some(i => i.capture?.type === CaptureType.REF && i.capture.source === register)) return;
-    const bool = ops[2]?.opcode === Opcode.LOADB ? ops[2] : undefined;
-    const closeAt = bool ? 3 : 2, close = ops[closeAt];
+    const afterAdd = immediate ? 1 : 2;
+    const next = ops[afterAdd];
+    const bool = next?.opcode === Opcode.LOADB || next?.opcode === Opcode.LOADK &&
+      this.proto.constants[next.d]?.kind === "boolean" ? next : undefined;
+    const closeAt = afterAdd + (bool ? 1 : 0), close = ops[closeAt];
     if (close?.opcode !== Opcode.CLOSEUPVALS || close.a !== register || this.consumed.has(close.pc) ||
-        (bool && (bool.c !== 0 || bool.a === constant.a || bool.a === register || this.consumed.has(bool.pc))) ||
+        (bool && (bool.opcode === Opcode.LOADB && bool.c !== 0 || bool.a === constant?.a || bool.a === register || this.consumed.has(bool.pc))) ||
         loop.backEdges.some(({from}) => !cfg.blocks[from]?.instructions.some(i =>
           i.opcode === Opcode.CLOSEUPVALS && i.a === register))) return;
     for (const [slot, item] of this.env) {
-      if (slot !== register && (slot >= register || slot === constant.a || slot === bool?.a) && item.forwardRef) return;
+      if (slot !== register && (slot >= register || slot === constant?.a || slot === bool?.a) && item.forwardRef) return;
     }
     // Require an actual unread kill in the same block, not approximated
     // liveness across a branch or an open CALL/vararg pack.
@@ -1472,12 +1556,57 @@ class SourceBuilder {
       }
       return false;
     };
-    if (!unreadKill(register) || !unreadKill(constant.a) || (bool && !unreadKill(bool.a))) return;
-    const value = constant.opcode === Opcode.LOADN ? lit(constant.d) : this.constantExpr(constant.constantIndex ?? constant.d);
-    if (value.kind !== "literal" || typeof value.value !== "number" || !Number.isFinite(value.value)) return;
-    for (const op of [constant, add, ...(bool ? [bool] : []), close]) this.consumed.add(op.pc);
+    if (!unreadKill(register) ||
+        (constant && !unreadKill(constant.a) && !this.unreadExitScratch(constant.a, tail, close.pc, constant.pc)) ||
+        (bool && !unreadKill(bool.a))) return;
+    const value = immediate ? this.constantExpr(add.c) : constant?.opcode === Opcode.LOADN ? lit(constant.d)
+      : constant ? this.constantExpr(constant.constantIndex ?? constant.d) : undefined;
+    // Finite values and signed infinities have an exact source spelling.
+    // A NaN's payload and sign may be observable by an ADD metamethod.
+    if (value?.kind !== "literal" || typeof value.value !== "number" || Number.isNaN(value.value)) return;
+    for (const op of [...(constant ? [constant] : []), add, ...(bool ? [bool] : []), close]) this.consumed.add(op.pc);
     return {kind: "assign", targets:[ident(binding.name)],
       values:[{kind: "binary", op: "+", left: ident(binding.name), right: value}]};
+  }
+
+  /** A constant scratch can simply die rather than receive a convenient
+   * overwrite. Follow each native path and reject a value consumed by an
+   * explicit read, capture or unknown open span. This never moves a live
+   * source binding or changes the captured cell itself. */
+  private unreadExitScratch(register: number, start: BasicBlock, after: number, loadedAt: number): boolean {
+    const cfg = this.ir.cfg;
+    const home = cfg.blockOfPc.get(loadedAt);
+    if (home === undefined || this.referenceCaptureCanReach(register, loadedAt) &&
+        !this.noOpenCellsAtPrep(home, loadedAt, register)) return false;
+    const pending = [{id: start.id, after}];
+    const seen = new Set<string>();
+    let fuel = 2400;
+    while (pending.length) {
+      const {id, after} = pending.pop()!;
+      const key = `${id}:${after}`;
+      if (seen.has(key)) continue;
+      if (seen.size >= 96) return false;
+      seen.add(key);
+      const b = cfg.blocks[id]!;
+      if (b.unreachable) continue;
+      let killed = false;
+      for (const op of b.instructions) {
+        if (op.pc <= after) continue;
+        if (--fuel < 0 || op.uses.includes(register) ||
+            op.capture && op.capture.type !== CaptureType.UPVAL && op.capture.source === register) return false;
+        const openBase = op.call?.argumentCount === "multret" ? op.a+1 :
+          op.opcode === Opcode.RETURN && op.b === 0 ? op.a :
+          op.opcode === Opcode.SETLIST && op.c === 0 ? op.b : undefined;
+        if (openBase !== undefined && register >= openBase) {
+          const top = (this.openTails ??= openTailsAt(this.proto.instructions)).get(op.pc);
+          if (top === undefined || register < top) return false;
+        }
+        if (op.defs.includes(register) && op.call?.resultCount !== "multret" &&
+            !(op.opcode === Opcode.GETVARARGS && op.b === 0)) { killed=true; break; }
+      }
+      if (!killed) pending.push(...b.successors.map(id=>({id,after:-1})));
+    }
+    return true;
   }
 
   private emitRepeat(loop: NaturalLoop, header: BasicBlock, visited: Set<number>): Statement {
@@ -1637,12 +1766,34 @@ class SourceBuilder {
     return this.emitRange(start, follow, inner);
   }
 
+  /** A truth test whose jump target is its physical fallthrough performs
+   * no observable work. It can still separate a FORNPREP from its body. */
+  private numericPrepEntry(start:number):number {
+    const cfg=this.ir.cfg, seen=new Set<number>();
+    let id=start;
+    while(seen.size<8&&!seen.has(id)){
+      seen.add(id);
+      id=followPureJumps(cfg,id);
+      const b=cfg.blocks[id]!,last=b.instructions.at(-1);
+      if(b.fallthrough===undefined||b.fallthrough!==b.branch||
+        (last?.opcode!==Opcode.JUMPIF&&last?.opcode!==Opcode.JUMPIFNOT)||
+        b.instructions.slice(0,-1).some(i=>i.opcode!==Opcode.NOP))break;
+      const value=this.ir.ssa.useAt.get(`${id}:${last.pc}:${last.a}`);
+      const kind=value===undefined?undefined:this.ir.ssa.values[value]?.op.kind;
+      // An otherwise unused call or lookup could be deferred to this one
+      // read. Skip only values already held in a join/parameter slot or inert.
+      if(kind!=="phi"&&kind!=="parameter"&&kind!=="constant"&&kind!=="immediate"&&kind!=="undefined")break;
+      id=b.fallthrough;
+    }
+    return id;
+  }
+
   private preparedLoop(block: BasicBlock): NaturalLoop | undefined {
     const last = block.instructions.at(-1);
     if (last?.opcode === Opcode.FORNPREP && block.fallthrough !== undefined) {
       // An always-breaking body can itself be a pure jump. Its explicit
       // zero-or-one-iteration region takes precedence over adapter skipping.
-      for (const header of [block.fallthrough, followPureJumps(this.ir.cfg, block.fallthrough)]) {
+      for (const header of [block.fallthrough, this.numericPrepEntry(block.fallthrough)]) {
         const loop = this.loopsByHeader.get(header)?.find(loop => loop.kind === "numeric-for" &&
           this.ir.cfg.blocks[loop.latch]?.instructions.at(-1)?.a === last.a);
         if (loop) return loop;
@@ -1817,7 +1968,7 @@ class SourceBuilder {
     return locals.length===1&&locals[0]!.startPc===bodyPc&&locals[0]!.endPc===step.pc;
   }
 
-  private noOpenCellsAtPrep(home: number, pc: number, cutoff: number): boolean {
+  private noOpenCellsAtPrep(home: number, pc: number, cutoff: number, exact = false): boolean {
     const cfg=this.ir.cfg, todo=[{id:home,end:pc,closed:Infinity}], seen=new Set<string>();
     let budget=1400;
     while (todo.length) {
@@ -1838,7 +1989,7 @@ class SourceBuilder {
         if (--budget<0) return false;
         if (i.opcode===Opcode.CLOSEUPVALS) closed=Math.min(closed,i.a);
         if (closed<=cutoff) break;
-        if (i.capture?.type===CaptureType.REF && i.capture.source>=cutoff && i.capture.source<closed) return false;
+        if (i.capture?.type===CaptureType.REF && (exact ? i.capture.source===cutoff : i.capture.source>=cutoff) && i.capture.source<closed) return false;
       }
       if (closed>cutoff) for (const id of b.predecessors) todo.push({id,end:Infinity,closed});
     }
@@ -1849,7 +2000,7 @@ class SourceBuilder {
     for (const block of this.ir.cfg.blocks) {
       const last = block.instructions.at(-1);
       if (last?.opcode === Opcode.FORNPREP && block.fallthrough !== undefined &&
-          (block.fallthrough === loop.header || followPureJumps(this.ir.cfg, block.fallthrough) === loop.header) &&
+          (block.fallthrough === loop.header || this.numericPrepEntry(block.fallthrough) === loop.header) &&
           this.ir.cfg.blocks[loop.latch]?.instructions.at(-1)?.a === last.a) {
         return last;
       }
@@ -1985,11 +2136,69 @@ class SourceBuilder {
       ? {nativeIteratorNames: names.map((_,i)=>labels.get(base+3+i))} : {}) };
   }
 
+  private readonly completingNestedLoops = new Map<NaturalLoop, number | undefined>();
+
+  /** The function-return edge is not a repeat's normal exit. If exactly
+   * one edge remains inside an enclosing iterator and advances its latch,
+   * that edge completes the inner loop; keep each true return in its arm. */
+  private completingNestedLoopFollow(loop: NaturalLoop): number | undefined {
+    if (this.completingNestedLoops.has(loop)) return this.completingNestedLoops.get(loop);
+    this.completingNestedLoops.set(loop, undefined);
+    if (loop.kind !== "while" && loop.kind !== "repeat") return;
+    const cfg = this.ir.cfg;
+    const terminal = (id: number): boolean => {
+      const b = cfg.blocks[id];
+      const last = b?.instructions.at(-1);
+      return !!b && !b.unreachable && !b.successors.length && last?.opcode === Opcode.RETURN && last.b === 1 &&
+        b.instructions.slice(0,-1).every(i => i.opcode === Opcode.CLOSEUPVALS || i.opcode === Opcode.NOP);
+    };
+    const plain = (id: number): number => {
+      const seen = new Set<number>();
+      while (!seen.has(id) && seen.size<8) {
+        seen.add(id);
+        const b = cfg.blocks[id];
+        if (!b || b.successors.length!==1 || !b.instructions.every(i =>
+          i.opcode===Opcode.NOP || i.opcode===Opcode.JUMP)) return id;
+        id=b.successors[0]!;
+      }
+      return -1;
+    };
+    const reported = this.ir.structure.loopFollowByLoop.get(loop);
+    if (reported === undefined || !terminal(plain(reported))) return;
+    const inner = new Set(loop.blocks);
+    const parents = this.ir.loops.filter(x =>
+      (x.kind === "numeric-for" || x.kind === "generic-for") &&
+      x.blocks.length > inner.size && loop.blocks.every(id => x.blocks.includes(id)))
+      .sort((a,b) => a.blocks.length - b.blocks.length);
+    const parent = parents[0];
+    if (!parent || parents[1]?.blocks.length === parent.blocks.length) return;
+    const outer = new Set(parent.blocks);
+    const exits = new Set(loop.blocks.flatMap(id => cfg.blocks[id]!.successors
+      .filter(to => !inner.has(to)).map(plain)));
+    const continuing = [...exits].filter(id => !terminal(id));
+    if (exits.size < 2 || !exits.has(plain(reported)) || continuing.length !== 1) return;
+    const [follow] = continuing;
+    if (follow === undefined || !outer.has(follow) || inner.has(follow) || follow === parent.header) return;
+    const seen = new Set<number>(), pending = [follow];
+    while (pending.length && seen.size < 64) {
+      const id = pending.pop()!;
+      if (id === parent.latch) {
+        this.completingNestedLoops.set(loop, follow);
+        return follow;
+      }
+      if (seen.has(id) || !outer.has(id) || inner.has(id) || id === parent.header) continue;
+      seen.add(id);
+      pending.push(...cfg.blocks[id]!.successors);
+    }
+  }
+
   private loopFollow(loop: NaturalLoop): number | undefined {
     const capturedRepeat=this.earlyReturnRepeatShape(loop);
     if(capturedRepeat)return capturedRepeat.follow;
     const terminal = this.terminalGenericFollow(loop);
     if (terminal !== undefined) return terminal;
+    const completingNested = this.completingNestedLoopFollow(loop);
+    if (completingNested !== undefined) return completingNested;
     const structured = this.ir.structure.loopFollowByLoop.get(loop);
     if (structured !== undefined) {
       return structured;
@@ -2319,6 +2528,10 @@ class SourceBuilder {
       if (binding?.name && (binding.forwardRef || name === binding.name))
         statements.push(...this.snapshotRegisterAliases(phi.register, binding.name));
     }
+    // A register can be dead at the join and still own the local read by
+    // a different, live register. That old copy has no phi of its own.
+    // Freeze it outside both arms before either can reuse the owner.
+    statements.push(...this.snapshotBranchOwnerAliases(basic.id, thenId, elseId, join));
     let test = this.conditionFrom(last, true);
     const shared = this.trySharedGuard(basic, join, stop, visited);
     if (shared) test = shared.test;
@@ -3316,6 +3529,11 @@ class SourceBuilder {
       if (this.consumed.has(insn.pc) || isControlOnly(insn.opcode)) {
         continue;
       }
+      // A fixed-result call may be present only for its effects. The
+      // dry-run define does not emit discard statements, so it cannot
+      // represent this instruction in the arm's one surviving value.
+      if (insn.call?.resultCount === 1 && this.useCount(insn.a, insn.pc) === 0 &&
+          !this.usedOutsideBlock(insn.a, insn)) return fail();
       const target = this.writeTargetOf(insn);
       if (insn.defs.includes(t)) {
         const before = new Map(this.env);
@@ -3533,11 +3751,45 @@ class SourceBuilder {
     return statements;
   }
 
+  /** A copied table may survive as scratch for JUMPIF/JUMPIFNOT only.
+   * Prove every path stops reading it before it can observe table identity. */
+  private openListTruthCopy(copy: DecodedInstruction, home: number): boolean {
+    const cfg=this.ir.cfg, reg=copy.a;
+    if(this.referenceCaptureCanReach(reg,copy.pc)&&!this.noOpenCellsAtPrep(home,copy.pc,reg))return false;
+    const todo:Array<[number,number]>=[[home,copy.pc+copy.width]], seen=new Set<string>();
+    let budget=96;
+    while(todo.length){
+      const [id,from]=todo.pop()!, key=`${id}:${from}`;
+      if(seen.has(key))continue;
+      seen.add(key);
+      const block=cfg.blocks[id]!;
+      let killed=false;
+      for(const i of block.instructions){
+        if(i.pc<from)continue;
+        if(--budget<0||isFastCall(i.opcode)||i.opcode===Opcode.FINCONSTRUCT||
+          i.opcode===Opcode.NATIVECALL||i.opcode===Opcode.BREAK||
+          i.opcode===Opcode.CLOSEUPVALS&&i.a<=reg)return false;
+        if(i.uses.includes(reg)&&i.opcode!==Opcode.JUMPIF&&i.opcode!==Opcode.JUMPIFNOT)return false;
+        const open=i.call?.argumentCount==="multret"?i.a+1:
+          i.opcode===Opcode.RETURN&&i.b===0?i.a:i.opcode===Opcode.SETLIST&&i.c===0?i.b:undefined;
+        if(open!==undefined&&open<=reg&&
+          ((this.openTails??=openTailsAt(this.proto.instructions)).get(i.pc)??Infinity)>reg)return false;
+        if(i.defs.includes(reg)&&i.jumpTarget===undefined&&i.call?.resultCount!=="multret"&&
+          !(i.opcode===Opcode.GETVARARGS&&i.b===0)){
+          killed=true;break;
+        }
+      }
+      if(!killed)for(const next of block.successors)todo.push([next,cfg.blocks[next]!.startPc]);
+    }
+    return true;
+  }
+
   /** An already materialized empty table in a simple diamond can be
    * replaced by the arm's completed list only when no operation has
    * observed the original identity, on either path. */
-  private privateOpenListOwner(sink: DecodedInstruction): string | undefined {
-    if (sink.c !== 0 || sink.aux !== 1 || sink.b <= sink.a) return undefined;
+  private privateOpenListOwner(sink: DecodedInstruction, keyed?:DecodedInstruction): string | undefined {
+    const prefix=(sink.aux??1)-1;
+    if (sink.c !== 0 || prefix < 0 || prefix > 24 || sink.b <= sink.a) return undefined;
     const owner = this.env.get(sink.a);
     if (!owner?.name || !owner.pinned || owner.alias || owner.forwardRef || !this.isDeclaredInScope(owner.name)) return undefined;
     const cfg=this.ir.cfg, home=cfg.blockOfPc.get(sink.pc);
@@ -3549,12 +3801,56 @@ class SourceBuilder {
         !this.noOpenCellsAtPrep(home, sink.pc, sink.a))) return undefined;
     const alloc=value.instruction;
     const guard=cfg.blocks[value.block]!;
-    if (guard.successors.length!==2 || !guard.successors.includes(home!)) return undefined;
     const observes=(i:DecodedInstruction)=>i.uses.includes(sink.a)||i.defs.includes(sink.a)||
       (i.call?.argumentCount==="multret" && i.a<sink.a) ||
       (i.call?.resultCount==="multret" && i.a<=sink.a) ||
       (i.opcode===Opcode.GETVARARGS && i.b===0 && i.a<=sink.a) ||
       (i.opcode===Opcode.SETLIST && i.c===0 && i.b<=sink.a);
+    // A plain diamond uses the symmetric proof below; the per-fill
+    // extension must not bypass an observation in either of its arms.
+    const simpleArms=guard.successors.map(id=>cfg.blocks[id]!);
+    const simpleDiamond=!prefix&&!keyed&&simpleArms.length===2&&simpleArms.some(b=>b.id===home)&&
+      simpleArms.every(b=>!b.unreachable&&b.predecessors.length===1&&b.predecessors[0]===guard.id&&
+        b.successors.length===1&&b.successors[0]===simpleArms[0]!.successors[0]);
+    // Scratch guards can split the two fills into more than a diamond.
+    // Replacing the source local here is safe only when *every* incoming
+    // path to this fill still holds the same, empty and unseen allocation.
+    if(!simpleDiamond&&alloc?.opcode===Opcode.NEWTABLE&&alloc.a===sink.a&&home!==guard.id&&
+      this.ir.dominators.dominates(guard.id,home)&&
+      (!this.referenceCaptureCanReach(sink.a,alloc.pc)||this.noOpenCellsAtPrep(guard.id,alloc.pc,sink.a))){
+      const checking=new Set<number>(), proved=new Set<number>();
+      let instructions=0, prefixOwner:DecodedInstruction|undefined;
+      const privatePath=(id:number):boolean=>{
+        if(proved.has(id))return true;
+        const b=cfg.blocks[id]!;
+        if(checking.has(id)||checking.size+proved.size>=(prefix?32:12)||b.unreachable||
+          !this.ir.dominators.dominates(guard.id,id))return false;
+        checking.add(id);
+        for(const i of b.instructions){
+          if(id===guard.id&&i.pc<=alloc.pc)continue;
+          if(id===home&&i.pc>=sink.pc)break;
+          if(++instructions>(prefix?180:100)||isFastCall(i.opcode)||i.opcode===Opcode.CLOSEUPVALS&&i.a<=sink.a)return false;
+          if(i===keyed)continue;
+          if(prefix&&i.opcode===Opcode.SETLIST&&i.a===sink.a&&i.b>sink.a&&i.aux===1&&i.c===prefix+1&&
+            this.ir.dominators.dominates(id,home)){
+            if(prefixOwner&&i!==prefixOwner)return false;
+            prefixOwner=i;
+            continue;
+          }
+          if(observes(i)&&!(i.opcode===Opcode.MOVE&&i.b===sink.a&&i.a!==sink.a&&this.openListTruthCopy(i,id)))
+            return false;
+        }
+        if(id!==guard.id){
+          const prev=b.predecessors.filter(from=>!cfg.blocks[from]!.unreachable);
+          if(!prev.length||!prev.every(privatePath))return false;
+        }
+        checking.delete(id);proved.add(id);
+        return true;
+      };
+      if(privatePath(home)&&proved.has(guard.id)&&(!prefix||prefixOwner))return owner.name;
+    }
+    if (prefix||keyed) return undefined;
+    if (guard.successors.length!==2 || !guard.successors.includes(home)) return undefined;
     if (alloc) {
       if (alloc.opcode !== Opcode.NEWTABLE || alloc.a !== sink.a ||
           guard.instructions.some(i => i.pc > alloc.pc && observes(i))) return undefined;
@@ -3612,12 +3908,18 @@ class SourceBuilder {
   }
 
   private readonly openRecordLanes = new Map<number, ReadonlySet<number> | undefined>();
+  private readonly openVarargRecordSinks = new Set<number>();
 
   /** Scalar selections can appear both in record keys and in the initial
    * array values. When all stores address a private fresh table, preserve
    * that one construction through the common open SETLIST. No operation
    * before the sink may escape or otherwise observe that table. */
+  private readonly peerOpenRecordLanes = new Map<number, ReadonlySet<number> | undefined>();
   private openRecordConstruction(table: PendingTable): ReadonlySet<number> | undefined {
+    return this.privateOpenRecordConstruction(table)??this.peerOpenRecordConstruction(table);
+  }
+
+  private privateOpenRecordConstruction(table: PendingTable): ReadonlySet<number> | undefined {
     if (this.openRecordLanes.has(table.startPc)) return this.openRecordLanes.get(table.startPc);
     this.openRecordLanes.set(table.startPc, undefined);
     const reg=table.register,cfg=this.ir.cfg,originId=cfg.blockOfPc.get(table.startPc);
@@ -3641,7 +3943,8 @@ class SourceBuilder {
         op.operands.every(x=>x.pred>=0&&scalar(x.value,strings,next));
     };
     const blocks=new Set<number>(),stores=new Set<number>(), pending=[originId];
-    let sink:number|undefined, instructions=0;
+    const recordWrites: Array<{block:number;pc:number;scalar:boolean}> = [];
+    let sink:number|undefined, instructions=0, backwards=false, varargSink:DecodedInstruction|undefined;
     while(pending.length){
       const id=pending.pop()!;
       if(blocks.has(id))continue;
@@ -3656,20 +3959,134 @@ class SourceBuilder {
         if(++instructions>85)return;
         if(i.opcode===Opcode.SETLIST&&i.a===reg){
           const producer=b.instructions[n-1];
-          if(i.c!==0||i.aux!==1||i.b<=reg||producer?.call?.resultCount!=="multret"||
-             producer.a<i.b||sink!==undefined&&sink!==id)return;
-          const after=b.instructions.slice(n+1).find(x=>x.uses.includes(reg)||x.defs.includes(reg));
-          if (!after || after.defs.includes(reg) || [Opcode.SETTABLE,Opcode.SETTABLEKS,Opcode.SETTABLEN,
-            Opcode.SETUDATAKS,Opcode.SETLIST].includes(after.opcode)) return;
+          const vararg=producer?.opcode===Opcode.GETVARARGS&&producer.b===0;
+          if(i.c!==0||i.aux!==1||i.b<=reg||!vararg&&producer?.call?.resultCount!=="multret"||
+             !producer||producer.a<i.b||sink!==undefined&&sink!==id)return;
+          if(vararg){
+            // A dynamic key can throw. Require the write immediately
+            // before the inert vararg producer; otherwise sinking it into
+            // the literal could move its failure past intervening work.
+            if(producer.a!==i.b||b.instructions[n-2]?.opcode!==Opcode.SETTABLE)return;
+            varargSink=i;
+          }else{
+            const after=b.instructions.slice(n+1).find(x=>x.uses.includes(reg)||x.defs.includes(reg));
+            if (!after || after.defs.includes(reg) || [Opcode.SETTABLE,Opcode.SETTABLEKS,Opcode.SETTABLEN,
+              Opcode.SETUDATAKS,Opcode.SETLIST].includes(after.opcode)) return;
+          }
           sink=id; foundSink=true; break;
         }
         if(i.defs.includes(reg)||i.call?.argumentCount==="multret"&&i.a<reg||
            i.call?.resultCount==="multret"&&i.a<=reg||i.opcode===Opcode.GETVARARGS&&i.b===0&&i.a<=reg||
            i.opcode===Opcode.SETLIST&&i.c===0&&i.b<=reg) return;
         if(!i.uses.includes(reg))continue;
-        if(i.opcode!==Opcode.SETTABLE||i.b!==reg||i.a===reg||i.c===reg||
-           !scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.a}`),false)||
-           !scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.c}`),true))return;
+        if(i.opcode!==Opcode.SETTABLE||i.b!==reg||i.a===reg||i.c===reg)return;
+        recordWrites.push({block:id,pc:i.pc,scalar:scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.a}`),false)&&
+          scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.c}`),true)});
+        stores.add(id);
+      }
+      if(foundSink)continue;
+      if(!b.successors.length)return;
+      backwards ||= b.successors.some(to=>cfg.blocks[to]!.startPc<=b.startPc);
+      if(b.successors.length===2&&
+        ![Opcode.JUMPIF,Opcode.JUMPIFNOT].includes(b.instructions.at(-1)!.opcode))return;
+      pending.push(...b.successors);
+    }
+    if(sink===undefined||!this.ir.postDominators.postDominates(sink,originId))return;
+    // Some mixed constructors compute a key along different branches,
+    // then write exactly one shared field before appending varargs. The
+    // private table is not needed by any branch while computing that key.
+    const privateVararg=varargSink!==undefined&&recordWrites.length===1&&recordWrites[0]!.block===sink&&
+      recordWrites[0]!.pc===varargSink.pc-2;
+    if(!privateVararg&&(backwards||varargSink||stores.size<2||recordWrites.some(write=>!write.scalar)))return;
+    if(privateVararg&&backwards){
+      // A shuffled edge may go back in PC order without forming a loop.
+      // Before moving a private allocation, verify the actual strict DAG
+      // that ends at SETLIST; never elide a repeated construction.
+      const incoming=new Map([...blocks].map(id=>[id,0]));
+      for(const id of blocks)if(id!==sink)
+        for(const dest of cfg.blocks[id]!.successors)incoming.set(dest,(incoming.get(dest)??0)+1);
+      const ready=[...incoming].flatMap(([id,n])=>n===0?[id]:[]);
+      let visited=0;
+      while(ready.length){
+        const id=ready.pop()!;visited++;
+        if(id===sink)continue;
+        for(const dest of cfg.blocks[id]!.successors){
+          const n=incoming.get(dest)!-1;
+          if(n===0)ready.push(dest);
+          incoming.set(dest,n);
+        }
+      }
+      if(visited!==blocks.size)return;
+    }
+    for(const id of blocks){
+      const b=cfg.blocks[id]!;
+      if(id!==originId&&b.predecessors.some(from=>!cfg.blocks[from]!.unreachable&&!blocks.has(from)))return;
+      if(!privateVararg&&!this.ir.dominators.dominates(id,sink)&&
+          (stores.has(id)||b.instructions.some(i=>![Opcode.LOADN,Opcode.LOADK,Opcode.LOADKX,Opcode.LOADB,
+            Opcode.LOADNIL,Opcode.MOVE,Opcode.NOP,Opcode.JUMP].includes(i.opcode))))return;
+    }
+    if(privateVararg)this.openVarargRecordSinks.add(varargSink!.pc);
+    blocks.delete(sink);
+    this.openRecordLanes.set(table.startPc,blocks);
+    return blocks;
+  }
+
+  private peerOpenRecordConstruction(table: PendingTable): ReadonlySet<number> | undefined {
+    if (this.peerOpenRecordLanes.has(table.startPc)) return this.peerOpenRecordLanes.get(table.startPc);
+    this.peerOpenRecordLanes.set(table.startPc, undefined);
+    const reg=table.register,cfg=this.ir.cfg,originId=cfg.blockOfPc.get(table.startPc);
+    if(originId===undefined)return;
+    const origin=cfg.blocks[originId]!;
+    const allocation=origin.instructions.find(i=>i.pc===table.startPc);
+    if(allocation?.opcode!==Opcode.NEWTABLE||!allocation.b||origin.successors.length!==2||
+       this.referenceCaptureCanReach(reg,allocation.pc)&&!this.noOpenCellsAtPrep(originId,allocation.pc,reg))return;
+    const scalar=(id:number|undefined,strings:boolean,seen=new Set<number>()):boolean=>{
+      if(id===undefined||seen.has(id)||seen.size>=8)return false;
+      const op=this.ir.ssa.values[id]?.op;
+      if(op?.kind==="constant"){
+        const c=this.proto.constants[op.constantIndex];
+        return c?.kind==="string" || !strings&&
+          (c?.kind==="number"||c?.kind==="integer"||c?.kind==="boolean"||c?.kind==="nil");
+      }
+      if(op?.kind==="immediate")return !strings;
+      const next=new Set(seen); next.add(id);
+      if(op?.kind==="move")return scalar(op.source,strings,next);
+      return op?.kind==="phi"&&op.operands.length>=2&&op.operands.length<=4&&
+        op.operands.every(x=>x.pred>=0&&scalar(x.value,strings,next));
+    };
+    const blocks=new Set<number>(),stores=new Set<number>(), pending=[originId];
+    let sink:number|undefined, instructions=0, varargTail=false, nonScalarStore=false;
+    while(pending.length){
+      const id=pending.pop()!;
+      if(blocks.has(id))continue;
+      if(blocks.size>=10)return;
+      const b=cfg.blocks[id]!;
+      if(b.unreachable||!this.ir.dominators.dominates(originId,id))return;
+      blocks.add(id);
+      let foundSink=false;
+      for(let n=0;n<b.instructions.length;n++){
+        const i=b.instructions[n]!;
+        if(id===originId&&i.pc<=table.startPc)continue;
+        if(++instructions>85)return;
+        if(i.opcode===Opcode.SETLIST&&i.a===reg){
+          const producer=b.instructions[n-1];
+          const vararg=producer?.opcode===Opcode.GETVARARGS&&producer.b===0&&producer.a===i.b;
+          if(i.c!==0||i.aux!==1||i.b<=reg||
+             (!vararg&&(producer?.call?.resultCount!=="multret"||producer.a<i.b))||
+             sink!==undefined&&sink!==id)return;
+          const after=b.instructions.slice(n+1).find(x=>x.uses.includes(reg)||x.defs.includes(reg));
+          if (!after || after.defs.includes(reg) || [Opcode.SETTABLE,Opcode.SETTABLEKS,Opcode.SETTABLEN,
+            Opcode.SETUDATAKS,Opcode.SETLIST].includes(after.opcode)) return;
+          if(vararg&&(after!==b.instructions[n+1]||after.opcode!==Opcode.RETURN||after.a!==reg||after.b!==2))return;
+          sink=id; varargTail=vararg; foundSink=true; break;
+        }
+        if(i.defs.includes(reg)||i.call?.argumentCount==="multret"&&i.a<reg||
+           i.call?.resultCount==="multret"&&i.a<=reg||i.opcode===Opcode.GETVARARGS&&i.b===0&&i.a<=reg||
+           i.opcode===Opcode.SETLIST&&i.c===0&&i.b<=reg) return;
+        if(!i.uses.includes(reg))continue;
+        if(i.opcode!==Opcode.SETTABLE||i.b!==reg||i.a===reg||i.c===reg)return;
+        if(!scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.a}`),false)||
+           !scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.c}`),true))nonScalarStore=true;
         stores.add(id);
       }
       if(foundSink)continue;
@@ -3678,16 +4095,20 @@ class SourceBuilder {
         ![Opcode.JUMPIF,Opcode.JUMPIFNOT].includes(b.instructions.at(-1)!.opcode))return;
       pending.push(...b.successors);
     }
-    if(sink===undefined||stores.size<2||!this.ir.postDominators.postDominates(sink,originId))return;
+    if(sink===undefined||!this.ir.postDominators.postDominates(sink,originId))return;
+    // For a vararg constructor, ordinary calls/reads can produce the
+    // keyed fields on either branch while the table stays private and empty.
+    // Only the common sink may actually add fields in this case.
+    if(varargTail ? stores.size!==1||!stores.has(sink) : stores.size<2||nonScalarStore)return;
     for(const id of blocks){
       const b=cfg.blocks[id]!;
       if(id!==originId&&b.predecessors.some(from=>!cfg.blocks[from]!.unreachable&&!blocks.has(from)))return;
       if(!this.ir.dominators.dominates(id,sink)&&
-          (stores.has(id)||b.instructions.some(i=>![Opcode.LOADN,Opcode.LOADK,Opcode.LOADKX,Opcode.LOADB,
+          (stores.has(id)||!varargTail&&b.instructions.some(i=>![Opcode.LOADN,Opcode.LOADK,Opcode.LOADKX,Opcode.LOADB,
             Opcode.LOADNIL,Opcode.MOVE,Opcode.NOP,Opcode.JUMP].includes(i.opcode))))return;
     }
     blocks.delete(sink);
-    this.openRecordLanes.set(table.startPc,blocks);
+    this.peerOpenRecordLanes.set(table.startPc,blocks);
     return blocks;
   }
 
@@ -4024,6 +4445,29 @@ class SourceBuilder {
     return length;
   }
 
+  private privateVarargRecordSuffix(basic:BasicBlock,index:number):Statement[]|undefined {
+    const [store,producer,sink]=basic.instructions.slice(index,index+3);
+    const keyedProducer=basic.instructions[index-1], keyedArgs=basic.instructions[index-2];
+    // The keyed value reads the same varargs. Require its own pack to be
+    // adjacent too: a join may otherwise have materialized it as a scalar.
+    if(!store||store.opcode!==Opcode.SETTABLE||keyedProducer?.call?.argumentCount!=="multret"||
+      keyedProducer.call.resultCount!==1||keyedProducer.a!==store.a||
+      keyedArgs?.opcode!==Opcode.GETVARARGS||keyedArgs.b!==0||keyedArgs.a<=keyedProducer.a||
+      this.consumed.has(keyedArgs.pc)||this.consumed.has(keyedProducer.pc)||
+      producer?.opcode!==Opcode.GETVARARGS||
+      producer.b!==0||sink?.opcode!==Opcode.SETLIST||sink.c!==0||sink.aux!==1||
+      sink.a!==store.b||producer.a!==sink.b||store.a===sink.a||store.c===sink.a||
+      this.pendingStack.length||this.openPacks.size||this.consumed.has(producer.pc)||
+      this.consumed.has(sink.pc)||this.terminalVarargProducers.has(producer.pc)||
+      !this.isPackForwarded(producer.a,producer.pc))return;
+    const owner=this.privateOpenListOwner(sink,store);
+    if(!owner)return;
+    const key=this.readRegister(store.c,store),value=singleValue(this.readRegister(store.a,store));
+    const produced=this.interpret(producer);
+    const fields:TableField[]=[{key,value},{list:true,value:this.readRegister(sink.b,sink)}];
+    return [...produced.statements,{kind:"assign",targets:[ident(owner)],values:[{kind:"table",fields}]}];
+  }
+
   private emitStraight(basic: BasicBlock): Statement[] {
     this.localFactories.clear();
     const statements: Statement[] = [];
@@ -4033,6 +4477,10 @@ class SourceBuilder {
       if (repeated) { index += repeated - 1; continue; }
       if (this.consumed.has(insn.pc) || isControlOnly(insn.opcode)) {
         continue;
+      }
+      if(insn.opcode===Opcode.SETTABLE){
+        const suffix=this.privateVarargRecordSuffix(basic,index);
+        if(suffix){statements.push(...suffix);index+=2;continue;}
       }
       if (insn.opcode === Opcode.RETURN) {
         // Unobserved constructors still allocate and evaluate their fields.
@@ -4145,7 +4593,7 @@ class SourceBuilder {
       case Opcode.SETUPVAL:
         statements.push({
           kind: "assign",
-          targets: [ident(this.upvalueName(insn.b))],
+          targets: [this.upvalueUse(ident(this.upvalueName(insn.b)), insn.b)],
           values: [this.readRegister(insn.a, insn)],
         });
         break;
@@ -4357,6 +4805,7 @@ class SourceBuilder {
               this.addField(pendingTable, field);
             }
           }
+          if(this.openVarargRecordSinks.has(insn.pc))statements.push(...this.flushPending(pendingTable));
           return { statements };
         }
         if (insn.c !== 0) {
@@ -4371,8 +4820,15 @@ class SourceBuilder {
           });
           break;
         }
-        const replacement: Expression={kind:"table",fields:normalizeArrayFields(fields)};
         const owner=this.privateOpenListOwner(insn);
+        if(owner&&startIndex>1){
+          const prefix=Array.from({length:startIndex-1},(_,i):TableField=>{
+            const key=lit(i+1);
+            return {list:true,key,value:{kind:"index",table:ident(owner),key}};
+          });
+          fields.unshift(...prefix);
+        }
+        const replacement: Expression={kind:"table",fields:normalizeArrayFields(fields)};
         if(owner) statements.push({kind:"assign",targets:[ident(owner)],values:[replacement]});
         else statements.push(...this.define(insn.a,replacement,insn,true));
         break;
@@ -4710,7 +5166,11 @@ class SourceBuilder {
     let hasFreshSnapshot = false;
     const freshStatements: Statement[] = [];
     const mergedLocals = new Set(this.phiNames.values());
-    for (const cap of captures) {
+    const stableRootClosure = this.proto === this.mainProto && insn.opcode === Opcode.NEWCLOSURE;
+    const scalarCaptureTypes = stableRootClosure
+      ? nativeUpvalueTypes(normalizationSource(child), this.module.typesVersion) : undefined;
+    const sharesReferenceCell = captures.some(item => item.capture?.type === CaptureType.REF && item.capture.source !== insn.a);
+    for (const [captureIndex, cap] of captures.entries()) {
       const source = cap.capture?.source ?? -1;
       const pending = this.pendingOf(source);
       if (pending && !pending.flushed) {
@@ -4741,7 +5201,19 @@ class SourceBuilder {
         const freshSnapshot = !hasFreshSnapshot && binding && (cacheMiss ||
           (!runtimeValue && repeated && insn.opcode === Opcode.NEWCLOSURE &&
           (Boolean(chunkLoop && binding.name && this.scopeStack[0]?.has(binding.name) && !binding.forwardRef && !mergedLocals.has(binding.name)) || binding.expression.kind === "literal" || !binding.pinned || !binding.name || !this.isDeclaredInScope(binding.name))));
-        if (binding && !valueSnapshots.has(source) && (freshSnapshot ||
+        // Preserve a proven scalar CAPTURE VAL as a lexical constant when
+        // another original reference cell already prevents sharing. Unlike
+        // the freshness snapshot this declaration must not turn into REF.
+        const lexicalNumericCapture = binding?.expression.kind === "literal" &&
+          typeof binding.expression.value === "number" && Number.isFinite(binding.expression.value) &&
+          !chunkLoop && sharesReferenceCell && scalarCaptureTypes?.[captureIndex] === 2;
+        // A stripped O0 LOADNIL can remain a genuine captured lexical
+        // slot. Substituting a literal loses that slot even though runtime
+        // equality is unchanged. Only preserve the native read case.
+        const lexicalNilCapture = binding?.expression.kind === "literal" && binding.expression.value === null &&
+          !chunkLoop && scalarCaptureTypes?.[captureIndex] === 15 &&
+          child.instructions.some(op=>op.opcode===Opcode.GETUPVAL&&op.b===captureIndex);
+        if (binding && !valueSnapshots.has(source) && (freshSnapshot || lexicalNumericCapture || lexicalNilCapture ||
             (binding.expression.kind !== "literal" &&
             (!binding.pinned || binding.forwardRef || (binding.name && mergedLocals.has(binding.name)))))) {
           const name = this.allocator.reserve((runtimeValue ? nameHint(binding.expression) : undefined) ?? "captured");
@@ -5070,15 +5542,16 @@ class SourceBuilder {
     return depth > 0 && root.kind === "identifier" && this.isDeclaredInScope(root.name);
   }
 
+  private upvalueUse(e: Expression, slot: number): Expression {
+    return e.kind==="identifier"&&this.reconstructionNames.reusableCaptureProtos.has(this.proto.id)
+      ? {...e,nativeUpvalueSlot:{prototypeId:this.proto.id,slot}} : e;
+  }
+
   private upvalueExpr(index: number): Expression {
     const binding = this.captures.get(index);
-    if (binding?.mutable && binding.name) {
-      return ident(binding.name);
-    }
-    if (binding?.expression) {
-      return binding.expression;
-    }
-    return ident(this.upvalueName(index));
+    const e = binding?.mutable && binding.name ? ident(binding.name) :
+      binding?.expression ?? ident(this.upvalueName(index));
+    return this.upvalueUse(e, index);
   }
 
   private upvalueName(index: number): string {
@@ -5491,8 +5964,57 @@ class SourceBuilder {
 
   // -------------------------------------------------------- tables details
 
+  private snapshotBranchOwnerAliases(split:number, first:number, second:number, join:number): Statement[] {
+    const owners=new Map<string,number>(), aliases=new Map<string,Set<number>>();
+    for(const [r,b] of this.env){
+      if(!b.name||b.forwardRef||b.expression.kind!=="identifier"||b.expression.name!==b.name)continue;
+      if(!b.alias){
+        if(!owners.has(b.name))owners.set(b.name,r);
+        else owners.set(b.name,-1); // ambiguous owner; let normal emits handle it
+      } else {
+        const set=aliases.get(b.name)??new Set<number>();
+        set.add(r);aliases.set(b.name,set);
+      }
+    }
+    if(!aliases.size)return [];
+    this.liveness??=computeLiveness(this.ir.cfg);
+    const live=this.liveness.liveIn[join];
+    if(!live)return [];
+    const needs=new Map<number,{name:string;slots:Set<number>}>();
+    for(const [name,slots] of aliases){
+      const register=owners.get(name);
+      if(register===undefined||register<0||live.has(register)||!this.isDeclaredInScope(name))continue;
+      const kept=new Set([...slots].filter(r=>live.has(r)));
+      if(kept.size)needs.set(register,{name,slots:kept});
+    }
+    if(!needs.size)return [];
+    const seen=new Set<number>(), work=[first,second], writes=new Set<number>();
+    for(let n=0;n<work.length;n++){
+      const id=work[n]!;
+      if(id===join||id===split||seen.has(id))continue;
+      if(seen.size>=64)return [];
+      seen.add(id);
+      const arm=this.ir.cfg.blocks[id];
+      if(!arm||arm.unreachable)continue;
+      for(const op of arm.instructions)for(const dest of op.defs){
+        if(!needs.has(dest))continue;
+        // An ordinary scratch definition gets a new local. The hazard is
+        // an inner phi reusing the old owner on just one outer arm.
+        const value=this.ir.ssa.defAt.get(`${id}:${op.pc}:${dest}`);
+        if(value!==undefined&&this.phiInputs.get(value)?.length)writes.add(dest);
+      }
+      work.push(...arm.successors);
+    }
+    const out:Statement[]=[];
+    for(const r of writes){
+      const {name,slots}=needs.get(r)!;
+      out.push(...this.snapshotRegisterAliases(r,name,slots));
+    }
+    return out;
+  }
+
   /** Register copies retain the old value when an SSA binding is assigned. */
-  private snapshotRegisterAliases(register: number, name: string): Statement[] {
+  private snapshotRegisterAliases(register: number, name: string, selected?: ReadonlySet<number>): Statement[] {
     const reads = (value: unknown): boolean => {
       if (!value || typeof value !== "object") return false;
       const node = value as {kind?: string; name?: string};
@@ -5501,7 +6023,7 @@ class SourceBuilder {
       return Object.values(value).some(reads);
     };
     const aliases = [...this.env].filter(([slot, binding]) => slot !== register &&
-      !binding.forwardRef && reads(binding.expression));
+      (!selected||selected.has(slot)) && !binding.forwardRef && reads(binding.expression));
     if (!aliases.length) return [];
     const snapshot = this.allocator.reserve("snapshot");
     this.declareInScope(snapshot);
@@ -5686,7 +6208,8 @@ class SourceBuilder {
       this.readAsDeclaredLocal(register, insn);
     const preserveLookupOrder = this.comparisonLookupOrderNeedsSnapshot(register, insn) ||
       this.captureLookupOrderNeedsSnapshot(register, insn) ||
-      this.lookupAfterMaterializedGuardNeedsSnapshot(register, insn);
+      this.lookupAfterMaterializedGuardNeedsSnapshot(register, insn) ||
+      this.callBeforeForwardedRefRead(register, insn);
     const pin =
       preserveLookupOrder ||
       forceLocal ||
@@ -5705,7 +6228,7 @@ class SourceBuilder {
         expression.kind === "identifier" &&
         expression.name === preferred &&
         !forceLocal &&
-        !(insn.opcode === Opcode.MOVE && this.env.get(insn.b)?.forwardRef) &&
+        !this.moveReadsOpenCell(insn) &&
         !debug &&
         phi === undefined &&
         !refCaptured &&
@@ -5804,6 +6327,26 @@ class SourceBuilder {
     return false;
   }
 
+  /** A MOVE from an open REF cell is frozen if it is forwarded by another
+   * MOVE. That local is emitted immediately: a pending call may mutate the
+   * cell, so its result must be materialized before the snapshot. */
+  private callBeforeForwardedRefRead(register: number, definition: DecodedInstruction): boolean {
+    if (definition.call?.resultCount !== 1) return false;
+    const home = this.ir.cfg.blockOfPc.get(definition.pc);
+    if (home === undefined) return false;
+    const code = this.ir.cfg.blocks[home]!.instructions;
+    const first = firstInstructionAtOrAfter(code, definition.pc + 1);
+    for (let i = first; i < code.length && i < first + 16; i++) {
+      const copy = code[i]!;
+      if (isFastCall(copy.opcode)) continue;
+      if (copy.uses.includes(register) || copy.defs.includes(register) || copy.call) return false;
+      if (copy.a === copy.b || !this.moveReadsOpenCell(copy)) continue;
+      const forward = code[i + 1];
+      if (forward?.opcode === Opcode.MOVE && forward.b === copy.a && forward.a !== copy.a) return true;
+    }
+    return false;
+  }
+
   /** Don't sink a fixed-result call into a condition after the VM's
    * later lookup of the containing call's callee. A later call in this
    * same block already materializes the first call and may be a valid
@@ -5841,7 +6384,7 @@ class SourceBuilder {
     const right = code[at-2], left = code[at-1], prefix = code[at-3];
     const lookup = (x: DecodedInstruction | undefined, result: number): boolean => !!x && x.a===result &&
       (x.opcode===Opcode.GETIMPORT || x.opcode===Opcode.GETGLOBAL || x.opcode===Opcode.GETTABLEKS ||
-       x.opcode===Opcode.GETTABLEN || x.opcode===Opcode.GETTABLE);
+       x.opcode===Opcode.GETTABLEN || x.opcode===Opcode.GETTABLE || x.opcode===Opcode.GETUPVAL);
     if (lookup(right,insn.aux) && lookup(left,insn.a)) return !left!.uses.includes(insn.aux);
     // O0 lowers an import to a root read and a property read. Those two
     // instructions are also consecutive and write/consume the same slot.
@@ -5901,9 +6444,22 @@ class SourceBuilder {
     return false;
   }
 
+  /** A merged register value may lose its assignable REF marker even
+   * though callbacks on a reaching path still own the lexical cell. Take
+   * copies at the native read, but don't grant the register write ownership. */
+  private moveReadsOpenCell(insn: DecodedInstruction): boolean {
+    if (insn.opcode !== Opcode.MOVE) return false;
+    const b = this.env.get(insn.b);
+    if (b?.forwardRef) return true;
+    if (!b?.pinned || b.alias || !b.name || !this.refCells.has(b.name) ||
+        !this.isDeclaredInScope(b.name)) return false;
+    const home = this.ir.cfg.blockOfPc.get(insn.pc);
+    return home !== undefined && !this.noOpenCellsAtPrep(home, insn.pc, insn.b, true);
+  }
+
   /** Keep evaluation before statements that cannot become part of its consumer. */
   private crossesStatementBeforeUse(register: number, definition: DecodedInstruction, expression?: Expression): boolean {
-    const copiedCell = (definition.opcode === Opcode.MOVE && this.env.get(definition.b)?.forwardRef) ||
+    const copiedCell = this.moveReadsOpenCell(definition) ||
       (definition.opcode === Opcode.GETUPVAL && this.captures.get(definition.b)?.mutable);
     const dependencies = new Set<string>();
     const deferredEffect = effectOf(definition);
@@ -6071,46 +6627,61 @@ class SourceBuilder {
     const cached = this.definitionUses.get(key);
     if (cached) return cached;
     const home = this.ir.cfg.blockOfPc.get(fromPc);
-    const readers = new Set<number>();
     let count = 0;
     let outsideBlock = false;
-    if (home !== undefined) {
-      const pending: Array<{id: number; after: number}> = [{id: home, after: fromPc}];
-      const visited = new Set<string>();
+    const start = home === undefined ? undefined : this.ir.cfg.blocks[home];
+    if (home !== undefined && start && !start.unreachable) {
+      const suffix = this.scanRegisterUse(register, start.instructions, fromPc + 1);
+      count = suffix.count;
+      const pending = suffix.firstWrite === Infinity ? [...start.successors] : [];
+      const visited = new Set<number>();
+      const byBlock = this.blockRegisterUses.get(register) ?? new Map<number, BlockRegisterUse>();
+      this.blockRegisterUses.set(register, byBlock);
       while (pending.length) {
-        const {id, after} = pending.pop()!;
-        const visit = `${id}:${after}`;
-        if (visited.has(visit)) continue;
-        visited.add(visit);
+        const id = pending.pop()!;
+        if (visited.has(id)) continue;
+        visited.add(id);
         const basic = this.ir.cfg.blocks[id];
         if (!basic || basic.unreachable) continue;
-        let overwritten = false;
-        for (let i = firstInstructionAtOrAfter(basic.instructions, after + 1); i < basic.instructions.length; i++) {
-          const insn = basic.instructions[i]!;
-          // A known open CALL already records its prefix and tail. Unknown
-          // dynamic tops retain the existing conservative register fallback.
-          const reads = (insn.uses.includes(register) && !isFakeUse(insn.opcode)) ||
-            this.atFixedOpenArgument(insn, register) ||
-            ((insn.opcode === Opcode.CALL || insn.opcode === Opcode.CALLFB) &&
-              insn.b === 0 && !insn.uses.some(slot => slot > insn.a) && register >= insn.a + 1);
-          if (reads) {
-            if (!readers.has(insn.pc)) {
-              readers.add(insn.pc);
-              // One consumer can read the same stored value several times
-              // (ADD R0 R0 R0 or SETTABLE R0 R0 R0). Count those operands,
-              // while a join reaching this PC again still counts it once.
-              count += Math.max(1, insn.uses.filter(slot => slot === register).length);
-            }
-            if (id !== home) outsideBlock = true;
-          }
-          if (insn.defs.includes(register)) { overwritten = true; break; }
+        let use = byBlock.get(id);
+        if (!use) {
+          use = this.scanRegisterUse(register, basic.instructions, 0);
+          byBlock.set(id, use);
         }
-        if (!overwritten) pending.push(...basic.successors.map(id => ({id, after: -1})));
+        // A revisited home starts at its head, not after the definition.
+        // If its first write is after the original starting PC, this full
+        // traversal also sees each consumer already counted in the suffix.
+        count += use.count - (id === home && use.firstWrite > fromPc ? suffix.count : 0);
+        if (id !== home && use.count > 0) outsideBlock = true;
+        if (use.firstWrite === Infinity) {
+          for (const next of basic.successors) pending.push(next);
+        }
       }
     }
     const result = {count, outsideBlock};
     this.definitionUses.set(key, result);
     return result;
+  }
+
+  private scanRegisterUse(
+    register: number, instructions: readonly DecodedInstruction[], startPc: number,
+  ): BlockRegisterUse {
+    let count = 0;
+    for (let i = firstInstructionAtOrAfter(instructions, startPc); i < instructions.length; i++) {
+      const insn = instructions[i]!;
+      const reads = (insn.uses.includes(register) && !isFakeUse(insn.opcode)) ||
+        this.atFixedOpenArgument(insn, register) ||
+        ((insn.opcode === Opcode.CALL || insn.opcode === Opcode.CALLFB) &&
+          insn.b === 0 && !insn.uses.some(slot => slot > insn.a) && register >= insn.a + 1);
+      if (reads) {
+        // Count the operand multiplicity before an instruction overwrites it.
+        let operands = 0;
+        for (const slot of insn.uses) if (slot === register) operands++;
+        count += Math.max(1, operands);
+      }
+      if (insn.defs.includes(register)) return {count, firstWrite: insn.pc};
+    }
+    return {count, firstWrite: Infinity};
   }
 
   private phiBinding(register: number, insn: DecodedInstruction, declarationPc?: number): string | undefined {
@@ -6362,6 +6933,23 @@ class SourceBuilder {
 
   // -------------------------------------------------------------- conditions
 
+  private foldedThresholdCandidate?: boolean;
+
+  private supportsFoldedThresholds():boolean {
+    if (this.foldedThresholdCandidate!==undefined) return this.foldedThresholdCandidate;
+    if (!this.proto.upvalueNames.length) return this.foldedThresholdCandidate=false;
+    const raw=normalizationSource(this.proto);
+    const tags=nativeUpvalueTypes(raw,this.module.typesVersion);
+    const possible=new Set<number>();
+    tags?.forEach((tag,index)=>{if (tag===2&&raw.upvalueNames[index]) possible.add(index);});
+    if (!possible.size) return this.foldedThresholdCandidate=false;
+    for (const i of raw.instructions) {
+      if (i.opcode===Opcode.GETUPVAL||i.opcode===Opcode.SETUPVAL) possible.delete(i.b);
+      if (i.capture?.type===CaptureType.UPVAL) possible.delete(i.capture.source);
+    }
+    return this.foldedThresholdCandidate=possible.size>0;
+  }
+
   private conditionFrom(insn: DecodedInstruction, invert: boolean): Expression {
     let test: Expression;
     switch (insn.opcode) {
@@ -6380,12 +6968,25 @@ class SourceBuilder {
       case Opcode.JUMPIFNOTLE:
         const relation = compareOp(insn.opcode);
         const reversed = this.nativeRelationReadsReversed(insn);
+        const ordered = relation === "<" || relation === "<=";
+        const operand = (register:number): Expression => {
+          const expression = this.readRegister(register,insn);
+          if (!ordered||expression.kind!=="literal"||
+              typeof expression.value!=="number"||!Number.isFinite(expression.value)||!this.supportsFoldedThresholds()) return expression;
+          const value=this.closureEffects.root(this.closureEffects.valueAt(insn,register));
+          const definition=value===undefined?undefined:this.ir.ssa.values[value];
+          const origin=definition?.instruction;
+          if (!origin||origin.a!==register||definition.block!==this.ir.cfg.blockOfPc.get(insn.pc)||
+              (origin.opcode!==Opcode.LOADN&&origin.opcode!==Opcode.LOADK&&origin.opcode!==Opcode.LOADKX)) return expression;
+          return {...expression,nativeNumericThresholdSite:{ownerProtoId:this.proto.id,pc:insn.originalPc??insn.pc,
+            register,loadPc:origin.originalPc??origin.pc}};
+        };
         test = {
           kind: "binary",
           op: reversed ? (relation === "<" ? ">" : ">=") : relation,
           ...(reversed ? {nativeReadOrder:true} : {}),
-          left: this.readRegister(reversed ? insn.aux! : insn.a, insn),
-          right: this.readRegister(reversed ? insn.a : (insn.aux ?? 0), insn),
+          left: operand(reversed ? insn.aux! : insn.a),
+          right: operand(reversed ? insn.a : (insn.aux ?? 0)),
         };
         if (
           insn.opcode === Opcode.JUMPIFNOTEQ ||
@@ -6413,17 +7014,21 @@ class SourceBuilder {
         }
         break;
       case Opcode.JUMPXEQKN:
-      case Opcode.JUMPXEQKS:
+      case Opcode.JUMPXEQKS: {
+        const right = this.constantExpr((insn.aux ?? 0) & 0xffffff);
         test = {
           kind: "binary",
           op: "==",
           left: this.readRegister(insn.a, insn),
-          right: this.constantExpr((insn.aux ?? 0) & 0xffffff),
+          right: insn.opcode === Opcode.JUMPXEQKN && right.kind === "literal"
+            ? { ...right, nativeNumberTestSite:{ownerProtoId:this.proto.id,pc:insn.originalPc??insn.pc} }
+            : right,
         };
         if (((insn.aux ?? 0) >>> 31) !== 0) {
           invert = !invert;
         }
         break;
+      }
       default:
         test = this.readRegister(insn.a, insn);
     }

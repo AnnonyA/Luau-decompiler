@@ -16,6 +16,7 @@ interface NativeLocalType {
 interface NativeTypes {
   formals: Uint8Array;
   hasLiveTypeRecords: boolean;
+  upvalues?: Uint8Array;
   locals?: NativeLocalType[];
 }
 
@@ -40,6 +41,7 @@ function nativeTypes(proto: Prototype, version: number): NativeTypes|undefined {
       (upvals && upvals !== proto.numUpvalues) ||
       cursor + size + upvals + locals * 4 > bytes.length) return;
   const formals = bytes.subarray(cursor,cursor+size);
+  const upvalues = bytes.subarray(cursor+size,cursor+size+upvals);
   cursor += size + upvals;
   const ranges: NativeLocalType[] = [];
   for (let i=0;i<locals;i++) {
@@ -49,7 +51,11 @@ function nativeTypes(proto: Prototype, version: number): NativeTypes|undefined {
     ranges.push({tag,register:reg,start,end:start+length});
   }
   if (cursor !== bytes.length) return;
-  return {formals,hasLiveTypeRecords:upvals+locals>0,locals:ranges};
+  return {formals,hasLiveTypeRecords:upvals+locals>0,upvalues,locals:ranges};
+}
+
+export function nativeUpvalueTypes(proto: Prototype, version: number): Uint8Array | undefined {
+  return nativeTypes(proto, version)?.upvalues;
 }
 
 /** Function type payloads describe formal slots, not source alias spellings,
@@ -139,7 +145,20 @@ export function annotateNativeFormals(ast: Chunk, module: BytecodeModule, raw = 
     if (node.kind === 'function-expr' || node.kind === 'function-decl') {
       const evidence = hintsAt(node);
       const hints = evidence?.hints;
-      const offset = node.kind === 'function-decl' && node.name.includes(':') ? 1 : 0;
+      let offset = node.kind === 'function-decl' && node.name.includes(':') ? 1 : 0;
+      const receiverType = hints?.[0];
+      // Luau's colon syntax cannot spell an annotated receiver. Keep the
+      // existing self binding and slot, but use the equivalent dotted form if
+      // the exact creation site proves a nondefault receiver tag. The VM's
+      // compiler already supplies the table tag for a native colon receiver.
+      if (node.kind === 'function-decl' && !node.local && offset === 1 &&
+          hints?.length === node.params.length + 1 && receiverType && receiverType !== 'any' && receiverType !== '{ [any]: any }' &&
+          !node.params.includes('self')) {
+        node.name = node.name.replace(':', '.');
+        node.params = ['self', ...node.params];
+        node.paramTypes = [receiverType, ...(node.paramTypes ?? [])];
+        offset = 0;
+      }
       if (evidence?.absent && hints?.length === node.params.length+offset) {
         delete node.paramTypes;
       } else if (hints?.length === node.params.length+offset) {
@@ -163,7 +182,7 @@ export function annotateNativeFormals(ast: Chunk, module: BytecodeModule, raw = 
 /** Preserve native type tags for captured locals and omit inferred
  * annotations that contradict an explicit any tag. Match writer provenance in raw (not laid-out)
  * bytecode; a name can be shadowed and a register can have many lifetimes. */
-export function preserveNativeCapturedLocals(ast: Chunk, module: BytecodeModule): void {
+export function preserveNativeCapturedLocals(ast: Chunk, module: BytecodeModule, normalized = module): void {
   const ranges = new Map<number, Map<number,NativeLocalType[]>>();
   for (const p of module.prototypes) {
     const locals = nativeTypes(p,module.typesVersion)?.locals;
@@ -187,6 +206,20 @@ export function preserveNativeCapturedLocals(ast: Chunk, module: BytecodeModule)
     if(found) found.add(binding.declarationIndex);
     else captured.set(binding.declaration,new Set([binding.declarationIndex]));
   }
+  const callResultOwner = (value: LocalDeclaration['values'][number] | undefined) => {
+    if (value?.kind !== 'call' && value?.kind !== 'method-call') return;
+    const site = value.evaluation;
+    if (!site || value.open) return;
+    const laidOut = normalized.prototypes[site.ownerProtoId]?.instructions.find(i => i.pc === site.pc);
+    const origin = laidOut && module.prototypes[site.ownerProtoId]?.instructions
+      .find(i => i.pc === (laidOut.originalPc ?? laidOut.pc));
+    if (laidOut?.opcode !== Opcode.CALL || origin?.opcode !== Opcode.CALL ||
+        origin.c !== 2 || laidOut.c !== 2 || origin.a !== laidOut.a) return;
+    const live = ranges.get(site.ownerProtoId)?.get(origin.a)?.filter(range =>
+      range.start <= origin.pc && origin.pc + origin.width < range.end);
+    if (live?.length !== 1) return;
+    return {prototypeId:site.ownerProtoId, register:origin.a, pc:origin.pc};
+  };
   function visit(value: unknown): void {
     if (!value || typeof value !== 'object') return;
     const node = value as LocalDeclaration;
@@ -196,7 +229,11 @@ export function preserveNativeCapturedLocals(ast: Chunk, module: BytecodeModule)
         const definition = node.slotDefinitions?.[i] ?? (node.names.length===1 ? node.definition : undefined);
         const value = node.names.length === node.values.length ? node.values[i] : undefined;
         const site = value?.kind === 'table' ? value.nativeTableSite : undefined;
-        const owner = definition ?? (site ? {prototypeId:site.ownerProtoId,register:site.register,pc:site.pc} : undefined);
+        // Re-materializing a named initializer can leave only its call
+        // provenance. A fixed scalar result still identifies the native
+        // writer; a variadic or parallel result cannot be mapped this way.
+        const owner = definition ?? (site ? {prototypeId:site.ownerProtoId,register:site.register,pc:site.pc} : undefined)
+          ?? (captured.get(node)?.has(i) ? callResultOwner(value) : undefined);
         if (!owner) continue;
         const matches = ranges.get(owner.prototypeId)?.get(owner.register)
           ?.filter(range=>range.start<=owner.pc && owner.pc<range.end);
@@ -212,7 +249,12 @@ export function preserveNativeCapturedLocals(ast: Chunk, module: BytecodeModule)
             ? lookupRobloxService(value.args[0].value) : undefined;
           const exactSourceSlot = module.prototypes[owner.prototypeId]?.locals.some(local=>
             local.register===owner.register && local.startPc < matches[0]!.end && local.endPc > owner.pc);
-          if (node.types && !(cleanRobloxEnvironment && !exactSourceSlot && service && existing===service)) node.types[i]=undefined;
+          // g1 has no local names, but a captured binding still has its raw
+          // definition and a unique live slot here. A service annotation would
+          // turn the compiler's any capture into userdata at recompile time.
+          const isCaptured = captured.get(node)?.has(i) === true;
+          if (node.types && !(cleanRobloxEnvironment && !exactSourceSlot && !isCaptured && service && existing===service))
+            node.types[i]=undefined;
         } else if (captured.get(node)?.has(i)) {
           const recovered=sourceType(tag);
           if (recovered && (!existing || (!sameStructuralKind(existing,recovered) && (tag&0x7f)!==7))) {

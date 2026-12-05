@@ -1,0 +1,285 @@
+import {execFileSync} from "node:child_process";
+import {mkdtempSync,rmSync,writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {expect,it} from "vitest";
+import {shareNumericFirstEntryPackets} from "../src/decode/NumericFirstEntryPackets.js";
+import {abc,ad,CaptureType,decode,Opcode,proto,sourceOf} from "./helpers.ts";
+
+it.each(["same lookup","different key","retained scratch","extra lookup","ascending"] as const)(
+  "routes only a proved copied first iteration to the actual native step (%s)",variant=>{
+    const words=[
+      ad(Opcode.LOADN,3,1),
+      ad(Opcode.LOADN,5,3),
+      ad(Opcode.LOADN,4,variant==="ascending"?1:-1),
+      ad(Opcode.FORNPREP,3,9), // 3 -> 13
+      abc(Opcode.MOVE,6,0,0),
+      ad(Opcode.JUMPIFNOT,6,4), // 5 -> 10
+      abc(Opcode.GETTABLE,7,1,variant==="different key"?4:5),
+      variant==="extra lookup"?abc(Opcode.GETTABLE,8,1,5):ad(Opcode.JUMPIFNOT,6,2),
+      abc(Opcode.MOVE,8,7,0),
+      ad(Opcode.JUMP,0,1), // 9 -> 11
+      abc(Opcode.GETTABLE,8,1,5),
+      abc(Opcode.SETTABLE,variant==="retained scratch"?7:8,2,5),
+      ad(Opcode.FORNLOOP,3,-3), // 12 -> 10
+      abc(Opcode.RETURN,2,2,0),
+    ];
+    const before=decode(proto({numParams:3,maxStackSize:9,instructions:words})).module.prototypes[0]!;
+    const after=shareNumericFirstEntryPackets(before);
+    if(variant!=="same lookup"){
+      expect(after).toBe(before);
+      return;
+    }
+    expect(after.instructions.find(i=>i.pc===4)).toMatchObject({opcode:Opcode.JUMP,jumpTarget:10});
+    expect([...before.code].filter((op,n)=>op!==after.code[n])).toHaveLength(1);
+    expect(after.instructions.find(i=>i.opcode===Opcode.FORNLOOP)?.jumpTarget).toBe(10);
+  });
+
+it.each(["matched fresh cell","different following guard","different product","missing close"] as const)(
+  "links the initial multiplication inside a generic loop without combining distinct captures (%s)",variant=>{
+    const child=proto({maxStackSize:1,numUpvalues:1,
+      instructions:[abc(Opcode.GETUPVAL,0,0,0),abc(Opcode.RETURN,0,2,0)]});
+    const words:number[]=[], boundaries=new Map<string,number>();
+    const jumps:Array<[number,Opcode,number,string]>=[];
+    const label=(s:string)=>boundaries.set(s,words.length);
+    const jump=(o:Opcode,a:number,to:string,aux?:number)=>{
+      jumps.push([words.length,o,a,to]);words.push(0);if(aux!==undefined)words.push(aux);
+    };
+    jump(Opcode.FORGPREP,0,"outerLatch");
+    label("outer");
+    words.push(ad(Opcode.LOADN,5,3),ad(Opcode.LOADN,7,1),ad(Opcode.LOADN,6,1));
+    jump(Opcode.FORNPREP,5,"after");
+    label("cold");
+    words.push(ad(Opcode.LOADN,8,2),abc(Opcode.MOVE,10,4,0));
+    jump(Opcode.JUMPIFNOT,10,"lateProduct");
+    words.push(abc(Opcode.MUL,11,7,8));
+    jump(Opcode.JUMPIFNOT,10,"lateProduct");
+    words.push(abc(Opcode.MOVE,12,11,0));
+    jump(Opcode.JUMP,0,"common");
+    label("lateProduct");
+    words.push(abc(Opcode.MUL,12,7,variant==="different product"?6:8));
+    label("common");
+    words.push(ad(Opcode.NEWCLOSURE,13,0),abc(Opcode.CAPTURE,1,12,0),
+      variant==="missing close"?abc(Opcode.NOP):abc(Opcode.CLOSEUPVALS,12,0,0));
+    jump(Opcode.FORNLOOP,5,"hot");
+    jump(Opcode.JUMP,0,"after");
+    label("hot");
+    words.push(ad(Opcode.LOADN,8,2));
+    jump(Opcode.JUMP,0,"lateProduct");
+    label("after");
+    jump(Opcode.JUMPIFNOT,4,"following");
+    words.push(ad(Opcode.LOADN,11,9));
+    label("following");
+    jump(Opcode.JUMPIFNOT,variant==="different following guard"?3:4,"outerLatch");
+    words.push(abc(Opcode.MOVE,9,11,0));
+    label("outerLatch");
+    jump(Opcode.FORGLOOP,0,"outer",2);
+    words.push(abc(Opcode.RETURN,0,1,0));
+    for(const [pc,op,a,to] of jumps)words[pc]=ad(op,a,boundaries.get(to)!-pc-1);
+    const before=decode(proto({children:[child],numParams:3,maxStackSize:14,instructions:words})).module.prototypes.at(-1)!;
+    const after=shareNumericFirstEntryPackets(before);
+    if(variant!=="matched fresh cell"){expect(after).toBe(before);return;}
+    expect(after.instructions.find(i=>i.pc===boundaries.get("cold"))).toMatchObject({opcode:Opcode.JUMP,jumpTarget:boundaries.get("hot")});
+    expect([...before.code].filter((op,n)=>op!==after.code[n])).toHaveLength(1);
+  });
+
+it.each(["same reader", "different reader", "different comparison", "different bypass", "different arity"] as const)(
+  "shares only the same upvalue call, numeric comparison and exits (%s)", variant => {
+    const words: number[] = [], labels = new Map<string, number>();
+    const patches: Array<[number, Opcode, number, string]> = [];
+    const label = (name: string) => labels.set(name, words.length);
+    const jump = (op: Opcode, a: number, to: string, aux?: number) => {
+      patches.push([words.length, op, a, to]);
+      words.push(0);
+      if (aux !== undefined) words.push(aux);
+    };
+    const packet = (hot: boolean) => {
+      words.push(abc(Opcode.GETUPVAL, 7, hot && variant === "different reader" ? 1 : 0));
+      words.push(abc(Opcode.CALL, 7, 1, hot && variant === "different arity" ? 3 : 2));
+      jump(Opcode.JUMPXEQKN, 7, "hit", hot && variant === "different comparison" ? 1 : 0);
+      jump(Opcode.JUMP, 0, hot && variant === "different bypass" ? "hit" : "step");
+    };
+    words.push(ad(Opcode.LOADN, 3, 3), ad(Opcode.LOADN, 5, 1), ad(Opcode.LOADN, 4, 1));
+    jump(Opcode.FORNPREP, 3, "exhausted");
+    label("cold");
+    jump(Opcode.JUMPIF, 0, "hot");
+    packet(false);
+    label("hot");
+    packet(true);
+    label("hit");
+    words.push(abc(Opcode.SETTABLE, 7, 2, 5));
+    label("step");
+    jump(Opcode.FORNLOOP, 3, "hot");
+    label("exhausted");
+    words.push(abc(Opcode.RETURN, 2, 2));
+    for (const [pc, op, a, to] of patches) words[pc] = ad(op, a, labels.get(to)! - pc - 1);
+    const readerLoop = proto({numParams: 3, numUpvalues: 2, maxStackSize: 10, constants: [
+      {kind: "number", value: 3}, {kind: "number", value: 4},
+    ], instructions: words});
+    const before = decode(readerLoop).module.prototypes[0]!;
+    const after = shareNumericFirstEntryPackets(before);
+    if (variant !== "same reader") { expect(after).toBe(before); return; }
+    expect(after.instructions.find(i => i.pc === labels.get("cold")))
+      .toMatchObject({opcode: Opcode.JUMP, jumpTarget: labels.get("hot")});
+    expect([...before.code].filter((op, n) => op !== after.code[n])).toHaveLength(1);
+    const vm = process.env.LUVEX_NATIVE_LUAU;
+    if (!vm) return;
+    const factory = proto({numParams: 2, children: [readerLoop], instructions: [
+      ad(Opcode.NEWCLOSURE, 2, 0), abc(Opcode.CAPTURE, CaptureType.VAL, 0),
+      abc(Opcode.CAPTURE, CaptureType.VAL, 1), abc(Opcode.RETURN, 2, 2),
+    ]});
+    const source = sourceOf(proto({children: [factory], instructions: [
+      ad(Opcode.NEWCLOSURE, 0, 0), abc(Opcode.RETURN, 0, 2),
+    ]}));
+    const dir = mkdtempSync(join(tmpdir(), "luvex-first-entry-reader-"));
+    try {
+      const file = join(dir, "reader.luau");
+      writeFileSync(file, `
+local make = (function()
+${source}
+end)()
+for _, entry in ipairs({false, true}) do
+  local n = 0
+  local run = make(function()
+    n += 1
+    print("read", n)
+    if n == 2 then return 4 end
+    return 3
+  end, function() error("wrong reader") end)
+  local r = run(entry, nil, {})
+  print(n, r[1], r[2], r[3])
+end
+`);
+      const trace = "read\t1\nread\t2\nread\t3\n3\t3\tnil\t3\n";
+      expect(execFileSync(vm, [file], {encoding: "utf8", timeout: 5000})).toBe(trace.repeat(2));
+    } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
+  },
+);
+
+it.each(["numeric guard", "parameter guard", "distinct exit"] as const)(
+  "bypasses a first-entry branch only when its register is native numeric (%s)", variant => {
+    const body = proto({numParams: 3, maxStackSize: 9, instructions: [
+      abc(Opcode.MOVE, 3, 1),
+      ad(Opcode.LOADN, 5, 1),
+      ad(Opcode.LOADN, 4, 1),
+      ad(Opcode.FORNPREP, 3, 11),                      // zero trip -> 15
+      ad(Opcode.JUMPIF, variant === "parameter guard" ? 0 : 3, 4), // first trip -> 9 if true
+      abc(Opcode.MOVE, 7, 2),
+      ad(Opcode.LOADN, 8, -1),
+      abc(Opcode.CALL, 7, 2, 1),
+      ad(Opcode.JUMP, 0, 3),
+      abc(Opcode.MOVE, 7, 2),
+      abc(Opcode.MOVE, 8, 5),
+      abc(Opcode.CALL, 7, 2, 1),
+      ad(Opcode.FORNLOOP, 3, -4),                      // native backedge -> 9
+      ad(Opcode.LOADN, 7, 11),
+      ad(Opcode.JUMP, 0, 1),
+      ad(Opcode.LOADN, 7, variant === "distinct exit" ? 22 : 11),
+      abc(Opcode.RETURN, 7, 2),
+    ]});
+    const before = decode(body).module.prototypes[0]!;
+    const after = shareNumericFirstEntryPackets(before);
+    if (variant !== "numeric guard") {
+      expect(after).toBe(before);
+      return;
+    }
+    expect(after.instructions.find(i => i.pc === 4))
+      .toMatchObject({opcode: Opcode.JUMP, jumpTarget: 9});
+    expect(after.instructions.find(i => i.pc === 3)?.jumpTarget).toBe(13);
+    expect(after.instructions.find(i => i.pc === 12)?.jumpTarget).toBe(9);
+
+    const vm = process.env.LUVEX_NATIVE_LUAU;
+    if (!vm) return;
+    const program = sourceOf(proto({children: [body], instructions: [
+      ad(Opcode.NEWCLOSURE, 0, 0), abc(Opcode.RETURN, 0, 2),
+    ]}));
+    const dir = mkdtempSync(join(tmpdir(), "luvex-native-first-guard-"));
+    try {
+      const file = join(dir, "guard.luau");
+      writeFileSync(file, `
+local run = (function()
+${program}
+end)()
+local function mark(index) print("iteration", index) end
+print(run(false, "2", mark))
+print(run(true, 0, mark))
+`);
+      expect(execFileSync(vm, [file], {encoding: "utf8", timeout: 5000})).toBe(
+        "iteration\t1\niteration\t2\n11\n11\n",
+      );
+    } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
+  },
+);
+
+it.each(["same packet", "different fallback", "different tested value", "different target"] as const)(
+  "shares a lookup and FASTCALL1 only with its exact fallback and test successors (%s)", variant => {
+    const words:number[] = [];
+    const labels=new Map<string,number>(), fixups:Array<[number,Opcode,number,string]>=[];
+    const label=(name:string)=>labels.set(name,words.length);
+    const jump=(op:Opcode,a:number,destination:string,aux?:number)=>{
+      fixups.push([words.length,op,a,destination]); words.push(0);
+      if(aux!==undefined)words.push(aux);
+    };
+    const packet=(hot:boolean)=>{
+      const other=hot&&variant==="different fallback";
+      words.push(abc(Opcode.GETTABLE,7,1,hot&&variant==="different tested value"?4:5));
+      words.push(abc(Opcode.FASTCALL1,40,7,3),abc(Opcode.MOVE,9,7),
+        ad(Opcode.GETIMPORT,8,other?3:2),other?0x40100000:0x40000000,
+        abc(Opcode.CALL,8,2,2),ad(Opcode.LOADK,9,4));
+      jump(Opcode.JUMPIFEQ,8,hot&&variant==="different target"?"step":"store",9);
+      jump(Opcode.JUMP,0,"step");
+    };
+    words.push(ad(Opcode.LOADN,3,3),ad(Opcode.LOADN,5,1),ad(Opcode.LOADN,4,1));
+    jump(Opcode.FORNPREP,3,"exit");
+    label("cold"); jump(Opcode.JUMPIF,0,"hot"); packet(false);
+    label("hot"); packet(true);
+    label("store"); words.push(abc(Opcode.SETTABLE,7,2,5));
+    label("step"); jump(Opcode.FORNLOOP,3,"hot");
+    label("exit"); words.push(abc(Opcode.RETURN,2,2));
+    for(const [pc,op,a,target] of fixups)words[pc]=ad(op,a,labels.get(target)!-pc-1);
+    const body=proto({numParams:3,maxStackSize:11,constants:[
+      {kind:"string",value:"type"},{kind:"string",value:"typeof"},
+      {kind:"import",path:["type"]},{kind:"import",path:["typeof"]},
+      {kind:"string",value:"number"},
+    ],instructions:words});
+    const before=decode(body).module.prototypes[0]!;
+    const after=shareNumericFirstEntryPackets(before);
+    if(variant!=="same packet"){
+      expect(after).toBe(before);
+      return;
+    }
+    expect(after.instructions.find(op=>op.pc===labels.get("cold")))
+      .toMatchObject({opcode:Opcode.JUMP,jumpTarget:labels.get("hot")});
+    expect([...before.code].flatMap((word,pc)=>word===after.code[pc]?[]:[pc])).toEqual([labels.get("cold")]);
+    const vm=process.env.LUVEX_NATIVE_LUAU;
+    if(!vm)return;
+    const source=sourceOf(proto({children:[body],instructions:[
+      ad(Opcode.NEWCLOSURE,0,0),abc(Opcode.RETURN,0,2),
+    ]}));
+    const dir=mkdtempSync(join(tmpdir(),"luvex-fastcall-packet-"));
+    try{
+      const file=join(dir,"packet.luau");
+      writeFileSync(file,`
+local run=(function()
+${source}
+end)()
+for _,entry in ipairs({false,true}) do
+  local values=setmetatable({}, {__index=function(_,n)
+    print("read",n)
+    if n==2 then return "skip" end
+    return n*10
+  end})
+  local result=run(entry,values,{})
+  print(result[1],result[2],result[3])
+end
+`);
+      expect(execFileSync(vm,[file],{encoding:"utf8",timeout:5000})).toBe(
+        "read\t1\nread\t2\nread\t3\n10\tnil\t30\n".repeat(2),
+      );
+    }finally{rmSync(dir,{recursive:true,force:true});}
+  },
+);

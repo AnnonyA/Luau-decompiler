@@ -792,19 +792,32 @@ function mapNestedInline(statement: Statement): Statement {
 }
 
 function inlineStatements(statements: Statement[]): Statement[] {
+  // Nested blocks have already been processed separately. This pass can
+  // only inline a constructor declared as a single local in this block.
+  if (!statements.some(s => s.kind === "local" && s.names.length === 1 &&
+    s.values.length === 1 && s.values[0]?.kind === "table")) return statements;
   let body: Block = {kind: "block", statements};
+  let exclusiveTree:boolean|undefined, treeChecks=2;
   let budget=100_000;
   for (;;) {
     const {bindings}=analyzeBindings(body);
-    const owners=new Map(bindings.flatMap(binding=>binding.reads.map(ref=>[ref.node,binding] as const)));
-    const positions=new Map(body.statements.map((statement,index)=>[statement,index]));
+    const owners=new Map<Expression,(typeof bindings)[number]>();
+    const positions=new Map<Statement,number>();
+    for(let i=0;i<body.statements.length;i++)positions.set(body.statements[i]!,i);
     const shadows=new Map<string,number[]>();
     for(const binding of bindings) {
+      for(const ref of binding.reads)owners.set(ref.node,binding);
       const position=positions.get(binding.declaration as Statement);
       if(binding.scope!==body || position===undefined)continue;
       const list=shadows.get(binding.name) ?? [];
       list.push(position);shadows.set(binding.name,list);
     }
+    const removed = new Set<number>();
+    const changed = new Map<number, Statement>();
+    const current = (position: number) => changed.get(position) ?? body.statements[position]!;
+    const finish = () => changed.size
+      ? body.statements.flatMap((statement, i) => removed.has(i) ? [] : [changed.get(i) ?? statement])
+      : body.statements;
     // Field reads and calls stay at their original evaluation point. A local
     // identifier is safe only when its cell never changes and is not shadowed
     // between the constructor and its destination.
@@ -814,7 +827,7 @@ function inlineStatements(statements: Statement[]): Statement[] {
       if(value.kind === "identifier") {
         const owner=owners.get(value);
         return !!owner && owner.declaration.kind === "local" && !owner.writes.length &&
-          !(shadows.get(owner.name) ?? []).some(position=>position>from && position<to);
+          !(shadows.get(owner.name) ?? []).some(position=>position>from && position<to && !removed.has(position));
       }
       return value.kind === "table" && value.fields.every(f =>
         (!f.key || (f.key.kind === "literal" && f.key.value !== null &&
@@ -833,23 +846,91 @@ function inlineStatements(statements: Statement[]): Statement[] {
       if(value.kind==='method-call' && contains(value.object,node))return true;
       return Object.values(tree).some(child=>tablePrefix(child,node));
     };
-    const candidate = bindings.find(binding => {
-      const s = binding.declaration;
-      const use = binding.reads[0];
-      const from=positions.get(s as Statement),to=use && positions.get(use.statement);
-      return binding.scope === body && s.kind === "local" && s.names.length === 1 &&
-        (isGeneratedName(binding.name) || use?.statement.kind === "local" &&
-          use.statement.values.some(value=>constructorField(value,use.node))) &&
-        s.values.length === 1 && s.values[0]?.kind === "table" && from!==undefined && to!==undefined && to>from &&
-        stableTable(s.values[0],from,to) && binding.reads.length === 1 && binding.writes.length === 0 &&
-        !binding.captured && use?.scope === body && use.statement.kind !== "while" &&
-        use.statement.kind !== "repeat" && use.statement.kind !== "function-decl" && !tablePrefix(use.statement,use.node);
-    });
-    if (!candidate || candidate.declaration.kind !== "local") return body.statements;
-    const declaration = candidate.declaration;
-    const replacements = new Map<Expression, Expression>([[candidate.reads[0]!.node, declaration.values[0]!]]);
-    body = replaceReferences({kind: "block", statements: body.statements.filter(s => s !== declaration)}, replacements);
+    for (;;) {
+      let match: {from: number; to: number; node: Expression; initializer: Expression} | undefined;
+      for(const binding of bindings) {
+        if(binding.scope!==body)continue;
+        const from=positions.get(binding.declaration as Statement);
+        const use=binding.reads[0];
+        const to=use && positions.get(use.statement);
+        if(!use || from===undefined || to===undefined || to<=from || removed.has(from) || removed.has(to))continue;
+        const s=current(from), target=current(to);
+        if(s.kind!=="local" || s.names.length!==1 || s.values.length!==1 || s.values[0]?.kind!=="table" ||
+          !(isGeneratedName(binding.name) || target.kind==="local" &&
+            target.values.some(value=>constructorField(value,use.node))) ||
+          !stableTable(s.values[0],from,to) || binding.reads.length!==1 ||
+          binding.writes.length!==0 || binding.captured || use.scope!==body ||
+          target.kind==="while" || target.kind==="repeat" || target.kind==="function-decl" ||
+          tablePrefix(target,use.node)) continue;
+        match={from,to,node:use.node,initializer:s.values[0]};
+        break;
+      }
+      if(!match)return finish();
+      const {from,to,node,initializer}=match;
+      exclusiveTree??=treeChecks-->0&&hasExclusiveNodes(body);
+      if(exclusiveTree && closedTable(initializer)) {
+        // A closed constructor creates no identifier reads. Its deleted
+        // declaration had a unique reference and no writes or captures. Keep
+        // the binding graph for all other identities, remap only the owning
+        // statement, and ignore the removed local in later shadow checks.
+        const replacement=replaceOneNode(current(to),node,initializer);
+        if(replacement!==undefined) {
+          removed.add(from);
+          changed.set(to,replacement);
+          continue;
+        }
+      }
+      const declaration=current(from), target=current(to);
+      const remaining=finish().filter(s=>s!==declaration);
+      const replacements = new Map<Expression, Expression>([[node,initializer]]);
+      if(exclusiveTree) {
+        const replaced=replaceReferences(target,replacements);
+        body={kind:"block",statements:remaining.map(s=>s===target?replaced:s)};
+      } else {
+        // Shared identities still require whole-tree substitution.
+        body=replaceReferences({kind:"block",statements:remaining},replacements);
+        exclusiveTree=undefined;
+      }
+      break;
+    }
   }
+}
+
+function closedTable(value: Expression): boolean {
+  return value.kind==="literal" || value.kind==="table" &&
+    value.fields.every(field=> (!field.key || field.key.kind==="literal") && closedTable(field.value));
+}
+
+/** Copy only the ancestor path, so resolver records for other identifiers
+ * inside the destination remain valid. Caller has proved node uniqueness. */
+function replaceOneNode<T>(tree: T, node: Expression, replacement: Expression): T | undefined {
+  if (tree===node) return replacement as T;
+  if (!tree || typeof tree!=="object") return undefined;
+  const record=tree as Record<string,unknown>;
+  for(const key of Object.keys(record)) {
+    const child=replaceOneNode(record[key],node,replacement);
+    if(child===undefined) continue;
+    if(Array.isArray(tree)) {
+      const result=tree.slice();
+      Object.defineProperty(result,key,{value:child,enumerable:true,configurable:true,writable:true});
+      return result as T;
+    }
+    return {...record,[key]:child} as T;
+  }
+  return undefined;
+}
+
+function hasExclusiveNodes(root:Block):boolean {
+  const stack:unknown[]=[root], seen=new WeakSet<object>();
+  let budget=250000;
+  while(stack.length){
+    const next=stack.pop();
+    if(!next||typeof next!=="object")continue;
+    if(--budget<0||seen.has(next))return false;
+    seen.add(next);
+    for(const child of Object.values(next))if(child&&typeof child==="object")stack.push(child);
+  }
+  return true;
 }
 
 interface Binding {

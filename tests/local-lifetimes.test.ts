@@ -71,3 +71,62 @@ it('does not retain a terminal callee alias when compaction is mandatory',()=>{
  expect(analyzeBindings(pressure.body).bindings.some(binding=>binding.name==='factory')).toBe(false);
  expect(pressure.body.statements.at(-1)).toEqual({kind:'return',values:[{kind:'call',callee:ident('loadFactory'),args:[],open:false}]});
 });
+
+it.each(['immutable','write','shadow','capture'] as const)('compacts a closed alias only when its owner is %s', mode=>{
+ const input=many([
+  {kind:'local',names:['owner'],values:[{kind:'call',callee:ident('create'),args:[],open:false}]},
+  {kind:'local',names:['snapshot'],values:[ident('owner')]},
+ ]);
+ const stmts=input.body.statements;
+ if(mode==='write') stmts.push({kind:'assign',targets:[ident('owner')],values:[{kind:'call',callee:ident('change'),args:[],open:false}]});
+ if(mode==='shadow') stmts.push({kind:'local',names:['owner'],values:[{kind:'call',callee:ident('change'),args:[],open:false}]});
+ if(mode==='capture') stmts.push({kind:'function-decl',name:'reader',local:true,params:[],isVararg:false,
+  body:block([{kind:'return',values:[ident('snapshot')]}])});
+ stmts.push({kind:'return',values:[ident(mode==='capture'?'reader':'snapshot'),lit(null)]});
+ const output=boundLocalLifetimes(input,{foldSingleUseTemps:false});
+ const bindings=analyzeBindings(output.body).bindings;
+ const alias=bindings.find(b=>b.name==='snapshot');
+ if(mode==='immutable'){
+  expect(alias).toBeUndefined();
+  expect(output.body.statements.at(-1)).toEqual({kind:'return',values:[ident('owner'),lit(null)]});
+ }else{
+  expect(alias).toBeDefined();
+  expect(alias?.reads).toHaveLength(1);
+ }
+});
+
+it('builds a large list from private literal rows without keeping one register per row',async()=>{
+ const row=(i:number):Expression=>({kind:'table',fields:[{value:lit(i)},{value:lit(null)},{value:lit(i+1)}]});
+ const rows=Array.from({length:215},(_,i):Statement=>({kind:'local',names:[`r${i}`],values:[row(i)]}));
+ const values:Expression={kind:'table',fields:rows.map((_,i)=>({value:ident(`r${i}`)}))};
+ const output=boundLocalLifetimes(chunk([
+  ...rows,{kind:'local',names:['rows'],values:[values]},
+  {kind:'expression-stmt',expression:{kind:'call',callee:ident('print'),args:[
+   {kind:'unary',op:'#',argument:ident('rows')},
+   {kind:'index',table:{kind:'index',table:ident('rows'),key:lit(215)},key:lit(3)},
+  ],open:false}},
+ ]),{foldSingleUseTemps:false});
+ expect(analyzeBindings(output.body).bindings.map(b=>b.name)).toEqual(['rows']);
+ expect(output.body.statements[0]).toMatchObject({kind:'local',values:[{kind:'table',fields:rows.map((_,i)=>({value:row(i)}))}]});
+ const vm=process.env.LUVEX_NATIVE_LUAU;
+ if(vm) {
+  const {printLuau}=await import('../src/print/LuauPrinter.ts');
+  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs');
+  const {execFileSync}=await import('node:child_process');
+  const dir=mkdtempSync('/tmp/luvex-private-rows-');
+  try{
+   const file=dir+'/rows.luau';writeFileSync(file,printLuau(output));
+   expect(execFileSync(vm,[file],{encoding:'utf8'}).trim()).toBe('215\t215');
+  }finally{rmSync(dir,{recursive:true,force:true});}
+ }
+});
+
+it('keeps effectful rows and rows shared between list slots',()=>{
+ const effect:Expression={kind:'call',callee:ident('fetch'),args:[],open:false};
+ const output=boundLocalLifetimes(many([
+  {kind:'local',names:['effectful'],values:[{kind:'table',fields:[{value:effect}]}]},
+  {kind:'local',names:['shared'],values:[{kind:'table',fields:[{value:lit(1)}]}]},
+  {kind:'local',names:['rows'],values:[{kind:'table',fields:['effectful','shared','shared'].map(name=>({value:ident(name)}))}]},
+ ]),{foldSingleUseTemps:false});
+ expect(analyzeBindings(output.body).bindings.filter(b=>['shared','effectful'].includes(b.name)).map(b=>b.reads.length)).toEqual([1,2]);
+});

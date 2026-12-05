@@ -60,33 +60,55 @@ export function analyzeBindings(root: Block, captures?: Map<Block, Set<string>>)
     scopes.push(new Map()); setup?.(); walk(body); tail?.(); scopes.pop();
   };
   const expr = (value: Expression, scope: Block, statement: Statement): void => {
-    const visit=(e:Expression)=>expr(e,scope,statement);
     switch(value.kind){
       case 'identifier': reference(value,scope,statement); break;
-      case 'unary': visit(value.argument); break;
-      case 'binary': visit(value.left);visit(value.right);break;
-      case 'call':visit(value.callee);value.args.forEach(visit);break;
-      case 'method-call':visit(value.object);value.args.forEach(visit);break;
-      case 'property':visit(value.object);break;
-      case 'index':visit(value.table);visit(value.key);break;
-      case 'table':value.fields.forEach(f=>{if(f.key)visit(f.key);visit(f.value);});break;
-      case 'paren':visit(value.expression);break;
-      case 'if-expr':visit(value.test);visit(value.consequent);value.branches.forEach(b=>{visit(b.test);visit(b.value);});visit(value.alternate);break;
-      case 'interp':value.parts.forEach(p=>{if(p.kind==='expr' && typeof p.value !== 'string')visit(p.value);});break;
+      case 'unary': expr(value.argument,scope,statement); break;
+      case 'binary': expr(value.left,scope,statement);expr(value.right,scope,statement);break;
+      case 'call':expr(value.callee,scope,statement);expressions(value.args,scope,statement);break;
+      case 'method-call':expr(value.object,scope,statement);expressions(value.args,scope,statement);break;
+      case 'property':expr(value.object,scope,statement);break;
+      case 'index':expr(value.table,scope,statement);expr(value.key,scope,statement);break;
+      case 'table':
+        for(let i=0;i<value.fields.length;i++) if(i in value.fields) {
+          const field=value.fields[i]!;
+          if(field.key)expr(field.key,scope,statement);
+          expr(field.value,scope,statement);
+        }
+        break;
+      case 'paren':expr(value.expression,scope,statement);break;
+      case 'if-expr':
+        expr(value.test,scope,statement);expr(value.consequent,scope,statement);
+        for(let i=0;i<value.branches.length;i++) if(i in value.branches) {
+          const branch=value.branches[i]!;
+          expr(branch.test,scope,statement);expr(branch.value,scope,statement);
+        }
+        expr(value.alternate,scope,statement);break;
+      case 'interp':
+        for(let i=0;i<value.parts.length;i++) if(i in value.parts) {
+          const part=value.parts[i]!;
+          if(part.kind==='expr' && typeof part.value !== 'string')expr(part.value,scope,statement);
+        }
+        break;
       case 'function-expr':
         functions.push(value.body);nested(value.body,()=>value.params.forEach((p,i)=>declare(p,value,value.body,i)));functions.pop();break;
     }
   };
+  const expressions = (items: readonly Expression[], body: Block, statement: Statement):void => {
+    // Follow the forEach treatment of sparse expression lists as well.
+    for(let i=0;i<items.length;i++)if(i in items)expr(items[i]!,body,statement);
+  };
+  const target = (value: Expression, body: Block, statement: Statement):void => {
+    if(value.kind==='identifier')reference(value,body,statement,true);
+    else expr(value,body,statement);
+  };
   const walk = (body: Block): void => {
     for(const s of body.statements){
-      const visit=(e:Expression)=>expr(e,body,s);
-      const target=(e:Expression)=>e.kind==='identifier'?reference(e,body,s,true):visit(e);
       switch(s.kind){
-        case 'local':s.values.forEach(visit);s.names.forEach((n,i)=>declare(n,s,body,i));break;
-        case 'assign':s.values.forEach(visit);s.targets.forEach(target);break;
-        case 'compound-assign':visit(s.target);target(s.target);visit(s.value);break;
-        case 'expression-stmt':visit(s.expression);break;
-        case 'return':s.values.forEach(visit);break;
+        case 'local':expressions(s.values,body,s);s.names.forEach((n,i)=>declare(n,s,body,i));break;
+        case 'assign':expressions(s.values,body,s);for(let i=0;i<s.targets.length;i++)if(i in s.targets)target(s.targets[i]!,body,s);break;
+        case 'compound-assign':expr(s.target,body,s);target(s.target,body,s);expr(s.value,body,s);break;
+        case 'expression-stmt':expr(s.expression,body,s);break;
+        case 'return':expressions(s.values,body,s);break;
         case 'function-decl':
           if(s.local)declare(s.name,s,body);
           else reference({kind:'identifier',name:s.name.split(/[.:]/)[0]!},body,s,!/[.:]/.test(s.name),true);
@@ -94,11 +116,16 @@ export function analyzeBindings(root: Block, captures?: Map<Block, Set<string>>)
             if(s.name.includes(':'))declare('self',s,s.body);
             s.params.forEach((n,i)=>declare(n,s,s.body,i));
           });functions.pop();break;
-        case 'if':visit(s.test);nested(s.consequent);s.branches.forEach(b=>{visit(b.test);nested(b.body);});if(s.alternate)nested(s.alternate);break;
-        case 'while':visit(s.test);nested(s.body);break;
+        case 'if':
+          expr(s.test,body,s);nested(s.consequent);
+          for(let i=0;i<s.branches.length;i++)if(i in s.branches){
+            const branch=s.branches[i]!;expr(branch.test,body,s);nested(branch.body);
+          }
+          if(s.alternate)nested(s.alternate);break;
+        case 'while':expr(s.test,body,s);nested(s.body);break;
         case 'repeat':nested(s.body,undefined,()=>expr(s.test,s.body,s));break;
-        case 'numeric-for':visit(s.start);visit(s.stop);if(s.step)visit(s.step);nested(s.body,()=>declare(s.name,s,s.body));break;
-        case 'generic-for':s.iterators.forEach(visit);nested(s.body,()=>s.names.forEach((n,i)=>declare(n,s,s.body,i)));break;
+        case 'numeric-for':expr(s.start,body,s);expr(s.stop,body,s);if(s.step)expr(s.step,body,s);nested(s.body,()=>declare(s.name,s,s.body));break;
+        case 'generic-for':expressions(s.iterators,body,s);nested(s.body,()=>s.names.forEach((n,i)=>declare(n,s,s.body,i)));break;
         case 'do':nested(s.body);break;
       }
     }
@@ -125,7 +152,16 @@ export function replaceReferences<T>(tree: T, replacements: ReadonlyMap<object, 
   if(!tree || typeof tree!=='object')return tree;
   if(replacements.has(tree as object))return replacements.get(tree as object) as T;
   if(Array.isArray(tree))return tree.map(value=>replaceReferences(value,replacements)) as T;
-  return Object.fromEntries(Object.entries(tree).map(([key,value])=>[key,replaceReferences(value,replacements)])) as T;
+  const result: Record<string, unknown> = {};
+  for (const key of Object.keys(tree)) {
+    const value = replaceReferences((tree as Record<string, unknown>)[key],replacements);
+    // Match Object.fromEntries: a data property named __proto__ is not a
+    // request to change the result's prototype.
+    if (key === "__proto__") {
+      Object.defineProperty(result,key,{value,enumerable:true,configurable:true,writable:true});
+    } else result[key] = value;
+  }
+  return result as T;
 }
 
 /** Rename only references resolved to parameters outside this body. Seed their

@@ -1,0 +1,27 @@
+{
+  "generator": "typed-v3",
+  "cases": 1,
+  "profiles": [
+    "O0g1+x7+o1"
+  ],
+  "totals": {
+    "base": {
+      "mismatch": 1
+    }
+  },
+  "by_profile": {
+    "base": {
+      "O0g1+x7+o1": 1
+    }
+  },
+  "failures": {
+    "base": [
+      {
+        "case": "nan_comparisons",
+        "profile": "O0g1+x7+o1",
+        "kind": "mismatch",
+        "detail": "line 37: want `1\t1\t1\ttrue\ttrue\ttrue\ttrue\ttrue\tnil` got `1\t1\t1\ttrue\ttrue\ttrue\ttrue\ttrue`"
+      }
+    ]
+  }
+}

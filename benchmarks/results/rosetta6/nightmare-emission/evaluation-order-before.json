@@ -1,0 +1,27 @@
+{
+  "generator": "typed-v3",
+  "cases": 1,
+  "profiles": [
+    "O0g1+x7+o1"
+  ],
+  "totals": {
+    "base": {
+      "mismatch": 1
+    }
+  },
+  "by_profile": {
+    "base": {
+      "O0g1+x7+o1": 1
+    }
+  },
+  "failures": {
+    "base": [
+      {
+        "case": "evaluation_order",
+        "profile": "O0g1+x7+o1",
+        "kind": "mismatch",
+        "detail": "printed 0 lines, want 24"
+      }
+    ]
+  }
+}

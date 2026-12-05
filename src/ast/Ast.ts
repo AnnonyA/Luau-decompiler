@@ -159,6 +159,8 @@ export interface ExpressionStatement {
 export interface DoStatement {
   kind: "do";
   body: Block;
+  /** Added solely to bound recovered locals, not an authored block line. */
+  generatedLifetimeScope?: true;
 }
 
 export type Expression =
@@ -180,11 +182,17 @@ export type Expression =
 export interface Identifier {
   kind: "identifier";
   name: string;
+  /** Slot of a native read/write in a worker shared by multiple closures. */
+  nativeUpvalueSlot?: {prototypeId:number; slot:number};
 }
 
 export interface Literal {
   kind: "literal";
   value: null | boolean | number | string | bigint;
+  /** Literal encoded in the AUX slot of a native equality instruction. */
+  nativeNumberTestSite?: {ownerProtoId:number; pc:number};
+  /** Exact scalar register definition feeding a native ordered comparison. */
+  nativeNumericThresholdSite?: {ownerProtoId:number; pc:number; register:number; loadPc:number};
 }
 
 export interface VarargExpression {

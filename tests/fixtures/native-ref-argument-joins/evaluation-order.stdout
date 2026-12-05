@@ -1,0 +1,24 @@
+2	1
+locals	a b
+true	true	true
+compare	l r l r l r
+false	false
+compare not	l r l r
+branch	cond l cond r then
+3
+method	obj arg arg2
+old	new
+3	4
+0	1	1	2
+2	3
+10	20
+abc
+concat	1 2 3
+8	5
+arith	x y z p q r
+ok
+logic	left right
+1	3	2	4
+constructor	one key two ikey ival
+100
+target	swap

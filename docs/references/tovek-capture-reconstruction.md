@@ -286,3 +286,92 @@ forward REF cells may claim their matching future prototype name. Actual globals
 remain reserved, other prototypes' suffixes remain protected, and speculative
 rollback retains the inventory. This does not claim to recover absent debug names
 or resolve every collision between multiple genuine same-named prototypes.
+
+## Optimized scalar operands with surviving capture evidence
+
+The pinned Tovek capture classification above establishes the lifetime
+distinction. The matching [Luau compiler at 9d7748a](https://github.com/luau-lang/luau/blob/9d7748a4f324213a18cb8283fa2a77c330225fa0/Compiler/src/Compiler.cpp)
+and the stock Rosetta 6 compiler show why names, an immutable defining
+instruction, and actual capture slots are all necessary: a local's numeric
+read can be folded into a comparison or a call operand while its typed
+capture remains. A number alone never proves its source name.
+
+LUVEX independently matches the original capture packet to a unique live
+root binding, then limits substitution to a native equality operand on
+the same resolved formal or to a single-argument native call with an
+exact scalar operand definition. Mixed roles and equal-valued capture
+candidates are left intact. A nested closure needs an uninterrupted
+packet of materialized numeric values from which its own VAL slots are
+drawn. The tests execute the reconstructed closures and compare typed
+signatures where the input supplies the complete proof.
+
+A distinct non-folded case occurs when both native branches compute a
+scalar, then a join fetches the consumer from a captured slot, then the
+consumer receives a materialized equality. Nesting those branches inside
+the consumer call would fetch that captured value first. The renderer
+restores a short-lived explicit scalar only for the exact joined native
+packet. The early/late rebinding controls exercise both orders without
+losing the unused nil and extra return values.
+
+For a private record constructor, an early temporary holding the only captured
+closure may move its prototype ahead of earlier inline fields. LUVEX restores
+the late closure field only when native NEWTABLE/SETTABLEKS and closure packets
+form one uninterrupted unique-key record, earlier values are stable lexical
+reads or original closures, and the generated temporary has only that field
+use. The proof is independent of Tovek and preserves original REF and VAL
+sources. It does not move a store past a metatable installation or combine
+duplicate field writes.
+
+An early-return presentation transform can also invert two terminal arms
+and reverse the source order of their function literals. The native order
+restoration applies when both closure sites are in direct, single-entry
+terminal children of the same native guard, the earlier child has no
+captures, and the later child retains typed captures. The renderer then
+keeps both arms explicitly scoped, without moving or duplicating their
+arguments, callbacks, assignments, or return expressions.
+
+Folded string arguments use the same independent root capture proof. A
+string argument is reconstructed only at its native LOADK/LOADKX operand
+definition for a proved fixed position of a lexical or native import call.
+An open result packet may follow the fixed prefix only when the raw
+CALL/GETVARARGS producer occupies exactly the final argument slot; that
+producer and its arity remain unchanged. The renderer does not equate
+dynamic properties with an import or invent associations for different
+roles or identical source constants.
+
+An ordered, register-to-register numeric comparison can likewise recover
+an optimized captured threshold. Its scalar carries the original
+comparison PC, input register, and the proven same-block LOADN/LOADK
+definition. Name recovery requires the independently established unused
+numeric capture. It never flips an ordering operator or treats its
+negation as the opposite relation, so unordered NaN inputs remain
+distinct from a conventional boundary.
+
+Typed code can contain a genuine GETUPVAL of a nil-valued source slot.
+For a non-repeating root NEWCLOSURE, the renderer retains the immutable
+nil in a named lexical slot instead of dropping the original capture.
+Pairs of consecutive GETUPVAL reads also supply native ordered-operand
+evidence for `>` and `>=` without reversing the observed VM comparison.
+
+A small typed return prototype can fold every operand of its only native
+operation. Recovery for that case requires the original immutable VAL
+bindings and an exact returned opcode with its original reaching operand
+definitions. The ordered comparison proof verifies both materialized
+boolean exits, not just the spelling of the operands. If literal loads
+were reversed by the presented comparison, use their native order, with
+the corresponding comparison spelling, so exception messages still
+identify the same operand. Compound return regions are not matched.
+
+A one-parameter pure iterator factory can leave the same closure
+prototype at an inlined lexical site. Reconstruct its call only for the
+same ordered REF cell and VAL scalar argument, matching local seed,
+actual close, and the native iterator's nil state and control. The
+temporary cell must be used exclusively by that closure. Factories with
+observable work or a non-nil iterator state are never substituted.
+
+An optimized child can read named fields through captured packed records
+even when compiling a freshly written constructor expression would fold
+those field reads. If every actual upvalue is a verified immutable VAL
+capture of an exact literal template and is used only by corresponding
+native key reads, lexical aliases retain those captures without rebuilding
+or writing to the tables. Escapes and dynamic keys are left alone.

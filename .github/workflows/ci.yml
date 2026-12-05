@@ -98,6 +98,11 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release -DLUAU_BUILD_TESTS=OFF
           cmake --build "$RUNNER_TEMP/luau-build" --target Luau.Compile.CLI Luau.Repl.CLI --parallel 2
           "$RUNNER_TEMP/luau-build/luau-compile" --help | grep -F -- "--only-parse"
+      - name: Exercise normalized loop and call contracts in Luau
+        env:
+          LUVEX_NATIVE_LUAU: ${{ runner.temp }}/luau-build/luau
+        run: |
+          npm test -- tests/copied-numeric-loop-entry.test.ts tests/invariant-numeric-entry-guard.test.ts tests/native-numeric-entry-selector.test.ts tests/shared-call-entry.test.ts tests/dual-lane-numeric-prep.test.ts
       - name: Fetch pinned LunaUX public fixture corpus
         shell: bash
         run: |
