@@ -146,6 +146,11 @@ export function shareCopiedInnerPretests(proto: Prototype): Prototype {
     const exit=plain(compare.jumpTarget), move=plain(next(compare)?.pc);
     if(!exit||move?.opcode!==Opcode.MOVE)return;
     const guard=plain(next(move)?.pc);
+    if(guard?.opcode===Opcode.MOVE){
+      const common=plain(next(guard)?.pc);
+      if(common&&common!==exit)return {compare,exit,move,guard,jump:common,fall:common};
+      return;
+    }
     if(!guard||(guard.opcode!==Opcode.JUMPIF&&guard.opcode!==Opcode.JUMPIFNOT)||guard.a!==move.a)return;
     const jump=plain(guard.jumpTarget), fall=plain(next(guard)?.pc);
     if(!jump||!fall||jump===fall||jump===exit||fall===exit)return;
@@ -154,7 +159,8 @@ export function shareCopiedInnerPretests(proto: Prototype): Prototype {
   type Pretest=NonNullable<ReturnType<typeof pretest>>;
   const equivalent=(a:Pretest,b:Pretest)=>
     a.compare.a===b.compare.a&&a.compare.aux===b.compare.aux&&a.exit===b.exit&&
-    a.move.rawWord===b.move.rawWord&&a.guard.opcode===b.guard.opcode&&a.jump===b.jump&&a.fall===b.fall;
+    a.move.rawWord===b.move.rawWord&&a.guard.opcode===b.guard.opcode&&
+    (a.guard.opcode!==Opcode.MOVE||a.guard.rawWord===b.guard.rawWord)&&a.jump===b.jump&&a.fall===b.fall;
   const copies=ops.filter(i=>i.opcode===Opcode.JUMPIFNOTLE)
     .flatMap(i=>{const p=pretest(i.pc);return p?[p]:[];});
   if(copies.length<3)return proto;
@@ -178,13 +184,26 @@ export function shareCopiedInnerPretests(proto: Prototype): Prototype {
     if(pending.length||seen.has(left)||seen.has(right))continue;
     const reached=alternatives.filter(p=>{
       const id=at(p.compare);
-      return id!==undefined&&cfg!.blocks[id]!.startPc===p.compare.pc&&seen.has(id);
+      if(id===undefined||!seen.has(id))return false;
+      const block=cfg!.blocks[id]!;
+      if(block.startPc===p.compare.pc)return true;
+      if(p.guard.opcode!==Opcode.MOVE||block.instructions.length!==3||block.instructions[2]!==p.compare)return false;
+      const [one,add]=block.instructions;
+      const value=one&&resultOf(one,new Map(),proto);
+      // Branch directly to the comparison on the first trip, not to the
+      // increment that remains the repeated path's entry.
+      return value===1&&add?.opcode===Opcode.ADD&&add.a===p.compare.a&&
+        add.b===p.compare.a&&add.c===one?.a&&one.a!==add.a;
     });
     if(reached.length!==1)continue;
-    const delta=reached[0]!.compare.pc-select.pc-1;
-    if(delta<-32768||delta>32767)continue;
+    const keep=reached[0]!.compare;
+    const sources=a.guard.opcode===Opcode.MOVE?[a.compare,b.compare]:[select];
+    if(sources.some(i=>keep.pc-i.pc-1< -32768||keep.pc-i.pc-1>32767))continue;
     const code=proto.code.slice();
-    code[select.pc]=encodeAd(Opcode.JUMP,0,delta);
+    for(const i of sources){
+      code[i.pc]=encodeAd(Opcode.JUMP,0,keep.pc-i.pc-1);
+      if(i.width===2)code[i.pc+1]=encodeAbc(Opcode.NOP,0,0,0);
+    }
     const instructions=decodeCodeStream(code,proto.constants.length);
     for(const i of instructions)i.originalPc=get(i.pc)?.originalPc??i.pc;
     return {...proto,code,instructions};

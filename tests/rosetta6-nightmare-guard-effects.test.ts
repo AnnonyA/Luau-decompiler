@@ -116,3 +116,53 @@ it.each([false,true])("executes the open-argument effect in the chosen arm (sele
   expect(emitted).toMatch(/\w+\(\.\.\.\)/);
   runBoth(root,keep?"29\tnil\nnil\n29\tnil\nnil\n":"29\tnil\n23\n29\tnil\n17\n");
 });
+
+function incrementBeforeTest(different=false) {
+  const {labels,put,mark,go,finish}=assembler();
+  put(ad(Opcode.LOADN,2,1),ad(Opcode.LOADN,4,1),ad(Opcode.LOADN,5,1),ad(Opcode.LOADN,6,1),ad(Opcode.LOADN,7,0));
+  go(Opcode.FORNPREP,4,"done");
+  go(Opcode.JUMPIF,3,"second"); // Bypasses the first selector.
+  mark("select");
+  go(Opcode.JUMPIFNOT,0,"second");
+  for(const lane of ["first","second","repeat"]){
+    if(lane==="repeat"){
+      mark("advance");
+      put(ad(Opcode.LOADN,10,1),abc(Opcode.ADD,2,2,10));
+    }
+    mark(lane);
+    go(Opcode.JUMPIFNOTLE,2,"step",1);
+    put(abc(Opcode.MOVE,8,0,0),abc(Opcode.MOVE,9,lane==="repeat"&&different?1:2,0));
+    if(lane!=="repeat")go(Opcode.JUMP,0,"body");
+  }
+  mark("body");
+  put(abc(Opcode.ADD,7,7,9));
+  go(Opcode.JUMP,0,"advance");
+  mark("step");
+  go(Opcode.FORNLOOP,4,"select");
+  mark("done");
+  put(abc(Opcode.RETURN,7,2,0));
+  return {labels,p:proto({maxStackSize:11,numParams:4,instructions:finish()})};
+}
+
+it.each([false,true])("redirects all exact first comparisons without incrementing early (different copy: %s)",different=>{
+  const {p,labels}=incrementBeforeTest(different);
+  const input=decode(p).module.prototypes[0]!;
+  const normalized=shareCopiedInnerPretests(input);
+  if(different){
+    expect(normalized).toBe(input);
+    return;
+  }
+  for(const label of ["first","second"]){
+    expect(normalized.instructions.find(i=>i.pc===labels.get(label)))
+      .toMatchObject({opcode:Opcode.JUMP,jumpTarget:labels.get("repeat")});
+  }
+  const root=[ad(Opcode.NEWCLOSURE,0,0)];
+  for(const n of [0,1,4])for(const flag of [0,1]){
+    root.push(abc(Opcode.GETGLOBAL,1,0,0),0,abc(Opcode.MOVE,2,0,0),
+      abc(Opcode.LOADB,3,0,0),ad(Opcode.LOADN,4,n),ad(Opcode.LOADN,5,0),
+      abc(Opcode.LOADB,6,flag,0),abc(Opcode.CALL,2,5,2),abc(Opcode.CALL,1,2,1));
+  }
+  root.push(abc(Opcode.RETURN,0,1,0));
+  const main=proto({maxStackSize:7,children:[p],constants:strings("print"),instructions:root});
+  runBoth(main,"0\n0\n1\n1\n10\n10\n",{...main,children:[{...p,instructions:[...normalized.code]}]});
+});

@@ -12,8 +12,9 @@ function assembler(){
   const patches:Array<[number,Opcode,number,string]>=[];
   const put=(...words:number[])=>code.push(...words);
   const mark=(label:string)=>labels.set(label,code.length);
-  const go=(op:Opcode,reg:number,label:string)=>{
+  const go=(op:Opcode,reg:number,label:string,aux?:number)=>{
     patches.push([code.length,op,reg,label]);put(0);
+    if(aux!==undefined)put(aux);
   };
   const finish=()=>{
     for(const [pc,op,reg,label] of patches)code[pc]=ad(op,reg,labels.get(label)!-pc-1);
@@ -131,4 +132,69 @@ it.each([false,true])("preserves a converging exit suffix through both distinct 
   const main=proto({maxStackSize:7,children:[exitSuffix(hasWork)],constants:strings("print"),instructions:root});
   if(hasWork)expect(sourceOf(main)).toMatch(/\(23\)/);
   observe(main,hasWork?"23\n31\n17\n31\n":"31\n31\n");
+});
+
+
+function gatedInputs(ordered:boolean, wrongExit:boolean) {
+  const {put,mark,go,finish,labels}=assembler();
+  put(abc(Opcode.MOVE,5,2,0),ad(Opcode.LOADN,7,1),ad(Opcode.LOADN,11,2),
+    abc(Opcode.LOADNIL,12,0,0),ad(Opcode.LOADN,6,1));
+  go(Opcode.FORNPREP,5,"zero");
+  mark("cold");
+  go(Opcode.JUMPIFNOT,3,"hot");
+  for(const first of [true,false]){
+    if(!first)mark("hot");
+    if(ordered){
+      if(!first)put(abc(Opcode.LOADNIL,13,0,0));
+      go(Opcode.JUMPIFNOTLT,7,"reportIndex",11);
+      go(Opcode.JUMP,0,"again");
+    }else {
+      put(abc(Opcode.GETTABLE,8,0,7),abc(Opcode.MOVE,9,1,0),abc(Opcode.MOVE,10,8,0),abc(Opcode.CALL,9,2,2));
+      go(Opcode.JUMPIFEQ,9,"reportIndex",12);
+      go(Opcode.JUMP,0,"again");
+    }
+  }
+  mark("reportIndex");
+  put(abc(Opcode.MOVE,9,1,0),abc(Opcode.MOVE,10,7,0),abc(Opcode.CALL,9,2,1));
+  mark("again");
+  go(Opcode.FORNLOOP,5,"hot");
+  if(ordered){
+    go(Opcode.JUMPIF,3,"done");
+    go(Opcode.JUMP,0,"done");
+  }
+  mark("zero");
+  if(ordered){
+    go(Opcode.JUMPIF,3,wrongExit?"other":"done");
+    go(Opcode.JUMP,0,"done");
+  }
+  mark("done");
+  put(abc(Opcode.RETURN,0,1,0));
+  if(ordered&&wrongExit){
+    mark("other");
+    put(abc(Opcode.MOVE,9,1,0),ad(Opcode.LOADN,10,99),abc(Opcode.CALL,9,2,1),abc(Opcode.RETURN,0,1,0));
+  }
+  return {child:proto({numParams:4,maxStackSize:14,instructions:finish()}),labels};
+}
+
+it.each([
+  {ordered:false,wrongExit:false},
+  {ordered:true,wrongExit:false},
+  {ordered:true,wrongExit:true},
+])("proves matched compare paths including separate truth exits ($ordered, $wrongExit)",({ordered,wrongExit})=>{
+  const {child,labels}=gatedInputs(ordered,wrongExit);
+  const input=decode(child).module.prototypes[0]!;
+  const normalized=shareNumericFirstEntryPackets(input);
+  if(wrongExit)expect(normalized).toBe(input);
+  else expect(normalized.instructions.find(i=>i.pc===labels.get("cold")))
+    .toMatchObject({opcode:Opcode.JUMP,jumpTarget:labels.get("hot")});
+  const root=[ad(Opcode.NEWCLOSURE,0,0),abc(Opcode.NEWTABLE,1,0,0),2,
+    ad(Opcode.LOADN,2,3),ad(Opcode.LOADN,3,7),abc(Opcode.SETLIST,1,2,3),1];
+  for(const count of [0,2])for(const flag of [0,1]){
+    root.push(abc(Opcode.MOVE,2,0,0),abc(Opcode.MOVE,3,1,0),abc(Opcode.GETGLOBAL,4,0,0),0,
+      ad(Opcode.LOADN,5,count),abc(Opcode.LOADB,6,flag,0),abc(Opcode.CALL,2,5,1));
+  }
+  root.push(abc(Opcode.RETURN,0,1,0));
+  const main=proto({maxStackSize:7,children:[child],constants:strings("print"),instructions:root});
+  observe(main, ordered?(wrongExit?"99\n2\n2\n":"2\n2\n"):"3\n1\n7\n2\n3\n1\n7\n2\n",
+    {...main,children:[{...child,instructions:[...normalized.code]}]});
 });

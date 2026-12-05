@@ -10,6 +10,11 @@ import type {Prototype} from "./Prototype.js";
  * same lookup/arithmetic as the normal step. Keep the real native latch;
  * route only the first body entrance through its proved common packet. */
 export function shareNumericFirstEntryPackets(proto:Prototype):Prototype {
+  const first=shareEntry(proto);
+  return first===proto?proto:shareEntry(first);
+}
+
+function shareEntry(proto:Prototype):Prototype {
   const ops=proto.instructions;
   if(proto.locals.length||proto.feedback.length||ops.length>4096)return proto;
   const latches=ops.filter(i=>i.opcode===Opcode.FORNLOOP);
@@ -161,10 +166,10 @@ export function shareNumericFirstEntryPackets(proto:Prototype):Prototype {
     }
     return true;
   };
-  // Same-exit loops can also copy a short effectful entry packet. Test the
-  // two executions together, synchronizing observable instructions rather
-  // than moving or dropping the lookup and its fixed scalar call.
-  const proveCopiedCall = (cold:number, hot:number):boolean => {
+  // Prove the entry copies together: align each observable instruction
+  // and ensure continuations cannot read differing scratch slots. The
+  // supported packets are a lookup and its scalar call or an ordered pretest.
+  const proveCopiedEntry = (cold:number, hot:number, compare=false, orderedPretest=false):boolean => {
     if(refs.size)return false;
     type Lane = {pc:number; state:string[]};
     type Pair = {left:Lane; right:Lane; facts:ReadonlyMap<string,boolean>; effects:number};
@@ -182,6 +187,7 @@ export function shareNumericFirstEntryPackets(proto:Prototype):Prototype {
         if(i.opcode===Opcode.MOVE)state[i.a]=state[i.b]!;
         else if(i.opcode===Opcode.LOADN)state[i.a]="n"+i.d;
         else if(i.opcode===Opcode.LOADK)state[i.a]="k"+i.constantIndex;
+        else if(i.opcode===Opcode.LOADNIL)state[i.a]="nil";
         else if(i.opcode===Opcode.JUMPIF||i.opcode===Opcode.JUMPIFNOT){
           const key=state[i.a]!;
           const truth=key.startsWith("n")?true:facts.get(key);
@@ -194,7 +200,7 @@ export function shareNumericFirstEntryPackets(proto:Prototype):Prototype {
       return {trace};
     };
     const work:Pair[]=[{left:{pc:cold,state:base},right:{pc:hot,state:base},facts:new Map(),effects:0}];
-    let copiedCall=false;
+    let matchedEffect=false;
     const dead=new Map<string,boolean>();
     const isDead=(pc:number,reg:number)=>{
       const key=pc+":"+reg;
@@ -222,15 +228,29 @@ export function shareNumericFirstEntryPackets(proto:Prototype):Prototype {
         work.push({...pair,left:{pc:xp,state:a},right:{pc:yp,state:b},effects:pair.effects+1});
         return true;
       };
-      if(pair.effects===0&&(x.opcode===Opcode.GETTABLE||x.opcode===Opcode.GETTABLEKS)&&x.a===y.a||
-        pair.effects===1&&x.opcode===Opcode.CALL&&x.b!==0&&x.c===2&&x.rawWord===y.rawWord){
+      if(orderedPretest&&pair.effects===0&&(x.opcode===Opcode.JUMPIFNOTLT||x.opcode===Opcode.JUMPIFNOTLE)){
+        matchedEffect=true;
+        if(!enqueue(x.jumpTarget,y.jumpTarget))return false;
+      }else if(!orderedPretest&&compare&&pair.effects===2&&(x.opcode===Opcode.JUMPIFEQ||x.opcode===Opcode.JUMPIFNOTEQ)&&
+        x.uses.some(r=>a[r]==="effect1")){
+        if(!enqueue(x.jumpTarget,y.jumpTarget))return false;
+      }else if(!orderedPretest&&(pair.effects===0&&(x.opcode===Opcode.GETTABLE||x.opcode===Opcode.GETTABLEKS)&&x.a===y.a||
+        pair.effects===1&&x.opcode===Opcode.CALL&&x.b!==0&&x.c===2&&x.rawWord===y.rawWord)){
         if(x.constantIndex!==y.constantIndex)return false;
-        if(x.opcode===Opcode.CALL)copiedCall=true;
+        if(x.opcode===Opcode.CALL){
+          matchedEffect=true;
+          // A native call may reuse slots above its base. Preserve only
+          // equality of matching prior slots, not their old truth or value.
+          for(let r=x.a+1;r<base.length;r++){
+            a[r]=`call-scratch:${pair.effects}:${r}:${a[r]}`;
+            b[r]=`call-scratch:${pair.effects}:${r}:${b[r]}`;
+          }
+        }
         a[x.a]=b[y.a]="effect"+pair.effects;
       }else return false;
       if(!enqueue(next(x),next(y)))return false;
     }
-    return copiedCall;
+    return matchedEffect;
   };
   // The exhausted and zero-trip paths may each own a copy of the same
   // straight-line continuation before reaching a common native address.
@@ -250,6 +270,12 @@ export function shareNumericFirstEntryPackets(proto:Prototype):Prototype {
     }
     return false;
   };
+  const sameTruthExit=(a:number|undefined,b:number|undefined):boolean=>{
+    const x=get(through(a)),y=get(through(b));
+    if(!x||!y||(x.opcode!==Opcode.JUMPIF&&x.opcode!==Opcode.JUMPIFNOT)||y.opcode!==x.opcode||y.a!==x.a)return false;
+    const taken=through(x.jumpTarget),fall=through(next(x));
+    return taken!==undefined&&fall!==undefined&&taken===through(y.jumpTarget)&&fall===through(next(y));
+  };
   const cfg=buildControlFlowGraph(proto);
   let dom:ReturnType<typeof computeDominators>|undefined, loops:NaturalLoop[]|undefined;
   for(const {prep,step,signed:adjacent} of preps){
@@ -259,7 +285,7 @@ export function shareNumericFirstEntryPackets(proto:Prototype):Prototype {
     if(cold===undefined||exit===undefined||!opener||opener.width!==1||pinned.has(cold)||targets.has(cold))continue;
     const id=cfg.blockOfPc.get(cold), block=id===undefined?undefined:cfg.blocks[id];
     if(!block||block.startPc!==cold||block.predecessors.length!==1||block.predecessors[0]!==cfg.blockOfPc.get(prep.pc))continue;
-    const matching=latches.filter(i=>i.a===prep.a&&(through(next(i))===exit||signed===1&&sameExit(next(i),exit)));
+    const matching=latches.filter(i=>i.a===prep.a&&(through(next(i))===exit||signed===1&&(sameExit(next(i),exit)||sameTruthExit(next(i),exit))));
     if(matching.length!==1)continue;
     const latch=matching[0]!, hot=latch.jumpTarget;
     if(hot===undefined||hot===cold||hot===exit||!get(hot)||pinned.has(hot))continue;
@@ -272,18 +298,26 @@ export function shareNumericFirstEntryPackets(proto:Prototype):Prototype {
     const prepBlock=cfg.blockOfPc.get(prep.pc);
     if(copiedExit&&(prepBlock===undefined||!dom.dominates(prepBlock,latchBlock)||
       pinned.has(prep.pc)||[prep.a,prep.a+1,prep.a+2].some(r=>refs.has(r))))continue;
+    let copiedCall=false;
     if(signed===undefined){
       if(copiedExit||prepBlock===undefined||pinned.has(prep.pc)||!dom.dominates(prepBlock,latchBlock)||
-        !proveCopiedCall(cold,hot))continue;
+        !proveCopiedEntry(cold,hot))continue;
+      copiedCall=true;
     }else if(signed>0&&!copiedExit){
       const close=ops[index.get(latch.pc)!-1];
-      const prepBlock=cfg.blockOfPc.get(prep.pc);
-      if(close?.opcode!==Opcode.CLOSEUPVALS||cfg.blockOfPc.get(close.pc)!==latchBlock||prepBlock===undefined)continue;
-      loops??=findNaturalLoops(cfg,dom);
-      if(!loops.some(l=>l.kind==="generic-for"&&l.blocks.includes(prepBlock)&&l.blocks.includes(hotBlock)&&l.blocks.includes(latchBlock)))continue;
-      captured={counter:prep.a+2,close};
+      if(close?.opcode===Opcode.CLOSEUPVALS&&cfg.blockOfPc.get(close.pc)===latchBlock&&prepBlock!==undefined){
+        loops??=findNaturalLoops(cfg,dom);
+        if(loops.some(l=>l.kind==="generic-for"&&l.blocks.includes(prepBlock)&&l.blocks.includes(hotBlock)&&l.blocks.includes(latchBlock)))
+          captured={counter:prep.a+2,close};
+      }
+      if(!captured){
+        if(prepBlock===undefined||pinned.has(prep.pc)||!dom.dominates(prepBlock,latchBlock)||
+          !proveCopiedEntry(cold,hot,true))continue;
+        copiedCall=true;
+      }
     }
-    if(signed!==undefined&&!prove(cold,hot,captured,copiedExit))continue;
+    if(!copiedCall&&!prove(cold,hot,captured,copiedExit)&&
+      !(signed===1&&copiedExit&&sameTruthExit(next(latch),exit)&&proveCopiedEntry(cold,hot,false,true)))continue;
     const delta=hot-cold-1;
     if(delta<-32768||delta>32767)continue;
     const code=proto.code.slice();code[cold]=encodeAd(Opcode.JUMP,0,delta);

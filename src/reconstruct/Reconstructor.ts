@@ -3642,8 +3642,9 @@ class SourceBuilder {
   /** An already materialized empty table in a simple diamond can be
    * replaced by the arm's completed list only when no operation has
    * observed the original identity, on either path. */
-  private privateOpenListOwner(sink: DecodedInstruction): string | undefined {
-    if (sink.c !== 0 || sink.aux !== 1 || sink.b <= sink.a) return undefined;
+  private privateOpenListOwner(sink: DecodedInstruction, keyed?:DecodedInstruction): string | undefined {
+    const prefix=(sink.aux??1)-1;
+    if (sink.c !== 0 || prefix < 0 || prefix > 24 || sink.b <= sink.a) return undefined;
     const owner = this.env.get(sink.a);
     if (!owner?.name || !owner.pinned || owner.alias || owner.forwardRef || !this.isDeclaredInScope(owner.name)) return undefined;
     const cfg=this.ir.cfg, home=cfg.blockOfPc.get(sink.pc);
@@ -3667,17 +3668,24 @@ class SourceBuilder {
       this.ir.dominators.dominates(guard.id,home)&&
       (!this.referenceCaptureCanReach(sink.a,alloc.pc)||this.noOpenCellsAtPrep(guard.id,alloc.pc,sink.a))){
       const checking=new Set<number>(), proved=new Set<number>();
-      let instructions=0;
+      let instructions=0, prefixOwner:DecodedInstruction|undefined;
       const privatePath=(id:number):boolean=>{
         if(proved.has(id))return true;
         const b=cfg.blocks[id]!;
-        if(checking.has(id)||checking.size+proved.size>=12||b.unreachable||
+        if(checking.has(id)||checking.size+proved.size>=(prefix?32:12)||b.unreachable||
           !this.ir.dominators.dominates(guard.id,id))return false;
         checking.add(id);
         for(const i of b.instructions){
           if(id===guard.id&&i.pc<=alloc.pc)continue;
           if(id===home&&i.pc>=sink.pc)break;
-          if(++instructions>100||isFastCall(i.opcode)||i.opcode===Opcode.CLOSEUPVALS&&i.a<=sink.a)return false;
+          if(++instructions>(prefix?180:100)||isFastCall(i.opcode)||i.opcode===Opcode.CLOSEUPVALS&&i.a<=sink.a)return false;
+          if(i===keyed)continue;
+          if(prefix&&i.opcode===Opcode.SETLIST&&i.a===sink.a&&i.b>sink.a&&i.aux===1&&i.c===prefix+1&&
+            this.ir.dominators.dominates(id,home)){
+            if(prefixOwner&&i!==prefixOwner)return false;
+            prefixOwner=i;
+            continue;
+          }
           if(observes(i)&&!(i.opcode===Opcode.MOVE&&i.b===sink.a&&i.a!==sink.a&&this.openListTruthCopy(i,id)))
             return false;
         }
@@ -3688,8 +3696,9 @@ class SourceBuilder {
         checking.delete(id);proved.add(id);
         return true;
       };
-      if(privatePath(home)&&proved.has(guard.id))return owner.name;
+      if(privatePath(home)&&proved.has(guard.id)&&(!prefix||prefixOwner))return owner.name;
     }
+    if (prefix||keyed) return undefined;
     if (guard.successors.length!==2 || !guard.successors.includes(home)) return undefined;
     if (alloc) {
       if (alloc.opcode !== Opcode.NEWTABLE || alloc.a !== sink.a ||
@@ -4167,6 +4176,29 @@ class SourceBuilder {
     return length;
   }
 
+  private privateVarargRecordSuffix(basic:BasicBlock,index:number):Statement[]|undefined {
+    const [store,producer,sink]=basic.instructions.slice(index,index+3);
+    const keyedProducer=basic.instructions[index-1], keyedArgs=basic.instructions[index-2];
+    // The keyed value reads the same varargs. Require its own pack to be
+    // adjacent too: a join may otherwise have materialized it as a scalar.
+    if(!store||store.opcode!==Opcode.SETTABLE||keyedProducer?.call?.argumentCount!=="multret"||
+      keyedProducer.call.resultCount!==1||keyedProducer.a!==store.a||
+      keyedArgs?.opcode!==Opcode.GETVARARGS||keyedArgs.b!==0||keyedArgs.a<=keyedProducer.a||
+      this.consumed.has(keyedArgs.pc)||this.consumed.has(keyedProducer.pc)||
+      producer?.opcode!==Opcode.GETVARARGS||
+      producer.b!==0||sink?.opcode!==Opcode.SETLIST||sink.c!==0||sink.aux!==1||
+      sink.a!==store.b||producer.a!==sink.b||store.a===sink.a||store.c===sink.a||
+      this.pendingStack.length||this.openPacks.size||this.consumed.has(producer.pc)||
+      this.consumed.has(sink.pc)||this.terminalVarargProducers.has(producer.pc)||
+      !this.isPackForwarded(producer.a,producer.pc))return;
+    const owner=this.privateOpenListOwner(sink,store);
+    if(!owner)return;
+    const key=this.readRegister(store.c,store),value=singleValue(this.readRegister(store.a,store));
+    const produced=this.interpret(producer);
+    const fields:TableField[]=[{key,value},{list:true,value:this.readRegister(sink.b,sink)}];
+    return [...produced.statements,{kind:"assign",targets:[ident(owner)],values:[{kind:"table",fields}]}];
+  }
+
   private emitStraight(basic: BasicBlock): Statement[] {
     this.localFactories.clear();
     const statements: Statement[] = [];
@@ -4176,6 +4208,10 @@ class SourceBuilder {
       if (repeated) { index += repeated - 1; continue; }
       if (this.consumed.has(insn.pc) || isControlOnly(insn.opcode)) {
         continue;
+      }
+      if(insn.opcode===Opcode.SETTABLE){
+        const suffix=this.privateVarargRecordSuffix(basic,index);
+        if(suffix){statements.push(...suffix);index+=2;continue;}
       }
       if (insn.opcode === Opcode.RETURN) {
         // Unobserved constructors still allocate and evaluate their fields.
@@ -4514,8 +4550,15 @@ class SourceBuilder {
           });
           break;
         }
-        const replacement: Expression={kind:"table",fields:normalizeArrayFields(fields)};
         const owner=this.privateOpenListOwner(insn);
+        if(owner&&startIndex>1){
+          const prefix=Array.from({length:startIndex-1},(_,i):TableField=>{
+            const key=lit(i+1);
+            return {list:true,key,value:{kind:"index",table:ident(owner),key}};
+          });
+          fields.unshift(...prefix);
+        }
+        const replacement: Expression={kind:"table",fields:normalizeArrayFields(fields)};
         if(owner) statements.push({kind:"assign",targets:[ident(owner)],values:[replacement]});
         else statements.push(...this.define(insn.a,replacement,insn,true));
         break;
