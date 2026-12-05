@@ -1,0 +1,74 @@
+{
+  "generator": "typed-v3",
+  "cases": 3,
+  "profiles": [
+    "O1g1+x6+o4"
+  ],
+  "totals": {
+    "base": {
+      "pass": 1,
+      "mismatch": 2
+    },
+    "candidate": {
+      "pass": 2,
+      "mismatch": 1
+    }
+  },
+  "by_profile": {
+    "base": {
+      "O1g1+x6+o4": 2
+    },
+    "candidate": {
+      "O1g1+x6+o4": 1
+    }
+  },
+  "failures": {
+    "base": [
+      {
+        "case": "captured_args",
+        "profile": "O1g1+x6+o4",
+        "kind": "mismatch",
+        "detail": "printed 0 lines, want 8"
+      },
+      {
+        "case": "strings",
+        "profile": "O1g1+x6+o4",
+        "kind": "mismatch",
+        "detail": "printed 0 lines, want 8"
+      }
+    ],
+    "candidate": [
+      {
+        "case": "strings",
+        "profile": "O1g1+x6+o4",
+        "kind": "mismatch",
+        "detail": "printed 0 lines, want 8"
+      }
+    ]
+  },
+  "quality": {
+    "round_trips": 1,
+    "by_decompiler": {
+      "base": {
+        "round_trips": 1,
+        "similarity": 72.24628925323486,
+        "size": 1.0704450848543068,
+        "locals": 1.1225490196078431,
+        "nesting": -3.0,
+        "endless": 1,
+        "cpu_ms_median": 1535.964,
+        "cpu_ms_total": 1535.964
+      },
+      "candidate": {
+        "round_trips": 1,
+        "similarity": 72.24628925323486,
+        "size": 1.0704450848543068,
+        "locals": 1.1225490196078431,
+        "nesting": -3.0,
+        "endless": 1,
+        "cpu_ms_median": 1619.113,
+        "cpu_ms_total": 1619.113
+      }
+    }
+  }
+}

@@ -102,6 +102,39 @@ export function shareCopyOfLoopRefresh(proto: Prototype): Prototype {
       code[jump.pc] = encodeAd(Opcode.JUMPBACK, jump.a, delta);
     }
   }
+  // The outer edge may already execute the record lookup before its
+  // jump. In that form redirect only to the identical field-load suffix,
+  // not to the beginning of the inner refresh (which would read twice).
+  for (const head of cfg.blocks) {
+    const fields = head.instructions;
+    const innerId = head.successors[0];
+    if (head.unreachable || fields.length < 2 || fields.length > 4 ||
+        !fields.every(op => op.opcode === Opcode.GETTABLEKS) ||
+        head.successors.length !== 1 || innerId === undefined || !dom.dominates(head.id, innerId)) continue;
+    const inner = cfg.blocks[innerId]!;
+    const copies = inner.predecessors.flatMap(id => {
+      const block = cfg.blocks[id]!, ops = block.instructions;
+      const last = ops.at(-1);
+      if (ops.length !== fields.length + 2 || !dom.dominates(innerId, id) ||
+          ops[0]?.opcode !== Opcode.GETTABLE || last?.opcode !== Opcode.JUMP ||
+          last.jumpTarget !== inner.startPc ||
+          !fields.every((field, i) => field.rawWord === ops[i + 1]!.rawWord &&
+            field.aux === ops[i + 1]!.aux)) return [];
+      return [block];
+    });
+    if (copies.length !== 1) continue;
+    const copy = copies[0]!;
+    const fetch = copy.instructions[0]!, refresh = copy.instructions[1]!.pc;
+    for (const id of head.predecessors) {
+      const pred = cfg.blocks[id]!, jump = pred.instructions.at(-1);
+      if (jump?.opcode !== Opcode.JUMP || jump.jumpTarget !== head.startPc ||
+          pred.instructions.at(-2)?.rawWord !== fetch.rawWord || !dom.dominates(innerId, id)) continue;
+      const delta = refresh - jump.pc - 1;
+      if (delta < -32768 || delta > 32767) continue;
+      code ??= proto.code.slice();
+      code[jump.pc] = encodeAd(Opcode.JUMP, jump.a, delta);
+    }
+  }
   if (!code) return proto;
   const instructions = decodeCodeStream(code, proto.constants.length);
   for (const [i, op] of instructions.entries()) op.originalPc = ops[i]!.originalPc ?? ops[i]!.pc;

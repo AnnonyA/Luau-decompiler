@@ -260,12 +260,42 @@ function shareEntry(proto:Prototype):Prototype {
       };
       if(callPackets){
         if(pair.effects>=(copiedContinuation?10:6))return false;
-        if(copiedContinuation&&x.opcode===Opcode.JUMPXEQKN&&x.aux===y.aux&&a[x.a]?.startsWith("call-result:")){
+        // Align a FASTCALL1 along with the exact ordinary call it can
+        // fall back to. Neither path gains nor loses a native lookup.
+        if(copiedContinuation&&x.opcode===Opcode.FASTCALL1&&x.rawWord===y.rawWord){
+          const lane=(fastcall:DecodedInstruction)=>{
+            const move=get(next(fastcall)), imp=move&&get(next(move)), call=imp&&get(next(imp));
+            if(move?.opcode!==Opcode.MOVE||imp?.opcode!==Opcode.GETIMPORT||call?.opcode!==Opcode.CALL||
+              call.b!==2||call.c!==2||move.b!==fastcall.b||imp.a!==call.a||move.a!==call.a+1||
+              fastcall.jumpTarget!==next(call)||[move,imp,call].some(op=>targets.has(op.pc)))return;
+            return {move,imp,call};
+          };
+          const left=lane(x),right=lane(y);
+          if(!left||!right||left.move.rawWord!==right.move.rawWord||left.imp.rawWord!==right.imp.rawWord||
+            left.imp.aux!==right.imp.aux||left.call.rawWord!==right.call.rawWord)return false;
+          const baseSlot=left.call.a;
+          for(let reg=baseSlot+1;reg<base.length;reg++){
+            a[reg]=`fast-scratch:${pair.effects}:${reg}:${a[reg]}`;
+            b[reg]=`fast-scratch:${pair.effects}:${reg}:${b[reg]}`;
+          }
+          a[baseSlot]=b[baseSlot]=`fast-result:${pair.effects}`;
+          matchedEffect=true;
+          if(!enqueue(x.jumpTarget,y.jumpTarget))return false;
+          continue;
+        }
+        if(copiedContinuation&&(x.opcode===Opcode.JUMPIFEQ||x.opcode===Opcode.JUMPIFNOTEQ)&&
+          x.uses.some(reg=>a[reg]?.startsWith("fast-result:"))){
           if(!enqueue(x.jumpTarget,y.jumpTarget)||!enqueue(next(x),next(y)))return false;
           continue;
         }
-        if(copiedContinuation&&(x.opcode===Opcode.GETTABLEKS||x.opcode===Opcode.SUBK)&&x.constantIndex===y.constantIndex){
-          a[x.a]=b[y.a]=`paired-value:${pair.effects}`;
+        if(copiedContinuation&&x.opcode===Opcode.JUMPXEQKN&&x.aux===y.aux&&
+          (a[x.a]?.startsWith("call-result:")||a[x.a]?.startsWith("matched-member:"))){
+          if(!enqueue(x.jumpTarget,y.jumpTarget)||!enqueue(next(x),next(y)))return false;
+          continue;
+        }
+        if(copiedContinuation&&((x.opcode===Opcode.GETTABLEKS||x.opcode===Opcode.SUBK||x.opcode===Opcode.MODK)&&x.constantIndex===y.constantIndex||
+          (x.opcode===Opcode.ADD||x.opcode===Opcode.GETTABLE)&&x.rawWord===y.rawWord)){
+          a[x.a]=b[y.a]=`${x.opcode===Opcode.GETTABLEKS?"matched-member":"paired-value"}:${pair.effects}`;
           matchedEffect=true;
         }else if(x.opcode===Opcode.GETUPVAL&&x.b===y.b){
           a[x.a]=b[y.a]=`up:${pair.effects}:${x.b}`;
@@ -324,7 +354,7 @@ function shareEntry(proto:Prototype):Prototype {
   // straight-line continuation before reaching a common native address.
   // Check operands, order and arity, not just the common destination.
   const identicalExitOps=new Set([Opcode.NEWTABLE,Opcode.MOVE,Opcode.LOADK,
-    Opcode.LOADKX,Opcode.LOADN,Opcode.LOADNIL,Opcode.CALL,Opcode.GETGLOBAL,Opcode.GETUPVAL]);
+    Opcode.LOADKX,Opcode.LOADN,Opcode.LOADNIL,Opcode.CALL,Opcode.GETGLOBAL,Opcode.GETUPVAL,Opcode.ADD,Opcode.GETTABLEKS]);
   const sameExit=(a:number|undefined,b:number|undefined):boolean=>{
     for(let n=0;n<16;n++){
       a=through(a); b=through(b);
@@ -385,7 +415,7 @@ function shareEntry(proto:Prototype):Prototype {
       }
       if(!captured){
         if(prepBlock===undefined||pinned.has(prep.pc)||!dom.dominates(prepBlock,latchBlock)||
-          !proveCopiedEntry(cold,hot,"compare")&&!proveCopiedEntry(cold,hot,"reader")&&!proveCopiedEntry(cold,hot)&&!proveCopiedEntry(cold,hot,"calls"))continue;
+          !proveCopiedEntry(cold,hot,"compare")&&!proveCopiedEntry(cold,hot,"reader")&&!proveCopiedEntry(cold,hot)&&!proveCopiedEntry(cold,hot,"calls")&&!proveCopiedEntry(cold,hot,"copied-continuation"))continue;
         copiedCall=true;
       }
     }
