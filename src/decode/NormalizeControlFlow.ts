@@ -54,12 +54,89 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const numericLayout = numericEntries === placed ? placed : layoutControlFlow(numericEntries);
     const sharedFirstTrip = laidOut !== compact ? rejoinRepeatedFirstTrip(numericLayout) : numericLayout;
     const latest = sharedFirstTrip === numericLayout ? numericLayout : layoutControlFlow(sharedFirstTrip);
-    const normalized = linkDualLaneNumericPrep(latest);
+    const normalized = shareCopiedInnerPretests(linkDualLaneNumericPrep(latest));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
   return prototypes.some((prototype, index) => prototype !== module.prototypes[index])
     ? { ...module, prototypes } : module;
+}
+
+/** A split inner loop may enter its ordered pretest through two copies of
+ * the same register packet. Share only the comparison, remainder calculation
+ * and truth test that lead to the same native destinations; the loop body,
+ * iterator steps and exit effects are not moved. */
+export function shareCopiedInnerPretests(proto: Prototype): Prototype {
+  const ops = proto.instructions;
+  if (proto.locals.length || proto.feedback.length || ops.length > 4096 ||
+      !ops.some(i => i.opcode === Opcode.FORNLOOP || i.opcode === Opcode.FORGLOOP)) return proto;
+  const index = new Map(ops.map((insn, at) => [insn.pc, at]));
+  const get = (pc: number | undefined) => pc === undefined ? undefined : ops[index.get(pc) ?? -1];
+  const next = (i: DecodedInstruction) => ops[(index.get(i.pc) ?? -2) + 1];
+  const pinned = new Set<number>();
+  for (const i of ops) {
+    if (i.jumpTarget === undefined || !(isFastCall(i.opcode) || i.opcode === Opcode.FINCONSTRUCT ||
+        i.opcode === Opcode.LOADB && i.c !== 0)) continue;
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  }
+  function plain(pc: number | undefined): DecodedInstruction | undefined {
+    for (let n = 0; n < 6; n++) {
+      const i = get(pc);
+      if (!i || pinned.has(i.pc)) return;
+      if (i.opcode === Opcode.JUMP) pc = i.jumpTarget;
+      else if (i.opcode === Opcode.NOP) pc = next(i)?.pc;
+      else return i;
+    }
+  }
+  const packet = (entry: number | undefined) => {
+    const compare = plain(entry);
+    if (compare?.opcode !== Opcode.JUMPIFNOTLE || compare.aux === undefined) return;
+    const exit = plain(compare.jumpTarget);
+    const subtract = plain(next(compare)?.pc);
+    if (!exit || subtract?.opcode !== Opcode.SUB || subtract.b !== compare.aux ||
+        subtract.c !== compare.a || subtract.a === subtract.b || subtract.a === subtract.c) return;
+    const copy = next(subtract), branch = copy && next(copy);
+    if (copy?.opcode !== Opcode.MOVE || branch?.opcode !== Opcode.JUMPIFNOT ||
+        copy.a !== branch.a || pinned.has(copy.pc) || pinned.has(branch.pc)) return;
+    const yes = plain(branch.jumpTarget), no = plain(next(branch)?.pc);
+    if (!yes || !no || yes === no || yes === exit || no === exit) return;
+    return { compare, subtract, copy, branch, exit, yes, no };
+  };
+  let cfg: ReturnType<typeof buildControlFlowGraph> | undefined;
+  for (const select of ops) {
+    if ((select.opcode !== Opcode.JUMPIF && select.opcode !== Opcode.JUMPIFNOT) || pinned.has(select.pc)) continue;
+    const a = packet(next(select)?.pc), b = packet(select.jumpTarget);
+    if (!a || !b || a.compare === b.compare || a.subtract === b.subtract ||
+        a.compare.a !== b.compare.a || a.compare.aux !== b.compare.aux ||
+        a.subtract.rawWord !== b.subtract.rawWord || a.copy.rawWord !== b.copy.rawWord ||
+        a.branch.a !== b.branch.a || a.exit !== b.exit || a.yes !== b.yes || a.no !== b.no) continue;
+    // Choose the copy the actual inner body reenters. Cut the selection
+    // and join exit when asking about reachability: the next outer
+    // iteration is not evidence of this inner backedge.
+    cfg ??= buildControlFlowGraph(proto);
+    const id = (i: DecodedInstruction) => cfg!.blockOfPc.get(i.pc);
+    const selection = id(select), commonExit = id(a.exit);
+    const aHome = id(a.subtract), bHome = id(b.subtract);
+    if (selection === undefined || commonExit === undefined || aHome === undefined ||
+        bHome === undefined || aHome === bHome || cfg.blocks[selection]?.unreachable) continue;
+    const seen = new Set<number>(), pending = [id(a.yes), id(a.no)];
+    while (pending.length && seen.size < 640) {
+      const current = pending.pop();
+      if (current === undefined || current === selection || current === commonExit || seen.has(current)) continue;
+      seen.add(current);
+      pending.push(...cfg.blocks[current]!.successors);
+    }
+    if (pending.length || seen.has(aHome) === seen.has(bHome)) continue;
+    const keep = seen.has(aHome) ? a : b;
+    const distance = keep.compare.pc - select.pc - 1;
+    if (distance < -32768 || distance > 32767) continue;
+    const code = proto.code.slice();
+    code[select.pc] = encodeAd(Opcode.JUMP, 0, distance);
+    const instructions = decodeCodeStream(code, proto.constants.length);
+    for (const i of instructions) i.originalPc = get(i.pc)?.originalPc ?? i.pc;
+    return { ...proto, code, instructions };
+  }
+  return proto;
 }
 
 /** A peeled first counter trip may create a closure unconditionally because

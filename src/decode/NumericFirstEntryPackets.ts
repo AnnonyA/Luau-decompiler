@@ -48,13 +48,16 @@ export function shareNumericFirstEntryPackets(proto:Prototype):Prototype {
     for(const r of slots)if(a[r]!==b[r])return false;
     return true;
   };
-  const noRead=(from:number,slot:number,correlate:boolean)=>{
+  // Copied exits can lead through a large constructor. Keep only the most
+  // recent branch fact there instead of enumerating all prior guard choices.
+  const noRead=(from:number,slot:number,correlate:boolean,keepLast=false)=>{
+    const budget=keepLast ? Math.min(8192,ops.length*4) : 180;
     const todo:Array<[number,Map<number,boolean>]>=[[from,new Map()]],seen=new Set<string>();
     for(let k=0;k<todo.length;k++){
       const [pc,known]=todo[k]!;
       const key=pc+":"+[...known].sort(([a],[b])=>a-b).map(([r,v])=>r+":"+Number(v)).join(",");
       if(seen.has(key))continue;
-      if(seen.size>=180)return false;
+      if(seen.size>=budget)return false;
       seen.add(key);
       const i=get(pc);
       if(!i||i.uses.includes(slot)||i.opcode===Opcode.FASTCALL||i.opcode===Opcode.FASTPCALL)return false;
@@ -71,13 +74,14 @@ export function shareNumericFirstEntryPackets(proto:Prototype):Prototype {
       if(correlate&&!refs.has(i.a)&&(i.opcode===Opcode.JUMPIF||i.opcode===Opcode.JUMPIFNOT)&&i.jumpTarget!==undefined&&follow!==undefined){
         for(const [d,t] of [[i.jumpTarget,i.opcode===Opcode.JUMPIF],[follow,i.opcode===Opcode.JUMPIFNOT]] as const){
           if(known.has(i.a)&&known.get(i.a)!==t)continue;
-          todo.push([d,new Map([...known,[i.a,t]])]);
+          todo.push([d,keepLast?new Map([[i.a,t]]):new Map([...known,[i.a,t]])]);
         }
         continue;
       }
       const stable=new Map(known);
       for(const r of i.defs)stable.delete(r);
-      if(i.call?.resultCount==="multret"||i.opcode===Opcode.GETVARARGS&&i.b===0){
+      if(keepLast&&(i.call||i.opcode===Opcode.GETVARARGS||isFastCall(i.opcode)))stable.clear();
+      else if(i.call?.resultCount==="multret"||i.opcode===Opcode.GETVARARGS&&i.b===0){
         for(const r of stable.keys())if(r>=i.a)stable.delete(r);
       }
       for(const d of successors(i,follow))todo.push([d,stable]);
@@ -121,7 +125,7 @@ export function shareNumericFirstEntryPackets(proto:Prototype):Prototype {
     }
     return {states};
   };
-  const prove=(a:number,b:number,captured?:Captured)=>{
+  const prove=(a:number,b:number,captured?:Captured,copiedExit=false)=>{
     const todo:Array<Map<string,boolean>>=[new Map()];
     for(let k=0;k<todo.length;k++){
       if(k>=7)return false;
@@ -151,10 +155,28 @@ export function shareNumericFirstEntryPackets(proto:Prototype):Prototype {
       }
       if(l.event!.key!==r.event!.key||!sameSnapshot(l.event!.state,r.event!.state,refs))return false;
       for(let j=0;j<base.length;j++){
-        if(l.state[j]!==r.state[j]&&(refs.has(j)||!noRead(common,j,!!captured)))return false;
+        if(l.state[j]!==r.state[j]&&(refs.has(j)||!noRead(common,j,!!captured||copiedExit,copiedExit)))return false;
       }
     }
     return true;
+  };
+  // The exhausted and zero-trip paths may each own a copy of the same
+  // straight-line continuation before reaching a common native address.
+  // Check operands, order and arity, not just the common destination.
+  const identicalExitOps=new Set([Opcode.NEWTABLE,Opcode.MOVE,Opcode.LOADK,
+    Opcode.LOADKX,Opcode.LOADN,Opcode.LOADNIL,Opcode.CALL]);
+  const sameExit=(a:number|undefined,b:number|undefined):boolean=>{
+    for(let n=0;n<16;n++){
+      a=through(a); b=through(b);
+      if(a===undefined||b===undefined)return false;
+      if(a===b)return true;
+      const x=get(a),y=get(b);
+      if(!x||!y||x.rawWord!==y.rawWord||x.aux!==y.aux||
+        x.jumpTarget!==undefined||y.jumpTarget!==undefined||!identicalExitOps.has(x.opcode)||
+        x.call?.argumentCount==="multret"||x.call?.resultCount==="multret")return false;
+      a=next(x); b=next(y);
+    }
+    return false;
   };
   const cfg=buildControlFlowGraph(proto);
   let dom:ReturnType<typeof computeDominators>|undefined, loops:NaturalLoop[]|undefined;
@@ -164,7 +186,7 @@ export function shareNumericFirstEntryPackets(proto:Prototype):Prototype {
     if(cold===undefined||exit===undefined||!opener||opener.width!==1||pinned.has(cold)||targets.has(cold))continue;
     const id=cfg.blockOfPc.get(cold), block=id===undefined?undefined:cfg.blocks[id];
     if(!block||block.startPc!==cold||block.predecessors.length!==1||block.predecessors[0]!==cfg.blockOfPc.get(prep.pc))continue;
-    const matching=latches.filter(i=>i.a===prep.a&&through(next(i))===exit);
+    const matching=latches.filter(i=>i.a===prep.a&&(through(next(i))===exit||signed===1&&sameExit(next(i),exit)));
     if(matching.length!==1)continue;
     const latch=matching[0]!, hot=latch.jumpTarget;
     if(hot===undefined||hot===cold||hot===exit||!get(hot)||pinned.has(hot))continue;
@@ -173,7 +195,11 @@ export function shareNumericFirstEntryPackets(proto:Prototype):Prototype {
     dom??=computeDominators(cfg);
     if(dom.dominates(hotBlock,latchBlock))continue;
     let captured:Captured|undefined;
-    if(signed>0){
+    const copiedExit=through(next(latch))!==exit;
+    const prepBlock=cfg.blockOfPc.get(prep.pc);
+    if(copiedExit&&(prepBlock===undefined||!dom.dominates(prepBlock,latchBlock)||
+      pinned.has(prep.pc)||[prep.a,prep.a+1,prep.a+2].some(r=>refs.has(r))))continue;
+    if(signed>0&&!copiedExit){
       const close=ops[index.get(latch.pc)!-1];
       const prepBlock=cfg.blockOfPc.get(prep.pc);
       if(close?.opcode!==Opcode.CLOSEUPVALS||cfg.blockOfPc.get(close.pc)!==latchBlock||prepBlock===undefined)continue;
@@ -181,10 +207,17 @@ export function shareNumericFirstEntryPackets(proto:Prototype):Prototype {
       if(!loops.some(l=>l.kind==="generic-for"&&l.blocks.includes(prepBlock)&&l.blocks.includes(hotBlock)&&l.blocks.includes(latchBlock)))continue;
       captured={counter:prep.a+2,close};
     }
-    if(!prove(cold,hot,captured))continue;
+    if(!prove(cold,hot,captured,copiedExit))continue;
     const delta=hot-cold-1;
     if(delta<-32768||delta>32767)continue;
     const code=proto.code.slice();code[cold]=encodeAd(Opcode.JUMP,0,delta);
+    if(copiedExit){
+      const exhausted=next(latch);
+      if(exhausted===undefined)continue;
+      const offset=exhausted-prep.pc-1;
+      if(offset< -32768||offset>32767)continue;
+      code[prep.pc]=encodeAd(Opcode.FORNPREP,prep.a,offset);
+    }
     const instructions=decodeCodeStream(code,proto.constants.length);
     for(const [i,op] of instructions.entries())op.originalPc=ops[i]!.originalPc??ops[i]!.pc;
     return {...proto,code,instructions};

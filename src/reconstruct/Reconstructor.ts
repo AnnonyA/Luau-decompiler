@@ -881,7 +881,11 @@ class SourceBuilder {
             statements.push({ kind: "continue" });
             break;
           }
-          if (!this.loopTails.has(loop) && !loop.blocks.includes(successor) && !this.hasExternalExitWork(successor, loop)) {
+          // An enclosing diamond can own a detached exit suffix. Jumping
+          // to its exclusive stop is a join, not an early break; the caller
+          // still has to emit the work between that join and the loop exit.
+          const joinsDetachedArm = successor === stop && successor !== this.loopFollow(loop);
+          if (!this.loopTails.has(loop) && !joinsDetachedArm && !loop.blocks.includes(successor) && !this.hasExternalExitWork(successor, loop)) {
             statements.push({ kind: "break" });
             current = undefined;
             continue;
