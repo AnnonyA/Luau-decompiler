@@ -369,3 +369,106 @@ it.each(["same exit selector", "different exit selector", "observed scratch"] as
     expect(after.instructions.find(i=>i.opcode===Opcode.FORNPREP)?.jumpTarget).toBe(labels.get("exhausted"));
   },
 );
+
+it.each(["same reader","different reader","different comparison","unknown step guard"] as const)(
+  "shares copied nullary readers only when both comparisons and protected lanes agree (%s)", variant => {
+    const words:number[]=[];
+    const labels=new Map<string,number>(), patches:Array<[number,Opcode,number,string]>=[];
+    const label=(name:string)=>labels.set(name,words.length);
+    const jump=(opcode:Opcode,a:number,to:string,aux?:number)=>{
+      patches.push([words.length,opcode,a,to]);words.push(0);
+      if(aux!==undefined)words.push(aux);
+    };
+    const packet=(hot:boolean)=>{
+      words.push(abc(Opcode.GETUPVAL,7,hot&&variant==="different reader"?1:0),
+        abc(Opcode.CALL,7,1,2),ad(Opcode.LOADN,9,hot&&variant==="different comparison"?3:2));
+    };
+    words.push(abc(Opcode.MOVE,3,1),ad(Opcode.LOADN,5,1),ad(Opcode.LOADN,4,1));
+    jump(Opcode.FORNPREP,3,"exit");
+    label("cold");jump(Opcode.JUMPIF,0,"hot");packet(false);
+    jump(Opcode.JUMPIFEQ,7,"yes",9);jump(Opcode.JUMP,0,"no");
+    label("hot");packet(true);
+    jump(Opcode.JUMPIFNOT,variant==="unknown step guard"?0:4,"no");
+    jump(Opcode.JUMPIFEQ,7,"yes",9);
+    label("no");words.push(abc(Opcode.LOADB,8,0,1));
+    label("yes");words.push(abc(Opcode.LOADB,8,1),abc(Opcode.SETTABLE,8,2,5));
+    jump(Opcode.FORNLOOP,3,"hot");label("exit");words.push(abc(Opcode.RETURN,2,2));
+    for(const [pc,op,a,to] of patches)words[pc]=ad(op,a,labels.get(to)!-pc-1);
+    const body=proto({numParams:3,numUpvalues:2,maxStackSize:10,instructions:words});
+    const before=decode(body).module.prototypes[0]!;
+    const after=shareNumericFirstEntryPackets(before);
+    if(variant!=="same reader"){expect(after).toBe(before);return;}
+    expect(after.instructions.find(i=>i.pc===labels.get("cold")))
+      .toMatchObject({opcode:Opcode.JUMP,jumpTarget:labels.get("hot")});
+    const vm=process.env.LUVEX_NATIVE_LUAU;
+    if(!vm)return;
+    const factory=proto({numParams:2,children:[body],instructions:[
+      ad(Opcode.NEWCLOSURE,2,0),abc(Opcode.CAPTURE,0,0),abc(Opcode.CAPTURE,0,1),abc(Opcode.RETURN,2,2),
+    ]});
+    const src=sourceOf(proto({children:[factory],instructions:[ad(Opcode.NEWCLOSURE,0,0),abc(Opcode.RETURN,0,2)]}));
+    const dir=mkdtempSync(join(tmpdir(),"luvex-copied-reader-"));
+    try{
+      const file=join(dir,"reader.luau");
+      writeFileSync(file,`local make=assert(loadstring(${JSON.stringify(src)}))()
+for _, guard in ipairs({false,true}) do
+  local count=0
+  local run=make(function() count+=1;print("read",count);return count end,function() error("wrong reader") end)
+  local result=run(guard,3,{})
+  print(result[1],result[2],result[3],count)
+end
+`);
+      expect(execFileSync(vm,[file],{encoding:"utf8",timeout:5000})).toBe(
+        "read\t1\nread\t2\nread\t3\nfalse\ttrue\tfalse\t3\n".repeat(2),
+      );
+    }finally{rmSync(dir,{recursive:true,force:true});}
+  },
+);
+
+it.each(["same fill","different method","different exit"] as const)(
+  "merges copied method fills only with an identical shared store and exit (%s)", variant => {
+    const words:number[]=[];
+    const labels=new Map<string,number>(), patches:Array<[number,Opcode,number,string]>=[];
+    const label=(name:string)=>labels.set(name,words.length);
+    const jump=(opcode:Opcode,a:number,to:string)=>{
+      patches.push([words.length,opcode,a,to]);words.push(0);
+    };
+    const packet=(hot:boolean)=>words.push(abc(Opcode.MOVE,9,5),abc(Opcode.MOVE,10,5),
+      abc(Opcode.NAMECALL,7,0),hot&&variant==="different method"?1:0,abc(Opcode.CALL,7,4,2));
+    words.push(abc(Opcode.MOVE,3,1),ad(Opcode.LOADN,5,1),ad(Opcode.LOADN,4,1));
+    jump(Opcode.FORNPREP,3,"zero");
+    label("cold");packet(false);
+    label("store");words.push(abc(Opcode.SUBK,6,5,2),abc(Opcode.SETTABLE,6,2,7));
+    jump(Opcode.FORNLOOP,3,"hot");
+    label("exhausted");words.push(ad(Opcode.LOADN,6,11));jump(Opcode.JUMP,0,"end");
+    label("hot");packet(true);jump(Opcode.JUMP,0,"store");
+    label("zero");words.push(ad(Opcode.LOADN,6,variant==="different exit"?12:11));
+    label("end");words.push(abc(Opcode.RETURN,6,2));
+    for(const [pc,op,a,to] of patches)words[pc]=ad(op,a,labels.get(to)!-pc-1);
+    const body=proto({numParams:3,maxStackSize:11,constants:[
+      {kind:"string",value:"sub"},{kind:"string",value:"other"},{kind:"number",value:1},
+    ],instructions:words});
+    const before=decode(body).module.prototypes[0]!;
+    const after=shareNumericFirstEntryPackets(before);
+    if(variant!=="same fill"){expect(after).toBe(before);return;}
+    expect(after.instructions.find(i=>i.pc===labels.get("cold")))
+      .toMatchObject({opcode:Opcode.JUMP,jumpTarget:labels.get("hot")});
+    expect(after.instructions.find(i=>i.opcode===Opcode.FORNPREP)?.jumpTarget).toBe(labels.get("exhausted"));
+    const vm=process.env.LUVEX_NATIVE_LUAU;
+    if(!vm)return;
+    const src=sourceOf(proto({children:[body],instructions:[ad(Opcode.NEWCLOSURE,0,0),abc(Opcode.RETURN,0,2)]}));
+    const dir=mkdtempSync(join(tmpdir(),"luvex-shared-method-fill-"));
+    try{
+      const file=join(dir,"method.luau");
+      writeFileSync(file,`local run=assert(loadstring(${JSON.stringify(src)}))()
+local object={}
+function object:sub(a,b) assert(self==object);print("method",a,b);return "k"..a end
+local data={}
+print(run(object,0,data),next(data))
+print(run(object,2,data),data.k1,data.k2)
+`);
+      expect(execFileSync(vm,[file],{encoding:"utf8",timeout:5000})).toBe(
+        "11\tnil\nmethod\t1\t1\nmethod\t2\t2\n11\t0\t1\n",
+      );
+    }finally{rmSync(dir,{recursive:true,force:true});}
+  },
+);

@@ -194,8 +194,11 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
   // Prove the entry copies together: align each observable instruction
   // and ensure continuations cannot read differing scratch slots. The
   // supported packets are a lookup and its scalar call or an ordered pretest.
-  const proveCopiedEntry = (cold:number, hot:number, mode:"lookup"|"compare"|"pretest"|"reader"|"calls"|"copied-continuation"|"paired-native-exit"="lookup"):boolean => {
-    const copiedContinuation=mode==="copied-continuation"||mode==="paired-native-exit";
+  const proveCopiedEntry = (cold:number, hot:number, mode:"lookup"|"compare"|"pretest"|"reader"|"calls"|"copied-continuation"|"paired-native-exit"|"duplicated-upvalue-reader"="lookup", nativeStep?:number):boolean => {
+    // The native FORNPREP has converted the step before either entry.
+    // A fact names only that incoming value, not later writes to its slot.
+    const duplicatedReader=mode==="duplicated-upvalue-reader";
+    const copiedContinuation=mode==="copied-continuation"||mode==="paired-native-exit"||duplicatedReader;
     const callPackets=mode==="calls"||copiedContinuation;
     const compare=mode==="compare", orderedPretest=mode==="pretest", upvalueTest=mode==="reader";
     if(refs.size&&mode!=="lookup")return false;
@@ -207,8 +210,9 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
       let pc:number|undefined=start.pc;
       for(let n=0;n<24&&pc!==undefined;n++){
         const i=get(pc);
-        if(!i||pinned.has(pc)||trace.has(pc))break;
+        if(!i||trace.has(pc)||(pinned.has(pc)&&!duplicatedReader))break;
         trace.set(pc,state.slice());
+        if(pinned.has(pc))break; // equal frames can converge here; never interpret a pinned packet
         if(i.opcode===Opcode.JUMP){
           pc=i.jumpTarget;
           continue;
@@ -229,7 +233,7 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
       }
       return {trace};
     };
-    const work:Pair[]=[{left:{pc:cold,state:base},right:{pc:hot,state:base},facts:new Map(),effects:0}];
+    const work:Pair[]=[{left:{pc:cold,state:base},right:{pc:hot,state:base},facts:nativeStep===undefined?new Map():new Map([[base[nativeStep]!,true]]),effects:0}];
     let matchedEffect=false;
     const dead=new Map<string,boolean>();
     const isDead=(pc:number,reg:number)=>{
@@ -242,7 +246,7 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
       const pair=work[k]!, l=scan(pair.left,pair.facts), r=scan(pair.right,pair.facts);
       const common=[...l.trace].some(([pc,a])=>{
         const b=r.trace.get(pc);
-        return b!==undefined&&a.every((v,j)=>v===b[j]||!refs.has(j)&&isDead(pc,j));
+        return b!==undefined&&a.every((v,j)=>v===b[j]||!pinned.has(pc)&&!refs.has(j)&&isDead(pc,j));
       });
       if(common){
         if(pair.renamedWrite&&!pair.comparedMember&&mode!=="paired-native-exit")return false;
@@ -291,7 +295,7 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
           x.uses.some(reg=>a[reg]?.startsWith("n")&&a[reg]!=="nil"||
             a[reg]?.startsWith("k")&&proto.constants[Number(a[reg]!.slice(1))]?.kind==="number");
         if(copiedContinuation&&(x.opcode===Opcode.JUMPIFEQ||x.opcode===Opcode.JUMPIFNOTEQ)&&
-          (x.uses.some(reg=>a[reg]?.startsWith("fast-result:"))||memberTest)){
+          (x.uses.some(reg=>a[reg]?.startsWith("fast-result:")||duplicatedReader&&a[reg]?.startsWith("call-result:"))||memberTest)){
           if(memberTest)pair.comparedMember=true;
           if(!enqueue(x.jumpTarget,y.jumpTarget)||!enqueue(next(x),next(y)))return false;
           continue;
@@ -455,6 +459,28 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
       first.tail === repeated.tail &&
       first.prefix.every((op, i) => op.rawWord === repeated.prefix[i]!.rawWord && op.aux === repeated.prefix[i]!.aux);
   };
+  // Both copies prepare exactly the same method and arguments before
+  // the native latch's shared arithmetic/store suffix.
+  const proveSharedMethodFill = (cold: number, hot: number, latch: DecodedInstruction): boolean => {
+    const packet = (start: number) => {
+      const first = get(through(start)), second = first && get(next(first));
+      const method = second && get(next(second)), call = method && get(next(method));
+      const arithmetic = call && get(through(next(call)));
+      const store = arithmetic && get(next(arithmetic));
+      if (first?.opcode !== Opcode.MOVE || second?.opcode !== Opcode.MOVE ||
+          method?.opcode !== Opcode.NAMECALL || call?.opcode !== Opcode.CALL ||
+          call.a !== method.a || call.b !== 4 || call.c !== 2 ||
+          first.a !== call.a + 2 || second.a !== call.a + 3 ||
+          arithmetic?.opcode !== Opcode.SUBK || arithmetic.a === call.a ||
+          store?.opcode !== Opcode.SETTABLE || store.a !== arithmetic.a || store.c !== call.a ||
+          through(next(store)) !== latch.pc || [second, method, call].some(i => targets.has(i.pc)) ||
+          method.width !== 2 || pinned.has(method.pc+1) || [...refs].some(r => r >= call.a)) return;
+      return {prefix:[first,second,method,call], arithmetic};
+    };
+    const left = packet(cold), right = packet(hot);
+    return left !== undefined && right !== undefined && left.arithmetic === right.arithmetic &&
+      left.prefix.every((i,n) => i.rawWord === right.prefix[n]!.rawWord && i.aux === right.prefix[n]!.aux);
+  };
   const sameReaderExit = (latch: DecodedInstruction, exit: number): boolean => {
     const exhausted = next(latch);
     return exhausted !== undefined && proveCopiedEntry(exhausted, exit, "copied-continuation");
@@ -480,8 +506,9 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
     let captured:Captured|undefined;
     const copiedExit=through(next(latch))!==exit;
     const prepBlock=cfg.blockOfPc.get(prep.pc);
+    const sharedMethod = signed===1&&copiedExit&&sameExit(next(latch),exit)&&proveSharedMethodFill(cold,hot,latch);
     if(copiedExit&&(prepBlock===undefined||!dom.dominates(prepBlock,latchBlock)||
-      pinned.has(prep.pc)||[prep.a,prep.a+1,prep.a+2].some(r=>refs.has(r))))continue;
+      pinned.has(prep.pc)||!sharedMethod&&[prep.a,prep.a+1,prep.a+2].some(r=>refs.has(r))))continue;
     // FORNPREP has already validated or converted all three control
     // slots when entering its body. Lua numbers are always truthy.
     const nativeControlGuard=opener.opcode===Opcode.JUMPIF&&
@@ -491,7 +518,7 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
       dom.dominates(prepBlock, latchBlock) &&
       ((!copiedExit || sameValueClosureExit(next(latch), exit)) && proveExactFastFill(opener, hot, latch) ||
         !copiedExit && proveExactMethodFill(cold, hot, latch));
-    let copiedCall=nativeControlGuard || exactFill;
+    let copiedCall=nativeControlGuard || exactFill || sharedMethod;
     if(!copiedCall&&signed===undefined){
       if(copiedExit||prepBlock===undefined||pinned.has(prep.pc)||!dom.dominates(prepBlock,latchBlock)||
         !proveCopiedEntry(cold,hot)&&!proveCopiedEntry(cold,hot,"calls")&&!proveCopiedEntry(cold,hot,"copied-continuation"))continue;
@@ -505,7 +532,8 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
       }
       if(!captured){
         if(prepBlock===undefined||pinned.has(prep.pc)||!dom.dominates(prepBlock,latchBlock)||
-          !proveCopiedEntry(cold,hot,"compare")&&!proveCopiedEntry(cold,hot,"reader")&&!proveCopiedEntry(cold,hot)&&!proveCopiedEntry(cold,hot,"calls")&&!proveCopiedEntry(cold,hot,"copied-continuation"))continue;
+          !proveCopiedEntry(cold,hot,"compare")&&!proveCopiedEntry(cold,hot,"reader")&&!proveCopiedEntry(cold,hot)&&!proveCopiedEntry(cold,hot,"calls")&&!proveCopiedEntry(cold,hot,"copied-continuation")&&
+          !proveCopiedEntry(cold,hot,"duplicated-upvalue-reader",prep.a+1))continue;
         copiedCall=true;
       }
     }
