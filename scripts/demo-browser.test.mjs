@@ -115,10 +115,21 @@ test("static demo works under a repository subpath in Chromium", { timeout: 60_0
     caption: document.querySelector("#rosetta-6-benchmark").textContent,
     links: [...document.querySelectorAll("#rosetta-6-benchmark a")].map(a => a.href)
   })`);
-  assert.equal(quick.rows.length, 1);
-  assert.equal(quick.rows[0][0], "Quick");
-  assert.ok(quick.rows[0][1].includes(`${quickReceipt.score.passed.toLocaleString("en-US")} / ${quickReceipt.score.total.toLocaleString("en-US")}`));
-  assert.equal(quick.rows[0][2], `${quickReceipt.quality.similarity.toFixed(2)}%`);
+  const tierCoverage = JSON.parse(await readFile(new URL("../web/assets/rosetta6-tiers.json", import.meta.url), "utf8"));
+  assert.equal(quick.rows.length, 11);
+  assert.equal(tierCoverage.tiers.length, 11);
+  assert.equal(tierCoverage.tiers.some(tier => tier.tier === "obfuscated"), false);
+  const expectedTierNames = ["Quick", "Full", "Hard Quick", "Hard Full", "Observed", "Line Exact", "Nightmare", "Malformed", "Typed", "Matrix", "Readable"];
+  assert.deepEqual(quick.rows.map(row => row[0]), expectedTierNames);
+  assert.deepEqual(tierCoverage.tiers.map(tier => tier.label), expectedTierNames);
+  for (const [i, tier] of tierCoverage.tiers.entries()) {
+    assert.equal(quick.rows[i][1], `${tier.passed.toLocaleString("en-US")} / ${tier.eligible.toLocaleString("en-US")}`);
+    assert.equal(quick.rows[i][2], tier.sourceSimilarity === null ? "—" : `${tier.sourceSimilarity.toFixed(2)}%`);
+    assert.equal(quick.rows[i][3], tier.engine.slice(0, 7));
+  }
+  assert.equal(tierCoverage.tiers[0].passed, quickReceipt.score.passed);
+  assert.equal(tierCoverage.tiers[0].eligible, quickReceipt.score.total);
+  assert.equal(tierCoverage.tiers[0].sourceSimilarity, quickReceipt.quality.similarity);
   assert.ok(quick.caption.includes(quickReceipt.suite.hash));
   assert.ok(quick.caption.includes(`${quickReceipt.totals.unusable} unusable originals`));
   assert.ok(quick.caption.includes(`Exact call traces matched on ${quickReceipt.same_calls.passed.toLocaleString("en-US")}`));

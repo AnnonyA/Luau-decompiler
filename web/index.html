@@ -73,20 +73,31 @@
       <div class="benchmark-intro">
         <p class="eyebrow">THE NUMBERS, IN THE OPEN</p>
         <h2 id="benchmarks-title">Trust the result.<br><span>Inspect the evidence.</span></h2>
-        <p>The latest LUVEX project run passed every eligible profile on the unmodified Rosetta 6 Quick suite. Read the report to see how source similarity and behavior were measured separately.</p>
-        <a class="text-link" href="https://github.com/AnnonyA/Luau-decompiler/tree/main/benchmarks/results/rosetta6/quick-inline-2026-12-05">Inspect the Rosetta 6 run</a>
+        <p>The latest Quick run passed every eligible profile. The table also includes previous runs for the rest of the Rosetta 6 tiers, each with its own measured engine revision.</p>
+        <a class="text-link" href="https://github.com/AnnonyA/Luau-decompiler/tree/main/benchmarks/results/rosetta6/tier-coverage-2026-12-05">Inspect all 11 Rosetta 6 reports</a>
         <a class="text-link benchmark-secondary" href="https://rosetta.wtf/decompiler?name=annonya">See the independent Rosetta profile</a>
         <div class="benchmark-meta"><span>ROSETTA 6</span><span>Project run · Dec 5, 2026</span></div>
       </div>
       <div class="benchmark-results">
         <section id="rosetta-6-benchmark" aria-labelledby="rosetta-6-title">
           <h3 id="rosetta-6-title">Rosetta 6</h3>
-          <div class="table-scroll" tabindex="0" role="region" aria-label="Rosetta 6 Quick results">
-            <table id="rosetta-6-quick"><caption class="sr-only">LUVEX project run on Rosetta 6</caption><thead><tr><th scope="col">Suite</th><th scope="col">Behavior</th><th scope="col">Source similarity</th></tr></thead><tbody>
-              <tr><th scope="row">Quick</th><td><strong>1,261 / 1,261</strong><span class="pass-label">100% eligible</span></td><td>82.67%</td></tr>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Rosetta 6 results by tier">
+            <table id="rosetta-6-quick"><caption class="sr-only">Eleven Rosetta 6 tiers; measured engine shown per row</caption><thead><tr><th scope="col">Tier</th><th scope="col">Eligible verdicts</th><th scope="col">Source similarity</th><th scope="col">Engine</th></tr></thead><tbody>
+              <tr data-tier="quick"><th scope="row">Quick</th><td><strong>1,261 / 1,261</strong></td><td>82.67%</td><td><code title="a3d4bc15d70b43ba0984759275cab67233fea2d1">a3d4bc1</code></td></tr>
+              <tr data-tier="full"><th scope="row">Full</th><td><strong>12,663 / 12,663</strong></td><td>77.37%</td><td><code title="45748423ee3521e26eb216f5c81e19a9c26469e7">4574842</code></td></tr>
+              <tr data-tier="hard-quick"><th scope="row">Hard Quick</th><td><strong>982 / 1,258</strong></td><td>71.49%</td><td><code title="06d2f1a9b18a8093d29c119647ebcb0cb710b8c8">06d2f1a</code></td></tr>
+              <tr data-tier="hard-full"><th scope="row">Hard Full</th><td><strong>9,751 / 12,645</strong></td><td>69.04%</td><td><code title="7f82ed5292bdaf423bd0b0af95eab163d2038f14">7f82ed5</code></td></tr>
+              <tr data-tier="observed"><th scope="row">Observed</th><td><strong>1,264 / 1,264</strong></td><td>81.79%</td><td><code title="b3e649b4002f371c2b1e90e8d67ea06f4d975853">b3e649b</code></td></tr>
+              <tr data-tier="line-exact"><th scope="row">Line Exact</th><td><strong>1,261 / 1,261</strong></td><td>81.31%</td><td><code title="f73e703c036e10556d1f6f0ba17a3ccc93621418">f73e703</code></td></tr>
+              <tr data-tier="nightmare"><th scope="row">Nightmare</th><td><strong>3 / 740</strong></td><td>59.47%</td><td><code title="b3e649b4002f371c2b1e90e8d67ea06f4d975853">b3e649b</code></td></tr>
+              <tr data-tier="malformed"><th scope="row">Malformed</th><td><strong>1,230 / 1,230</strong></td><td>—</td><td><code title="0544f1a90693df9a9692f597647d44576e3792ff">0544f1a</code></td></tr>
+              <tr data-tier="typed"><th scope="row">Typed</th><td><strong>204 / 204</strong></td><td>84.17%</td><td><code title="0544f1a90693df9a9692f597647d44576e3792ff">0544f1a</code></td></tr>
+              <tr data-tier="matrix"><th scope="row">Matrix</th><td><strong>954 / 954</strong></td><td>79.78%</td><td><code title="b3e649b4002f371c2b1e90e8d67ea06f4d975853">b3e649b</code></td></tr>
+              <tr data-tier="readable"><th scope="row">Readable</th><td><strong>883 / 1,263</strong></td><td>81.30%</td><td><code title="fc07ff54de9967592a99f2d2115de8f799e49974">fc07ff5</code></td></tr>
             </tbody></table>
           </div>
-          <p class="benchmark-note">Measured engine <a href="https://github.com/AnnonyA/Luau-decompiler/blob/main/benchmarks/results/rosetta6/quick-inline-2026-12-05/README.md"><code>a3d4bc1</code></a>, suite <code>288340af7fce3175</code>. Rosetta excluded 5 unusable originals. Exact call traces matched on 1,235 of 1,261 passes. No Rosetta 6 Obfuscated run.</p>
+          <p class="benchmark-note">These 11 complete reports come from different engine revisions; only Quick is the current release measurement. Similarity is measured on round-trip passes. Malformed checks invalid-input handling. <a href="https://github.com/AnnonyA/Luau-decompiler/blob/main/benchmarks/results/rosetta6/tier-coverage-2026-12-05/README.md">All reports and provenance</a>.</p>
+          <p class="benchmark-note">Latest Quick engine <a href="https://github.com/AnnonyA/Luau-decompiler/blob/main/benchmarks/results/rosetta6/quick-inline-2026-12-05/README.md"><code>a3d4bc1</code></a>, suite <code>288340af7fce3175</code>. Rosetta excluded 5 unusable originals. Exact call traces matched on 1,235 of 1,261 passes. No Rosetta 6 Obfuscated run.</p>
           <p class="benchmark-note">On the same 1,261 passing profiles, source similarity rose from 82.63% to 82.67% without a change in verdicts or exact-call matches. <a href="https://github.com/AnnonyA/Luau-decompiler/blob/main/benchmarks/results/rosetta6/quick-inline-2026-12-05/quick.json">Complete Quick JSON</a>.</p>
         </section>
         <h3 id="rosetta-5-title">Rosetta 5 archive</h3>
