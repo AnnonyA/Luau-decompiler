@@ -60,8 +60,9 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const refresh = shareCopyOfLoopRefresh(inner);
     const entry = shareCopiedCycleEntryLookup(refresh);
     const lookupLayout = entry === refresh ? entry : layoutControlFlow(entry);
-    const pretest = shareCopiedCycleComparison(lookupLayout);
-    const normalized = pretest === lookupLayout ? pretest : normalizePrototype(layoutControlFlow(pretest), module.prototypes);
+    const joined = normalizeCopiedShortCircuit(lookupLayout, module.prototypes);
+    const pretest = shareCopiedCycleComparison(joined);
+    const normalized = pretest === joined ? pretest : normalizePrototype(layoutControlFlow(pretest), module.prototypes);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
@@ -197,20 +198,25 @@ export function shareCopiedCycleEntryLookup(proto: Prototype): Prototype {
       const body = entries.find(id => id !== landing)!;
       const block = cfg.blocks[landing]!;
       const lookup = block.instructions[0];
-      if (lookup?.opcode !== Opcode.GETTABLEKS || block.instructions.length !== 1 ||
-          pinned.has(lookup.pc) || pinned.has(lookup.pc + 1) ||
+      const packet = block.instructions;
+      const exactLookup = lookup?.opcode === Opcode.GETTABLEKS && packet.length === 1;
+      const exactRefresh = lookup?.opcode === Opcode.GETTABLE && packet.length === 3 &&
+        packet[1]?.opcode === Opcode.GETTABLEKS && packet[1].b === lookup.a && packet[2]?.opcode === Opcode.MOVE;
+      const isPinned = (i: DecodedInstruction) => pinned.has(i.pc) || i.width===2 && pinned.has(i.pc+1);
+      if ((!exactLookup && !exactRefresh) || packet.some(isPinned) ||
           block.successors.length !== 1 || block.successors[0] !== body) continue;
       const copies: Array<[DecodedInstruction, number]> = [];
       const parents = outside(body);
       for (const id of parents) {
         const before = cfg.blocks[id]!;
         const jump = before.instructions.at(-1);
-        const candidate = jump?.opcode === Opcode.JUMP || jump?.opcode === Opcode.JUMPX
-          ? before.instructions.at(-2) : jump;
-        if (before.successors.length !== 1 || !candidate ||
-            candidate.rawWord !== lookup.rawWord || candidate.aux !== lookup.aux ||
-            pinned.has(candidate.pc) || pinned.has(candidate.pc + 1)) break;
-        const delta = lookup.pc - candidate.pc - 1;
+        const end = before.instructions.length -
+          (jump?.opcode === Opcode.JUMP || jump?.opcode === Opcode.JUMPX ? 1 : 0);
+        const copy = before.instructions.slice(Math.max(0,end-packet.length),end);
+        const candidate = copy[0];
+        if (before.successors.length !== 1 || !candidate || copy.length !== packet.length ||
+            copy.some((op,i) => op.rawWord !== packet[i]!.rawWord || op.aux !== packet[i]!.aux || isPinned(op))) break;
+        const delta = lookup!.pc - candidate.pc - 1;
         if (delta < -32768 || delta > 32767) break;
         copies.push([candidate, delta]);
       }
@@ -218,12 +224,178 @@ export function shareCopiedCycleEntryLookup(proto: Prototype): Prototype {
       const code = proto.code.slice();
       for (const [copy, delta] of copies) {
         code[copy.pc] = encodeAd(Opcode.JUMP, 0, delta);
-        code[copy.pc + 1] = encodeAbc(Opcode.NOP, 0, 0, 0);
+        if (copy.width===2) code[copy.pc + 1] = encodeAbc(Opcode.NOP, 0, 0, 0);
       }
       const instructions = decodeCodeStream(code, proto.constants.length);
       const original = new Map(ops.map(i => [i.pc, i.originalPc ?? i.pc]));
       for (const i of instructions) i.originalPc = original.get(i.pc) ?? i.pc;
       return {...proto, code, instructions};
+    }
+  }
+  return proto;
+}
+
+function normalizeCopiedShortCircuit(proto:Prototype,prototypes:readonly Prototype[]):Prototype {
+  const candidates=new Set<string>();
+  let twin=false;
+  for(const [at,test] of proto.instructions.entries()){
+    const literal=proto.instructions[at-1];
+    if(test.opcode!==Opcode.JUMPIFLT||literal?.opcode!==Opcode.LOADN||literal.a!==test.a)continue;
+    const key=[literal.rawWord,test.aux].join(":");
+    if(candidates.has(key)){twin=true;break;}
+    candidates.add(key);
+  }
+  if(!twin)return proto;
+  const truth=foldRepeatedTruthEdges(proto);
+  const first=truth===proto?proto:normalizePrototype(layoutControlFlow(truth),prototypes);
+  const scalar=shareCyclicScalarEntries(first);
+  const second=scalar===first?first:normalizePrototype(layoutControlFlow(scalar),prototypes);
+  const joined=shareCopiedShortCircuitEntry(second);
+  // Avoid emitting unrelated changes if there is no matched pair.
+  return joined===second?proto:normalizePrototype(layoutControlFlow(joined),prototypes);
+}
+
+function foldRepeatedTruthEdges(proto:Prototype):Prototype {
+  const ops = proto.instructions;
+  if (proto.locals.length||proto.feedback.length||ops.length>4096||!ops.some(i=>i.opcode===Opcode.JUMPBACK)) return proto;
+  const cfg=buildControlFlowGraph(proto);
+  const refs=new Set(ops.flatMap(i=>i.capture?.type===CaptureType.REF?[i.capture.source]:[]));
+  const pinned=new Set<number>();
+  for(const i of ops)if(i.jumpTarget!==undefined&&(isFastCall(i.opcode)||i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT))
+    for(let pc=i.pc;pc<=i.jumpTarget;pc++)pinned.add(pc);
+  const kind=(i:DecodedInstruction)=>i.opcode===Opcode.JUMPIF||i.opcode===Opcode.JUMPIFNOT;
+  let code:Uint32Array|undefined;
+  for (const b of cfg.blocks) {
+    const test=b.instructions.at(-1)!;
+    if(b.unreachable||!kind(test)||refs.has(test.a)||b.instructions.some(i=>pinned.has(i.pc)))continue;
+    const parents=b.predecessors.filter(p=>!cfg.blocks[p]!.unreachable);
+    if(parents.length!==1||b.id===0||b.instructions.slice(0,-1).some(i=>i.defs.includes(test.a)||
+      i.call||i.opcode===Opcode.GETVARARGS||isFastCall(i.opcode)))continue;
+    const pred=cfg.blocks[parents[0]!]!, trigger=pred.instructions.at(-1)!;
+    if(!kind(trigger)||trigger.a!==test.a||pinned.has(trigger.pc)||
+       pred.fallthrough===pred.branch)continue;
+    const truth=(pred.branch===b.id)===(trigger.opcode===Opcode.JUMPIF);
+    const chosen=truth===(test.opcode===Opcode.JUMPIF)?test.jumpTarget!:test.pc+1;
+    const delta=chosen-test.pc-1;
+    if(delta<-32768||delta>32767)continue;
+    code??=proto.code.slice();
+    code[test.pc]=encodeAd(Opcode.JUMP,0,delta);
+  }
+  if(!code)return proto;
+  const instructions=decodeCodeStream(code,proto.constants.length);
+  for(const [i,op] of instructions.entries())op.originalPc=ops[i]!.originalPc??op.pc;
+  return {...proto,code,instructions};
+}
+
+function shareCyclicScalarEntries(proto:Prototype):Prototype {
+  const ops=proto.instructions;
+  if(proto.locals.length||proto.feedback.length||ops.length>4096||!ops.some(i=>i.opcode===Opcode.JUMPBACK))return proto;
+  const cfg=buildControlFlowGraph(proto);
+  const pinned=new Set<number>();
+  for(const i of ops)if(i.jumpTarget!==undefined&&(isFastCall(i.opcode)||i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT))
+    for(let pc=i.pc;pc<=i.jumpTarget;pc++)pinned.add(pc);
+  for(const component of findCyclicComponents(cfg)){
+    const inside=new Set(component);
+    const entries=component.filter(id=>cfg.blocks[id]!.predecessors.some(p=>!inside.has(p)&&!cfg.blocks[p]!.unreachable));
+    const byKey=new Map<string,DecodedInstruction>();
+    for(const id of entries){
+      const b=cfg.blocks[id]!,[load,jump]=b.instructions;
+      if(!load||(load.opcode!==Opcode.LOADK&&load.opcode!==Opcode.LOADN)||b.successors.length!==1||
+        b.instructions.length>2||jump&&jump.opcode!==Opcode.JUMP||pinned.has(load.pc)||jump&&pinned.has(jump.pc))continue;
+      const key=[b.successors[0],load.rawWord].join(":");
+      const other=byKey.get(key); if(!other){byKey.set(key,load);continue;}
+      const delta=other.pc-load.pc-1; if(delta<-32768||delta>32767)continue;
+      const code=proto.code.slice();code[load.pc]=encodeAd(Opcode.JUMP,0,delta);
+      const instructions=decodeCodeStream(code,proto.constants.length);
+      for(const [i,op] of instructions.entries())op.originalPc=ops[i]!.originalPc??op.pc;
+      return {...proto,code,instructions};
+    }
+  }
+  return proto;
+}
+
+/** Match two short-circuited ordered tests, including both exits of
+ * the fallback comparison. A copied literal scratch must be dead at both
+ * successors; otherwise the two packets are not the same transition. */
+export function shareCopiedShortCircuitEntry(proto:Prototype):Prototype {
+  const ops=proto.instructions;
+  if(proto.locals.length||proto.feedback.length||ops.length>4096||!ops.some(i=>i.opcode===Opcode.JUMPBACK))return proto;
+  const cfg=buildControlFlowGraph(proto);
+  const refs=new Set(ops.flatMap(i=>i.capture?.type===CaptureType.REF?[i.capture.source]:[]));
+  const pinned=new Set<number>();
+  for(const i of ops)if(i.jumpTarget!==undefined&&(isFastCall(i.opcode)||i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT))
+    for(let pc=i.pc;pc<=i.jumpTarget;pc++)pinned.add(pc);
+  const inWindow=(i:DecodedInstruction)=>pinned.has(i.pc)||i.width===2&&pinned.has(i.pc+1);
+  const plain=(id:number|undefined)=>{
+    for(let i=0;i<8&&id!==undefined;i++){
+      const b=cfg.blocks[id]!, only=b.instructions[0]!;
+      if(b.instructions.length!==1||!unconditional(only)||only.opcode===Opcode.JUMPBACK||inWindow(only))return id;
+      id=b.successors[0];
+    }
+    return undefined;
+  };
+  const literal=(i:DecodedInstruction)=>i.opcode===Opcode.LOADN?i.d:i.opcode===Opcode.LOADK?constant(proto.constants[i.d]):unknown;
+  const packet=(id:number)=>{
+    const head=cfg.blocks[id]!;
+    const [first,test]=head.instructions;
+    if(head.unreachable||head.instructions.length!==2||!first||test?.opcode!==Opcode.JUMPIFLT||
+       test.a!==first.a||typeof literal(first)!=="number"||head.instructions.some(inWindow))return;
+    const alternate=plain(head.fallthrough);
+    const enter=plain(head.branch);
+    if(alternate===undefined||enter===undefined)return;
+    const fallback=cfg.blocks[alternate]!, middle=fallback.instructions.slice(0,-1);
+    const last=fallback.instructions.at(-1)!;
+    if(last.opcode!==Opcode.JUMPIFNOTLT||last.a!==test.a||middle.length<1||middle.length>2||
+       fallback.instructions.some(inWindow))return;
+    const seed=middle[0]!, move=middle[1], value=literal(seed);
+    if(typeof value!=="number"||(move?move.opcode!==Opcode.MOVE||move.a!==last.a||move.b!==seed.a:seed.a!==last.a))return;
+    const next=plain(fallback.fallthrough), exit=plain(fallback.branch);
+    if(next!==enter||exit===undefined||exit===enter)return;
+    return {first,test,seed,move,value,enter,exit,last};
+  };
+  const indices=new Map(ops.map((op,at)=>[op.pc,at]));
+  const deadAt=(id:number,slot:number):boolean=>{
+    const work=[cfg.blocks[id]!.startPc],seen=new Set<number>();
+    while(work.length){
+      const pc=work.pop()!;
+      if(seen.has(pc))continue;
+      if(seen.size>=128)return false;
+      seen.add(pc);
+      const at=indices.get(pc),op=at===undefined?undefined:ops[at];
+      if(!op||op.uses.includes(slot)||
+        (op.call?.argumentCount==="multret"||op.opcode===Opcode.RETURN&&op.b===0)&&slot>=op.a||
+        op.opcode===Opcode.SETLIST&&op.c===0&&slot>=op.b||
+        op.opcode===Opcode.FASTCALL||op.opcode===Opcode.FASTPCALL)return false;
+      if(op.jumpTarget===undefined&&!op.call&&op.opcode!==Opcode.GETVARARGS&&op.defs.includes(slot))continue;
+      work.push(...successors(op,ops[at!+1]?.pc));
+      if(isFastCall(op.opcode)&&op.jumpTarget!==undefined)work.push(op.jumpTarget);
+    }
+    return true;
+  };
+  for(const component of findCyclicComponents(cfg)){
+    const inside=new Set(component);
+    for(const id of component){
+      if(!cfg.blocks[id]!.predecessors.some(p=>inside.has(p)))continue;
+      const hot=packet(id);
+      if(!hot||hot.move)continue;
+      const coldCandidates=cfg.blocks.filter(b=>!inside.has(b.id)&&!b.unreachable&&plain(b.branch)===hot.enter);
+      for(const b of coldCandidates){
+        const cold=packet(b.id);
+        if(!cold||!cold.move||cold.enter!==hot.enter||cold.exit!==hot.exit||
+          cold.first.rawWord!==hot.first.rawWord||cold.test.aux!==hot.test.aux||
+          cold.last.aux!==hot.last.aux||!Object.is(cold.value,hot.value)||cold.seed.a===cold.last.a||
+          cold.seed.a===cold.last.aux||refs.has(cold.seed.a))continue;
+        if(!deadAt(hot.enter,cold.seed.a)||!deadAt(hot.exit,cold.seed.a))continue;
+        const delta=hot.first.pc-cold.first.pc-1;
+        if(delta<-32768||delta>32767)continue;
+        const code=proto.code.slice();
+        code[cold.first.pc]=encodeAd(Opcode.JUMP,0,delta);
+        if(cold.first.width===2)code[cold.first.pc+1]=0;
+        const instructions=decodeCodeStream(code,proto.constants.length);
+        const original=new Map(ops.map(i=>[i.pc,i.originalPc??i.pc]));
+        for(const i of instructions)i.originalPc=original.get(i.pc);
+        return {...proto,code,instructions};
+      }
     }
   }
   return proto;
