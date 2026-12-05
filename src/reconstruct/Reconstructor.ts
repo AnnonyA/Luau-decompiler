@@ -3682,7 +3682,7 @@ class SourceBuilder {
         op.operands.every(x=>x.pred>=0&&scalar(x.value,strings,next));
     };
     const blocks=new Set<number>(),stores=new Set<number>(), pending=[originId];
-    let sink:number|undefined, instructions=0;
+    let sink:number|undefined, instructions=0, varargTail=false, nonScalarStore=false;
     while(pending.length){
       const id=pending.pop()!;
       if(blocks.has(id))continue;
@@ -3697,20 +3697,23 @@ class SourceBuilder {
         if(++instructions>85)return;
         if(i.opcode===Opcode.SETLIST&&i.a===reg){
           const producer=b.instructions[n-1];
-          if(i.c!==0||i.aux!==1||i.b<=reg||producer?.call?.resultCount!=="multret"||
-             producer.a<i.b||sink!==undefined&&sink!==id)return;
+          const vararg=producer?.opcode===Opcode.GETVARARGS&&producer.b===0&&producer.a===i.b;
+          if(i.c!==0||i.aux!==1||i.b<=reg||
+             (!vararg&&(producer?.call?.resultCount!=="multret"||producer.a<i.b))||
+             sink!==undefined&&sink!==id)return;
           const after=b.instructions.slice(n+1).find(x=>x.uses.includes(reg)||x.defs.includes(reg));
           if (!after || after.defs.includes(reg) || [Opcode.SETTABLE,Opcode.SETTABLEKS,Opcode.SETTABLEN,
             Opcode.SETUDATAKS,Opcode.SETLIST].includes(after.opcode)) return;
-          sink=id; foundSink=true; break;
+          if(vararg&&(after!==b.instructions[n+1]||after.opcode!==Opcode.RETURN||after.a!==reg||after.b!==2))return;
+          sink=id; varargTail=vararg; foundSink=true; break;
         }
         if(i.defs.includes(reg)||i.call?.argumentCount==="multret"&&i.a<reg||
            i.call?.resultCount==="multret"&&i.a<=reg||i.opcode===Opcode.GETVARARGS&&i.b===0&&i.a<=reg||
            i.opcode===Opcode.SETLIST&&i.c===0&&i.b<=reg) return;
         if(!i.uses.includes(reg))continue;
-        if(i.opcode!==Opcode.SETTABLE||i.b!==reg||i.a===reg||i.c===reg||
-           !scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.a}`),false)||
-           !scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.c}`),true))return;
+        if(i.opcode!==Opcode.SETTABLE||i.b!==reg||i.a===reg||i.c===reg)return;
+        if(!scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.a}`),false)||
+           !scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.c}`),true))nonScalarStore=true;
         stores.add(id);
       }
       if(foundSink)continue;
@@ -3719,12 +3722,16 @@ class SourceBuilder {
         ![Opcode.JUMPIF,Opcode.JUMPIFNOT].includes(b.instructions.at(-1)!.opcode))return;
       pending.push(...b.successors);
     }
-    if(sink===undefined||stores.size<2||!this.ir.postDominators.postDominates(sink,originId))return;
+    if(sink===undefined||!this.ir.postDominators.postDominates(sink,originId))return;
+    // For a vararg constructor, ordinary calls/reads can produce the
+    // keyed fields on either branch while the table stays private and empty.
+    // Only the common sink may actually add fields in this case.
+    if(varargTail ? stores.size!==1||!stores.has(sink) : stores.size<2||nonScalarStore)return;
     for(const id of blocks){
       const b=cfg.blocks[id]!;
       if(id!==originId&&b.predecessors.some(from=>!cfg.blocks[from]!.unreachable&&!blocks.has(from)))return;
       if(!this.ir.dominators.dominates(id,sink)&&
-          (stores.has(id)||b.instructions.some(i=>![Opcode.LOADN,Opcode.LOADK,Opcode.LOADKX,Opcode.LOADB,
+          (stores.has(id)||!varargTail&&b.instructions.some(i=>![Opcode.LOADN,Opcode.LOADK,Opcode.LOADKX,Opcode.LOADB,
             Opcode.LOADNIL,Opcode.MOVE,Opcode.NOP,Opcode.JUMP].includes(i.opcode))))return;
     }
     blocks.delete(sink);

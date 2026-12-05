@@ -1,0 +1,43 @@
+{
+  "generator": "typed-v3",
+  "cases": 3,
+  "profiles": [
+    "O0g1+x7+o1"
+  ],
+  "totals": {
+    "candidate": {
+      "pass": 2,
+      "mismatch": 1
+    }
+  },
+  "by_profile": {
+    "candidate": {
+      "O0g1+x7+o1": 1
+    }
+  },
+  "failures": {
+    "candidate": [
+      {
+        "case": "nan_comparisons",
+        "profile": "O0g1+x7+o1",
+        "kind": "mismatch",
+        "detail": "printed 252 lines, want 253"
+      }
+    ]
+  },
+  "quality": {
+    "round_trips": 2,
+    "by_decompiler": {
+      "candidate": {
+        "round_trips": 2,
+        "similarity": 42.39411652088165,
+        "size": 2.929716579856611,
+        "locals": 3.7798423732815083,
+        "nesting": 2.0,
+        "endless": 2,
+        "cpu_ms_median": 4465.349,
+        "cpu_ms_total": 8632.952000000001
+      }
+    }
+  }
+}
