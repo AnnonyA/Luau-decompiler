@@ -1,0 +1,91 @@
+{
+  "suite": {
+    "name": "rosetta-6",
+    "tier": "quick",
+    "hash": "288340af7fce3175"
+  },
+  "official": [
+    {
+      "decompiler": {
+        "name": "combined",
+        "version": "9bbaeaaeeb66f7c32d99aaf37ec33e4edc525ba5"
+      },
+      "score": {
+        "passed": 1263,
+        "total": 1264
+      },
+      "same_calls": {
+        "passed": 1237,
+        "total": 1263
+      },
+      "quality": {
+        "round_trips": 1263,
+        "similarity": 82.61618609411582,
+        "size": 0.9380925525915194,
+        "locals": 1.089678740029314,
+        "nesting": -0.09184481393507522,
+        "endless": 48,
+        "names": 79.92062393280723,
+        "cpu_ms_median": 697.371,
+        "cpu_ms_total": 1532657.916999999
+      }
+    },
+    {
+      "decompiler": {
+        "name": "combined",
+        "version": "a3d4bc15d70b43ba0984759275cab67233fea2d1"
+      },
+      "score": {
+        "passed": 1261,
+        "total": 1261
+      },
+      "same_calls": {
+        "passed": 1235,
+        "total": 1261
+      },
+      "quality": {
+        "round_trips": 1261,
+        "similarity": 82.66812361043164,
+        "size": 0.937948234085238,
+        "locals": 1.089707319181715,
+        "nesting": -0.09278350515463918,
+        "endless": 48,
+        "names": 79.93625056300453,
+        "cpu_ms_median": 692.348,
+        "cpu_ms_total": 1500471.1890000002
+      }
+    }
+  ],
+  "common_profiles": 1261,
+  "changes": {
+    "original_eligibility": [
+      {
+        "key": [
+          "gauntlet",
+          "seed24713",
+          "O0g1"
+        ],
+        "before": "w--",
+        "after": "u--"
+      },
+      {
+        "key": [
+          "gauntlet",
+          "seed24713",
+          "O1g1"
+        ],
+        "before": "pss",
+        "after": "u--"
+      },
+      {
+        "key": [
+          "gauntlet",
+          "seed24713",
+          "O2g2"
+        ],
+        "before": "pss",
+        "after": "u--"
+      }
+    ]
+  }
+}

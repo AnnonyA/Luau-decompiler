@@ -1,0 +1,17 @@
+{
+  "common_passing": 1261,
+  "left": 82.62962893613623,
+  "right": 82.66812361043164,
+  "delta_pp": 0.038494674295407094,
+  "nonpass_at_differing_eligibility": [
+    {
+      "key": [
+        "gauntlet",
+        "seed24713",
+        "O0g1"
+      ],
+      "before": "w--",
+      "after": "u--"
+    }
+  ]
+}

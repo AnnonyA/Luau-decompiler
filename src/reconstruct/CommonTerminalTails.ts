@@ -16,24 +16,32 @@ export function recoverCommonTerminalTails(ast: Chunk): Chunk {
   const root = structuredClone(ast);
   const {bindings,globals} = analyzeBindings(root.body);
   const owners = new Map<object, LexicalBinding>(), declared = new Map<object, LexicalBinding[]>();
+  const ambiguous = new Set<object>();
   for (const binding of bindings) {
-    for (const ref of [...binding.reads, ...binding.writes]) owners.set(ref.node, binding);
+    for (const ref of [...binding.reads, ...binding.writes]) {
+      const previous = owners.get(ref.node);
+      if (previous && previous !== binding) ambiguous.add(ref.node);
+      owners.set(ref.node, binding);
+    }
     const peers = declared.get(binding.declaration) ?? [];
     peers.push(binding);
     declared.set(binding.declaration, peers);
   }
   let fuel = 75_000;
-  function same(left: unknown, right: unknown, local: Map<LexicalBinding, LexicalBinding>): boolean {
+  function same(left: unknown, right: unknown, local: Map<LexicalBinding, LexicalBinding>,
+    origin?: {witness: boolean}): boolean {
     if (--fuel < 0) return false;
     if (Array.isArray(left) || Array.isArray(right)) {
       return Array.isArray(left) && Array.isArray(right) && left.length === right.length &&
-        left.every((node,index) => same(node,right[index],local));
+        left.every((node,index) => same(node,right[index],local,origin));
     }
     if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return Object.is(left,right);
     const a = left as Record<string, unknown>, b = right as Record<string, unknown>;
     if (a.kind !== b.kind) return false;
     if (a.kind === 'function-decl' || a.kind === 'function-expr' || a.syntheticLoopTail || b.syntheticLoopTail) return false;
     if (a.kind === 'identifier') {
+      if (origin && (ambiguous.has(a) || ambiguous.has(b) ||
+          a.unresolvedRegisterOwner !== undefined || b.unresolvedRegisterOwner !== undefined)) return false;
       const x = owners.get(a), y = owners.get(b);
       return x ? !!y && (local.get(x) ?? x) === y : !y && a.name === b.name;
     }
@@ -47,8 +55,15 @@ export function recoverCommonTerminalTails(ast: Chunk): Chunk {
       ignored.add('names');
       if (a.kind === 'numeric-for') ignored.add('name');
     }
+    if (origin) {
+      for (const key of ['definition','evaluation','nativeReturn','slotDefinitions'] as const) {
+        if (a[key] === undefined && b[key] === undefined) continue;
+        if (!same(a[key], b[key], local)) return false;
+        if (key !== 'slotDefinitions' && a[key] != null) origin.witness = true;
+      }
+    }
     const keys = new Set([...Object.keys(a),...Object.keys(b)]);
-    for (const key of keys) if (!ignored.has(key) && !same(a[key],b[key],local)) return false;
+    for (const key of keys) if (!ignored.has(key) && !same(a[key],b[key],local,origin)) return false;
     return true;
   }
   let changed = false;
@@ -62,7 +77,12 @@ export function recoverCommonTerminalTails(ast: Chunk): Chunk {
   const recoveredGuards=new Set<IfStatement>();
   for(const {outer,inner} of nestedEffectCandidates(root.body)){
     if(fuel<=0)break;
-    if(!same(inner.consequent.statements,outer.alternate!.statements,new Map()))continue;
+    if(inner.alternate || inner.branches.length) continue;
+    const a=inner.consequent.statements,b=outer.alternate!.statements;
+    const existing = a.length===1&&b.length===1&&a[0]?.kind==="expression-stmt"&&b[0]?.kind==="expression-stmt" ||
+      nativeOrderedGuard(outer.test)&&sameNativeEffectLane(a,b);
+    const origin={witness:false};
+    if (existing ? !same(a,b,new Map()) : !same(a,b,new Map(),origin)||!origin.witness) continue;
     // In the failure arm B is only observed when A was true. In the
     // success arm no effect is emitted. Inverting in condition context keeps
     // the same left-to-right observations even for non-boolean truthy values.
@@ -267,10 +287,11 @@ function nestedEffectCandidates(root:Block):Array<{outer:IfStatement;inner:IfSta
     const outer=node as IfStatement;
     if(outer.kind!=='if'||outer.branches.length||outer.consequent.statements.length!==1||!outer.alternate)continue;
     const inner=outer.consequent.statements[0];
-    if(inner?.kind!=='if'||inner.branches.length||inner.alternate)continue;
+    if(inner?.kind!=='if'||inner.branches.length)continue;
     const a=inner.consequent.statements,b=outer.alternate.statements;
-    if (!(a.length===1&&b.length===1&&a[0]?.kind==="expression-stmt"&&b[0]?.kind==="expression-stmt") &&
-        !(nativeOrderedGuard(outer.test) && sameNativeEffectLane(a,b))) continue;
+    if(a.length===0 || a.length!==b.length || a.length>64) continue;
+    // Visit the spine from its innermost guard out. Once a child has
+    // consolidated both arms, its parent can be proved against that result.
     candidates.push({outer,inner});
   }
   return candidates.reverse();

@@ -1,0 +1,7 @@
+libraries/bump/O0g2 0.luauc 7e43fce82903b4168afc4bf62233cb0ad647047e74f5b7fda8bea5b2c6029949
+libraries/bump/O1g2 0.luauc 2f511e31de02613f59f345584ba60bdd53006dcbcda6a1adb3e5ec47624ce37a
+libraries/bump/O1g1 0.luauc a68255db6abcd23365f4adce4524b7cb4cde20cc5a009e6184c4b35dca6f4e97
+libraries/bump/O0g1 0.luauc 9df7ffa5f7e67a8f6a111a8489524f54cad682c78a910ff33732bf85b1f9cf2c
+libraries/bump/O2g2 0.luauc 1233648a6d349678050d61f1991743d03af30400f13308965f914fb4c1ea0cb1
+libraries/bump/O2g1 0.luauc c9a27a2933fe86eff4124c53e5bd93ecbb4ff4cf57de23f47fd63859826ce00e
+6 changed-output candidate invocations match byte-for-byte across Node v24.22.3 and v22.23.5

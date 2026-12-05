@@ -1,5 +1,6 @@
 import {analyzeBindings} from "../analysis/Bindings.js";
 import {block, type Chunk, type Statement} from "../ast/Ast.js";
+import {isStatement} from "../ast/AstWalk.js";
 import {buildControlFlowGraph} from "../cfg/ControlFlowGraph.js";
 import {computeLiveness} from "../dataflow/Liveness.js";
 import {CaptureType, Opcode} from "../decode/Opcode.js";
@@ -13,9 +14,11 @@ export function recoverNativeRootLifetimes(ast: Chunk, normalized: BytecodeModul
   const p = raw.prototypes[raw.mainProtoId], n = normalized.prototypes[normalized.mainProtoId];
   const body = ast.body, statements = body.statements;
   if (!p || !n || p.locals.length > 512 || p.instructions.length > 4096 ||
-      statements.length < 32 || statements.length > 384) return ast;
+      statements.length > 384) return ast;
   const rawResetOnly = p.locals.length===0 && p.lineInfo!==undefined && p.maxStackSize>=20;
-  if (!rawResetOnly && p.locals.length<24) return ast;
+  // Small authored blocks are recoverable when native locals mark their
+  // endpoint. Without local metadata, retain the larger multi-cut heuristic.
+  if (rawResetOnly ? statements.length<32 : statements.length<4 || p.locals.length<2) return ast;
   const calls = new Map<number,number[]>();
   const nativeByNormalized = new Map(n.instructions.map(i=>[i.pc,i.originalPc??i.pc]));
   for (const [index,s] of statements.entries()) {
@@ -45,7 +48,7 @@ export function recoverNativeRootLifetimes(ast: Chunk, normalized: BytecodeModul
   const cutIndices = new Map(p.instructions.map((i,index)=>[i.pc,index]));
   const rawCandidates = [...activeCuts].flatMap(([pc,count])=>{
     const at = cutIndices.get(pc), entry = at === undefined ? undefined : p.instructions[at];
-    if (count < 5 || at === undefined || !entry?.defs.includes(0) ||
+    if (count < (rawResetOnly ? 5 : 1) || at === undefined || !entry?.defs.includes(0) ||
         p.locals.some(l=>l.startPc<pc && l.endPc>pc) ||
         p.instructions.some(i=>i.jumpTarget!==undefined && (i.pc<pc)!==(i.jumpTarget<pc))) return [];
     let before=at-1;
@@ -57,7 +60,7 @@ export function recoverNativeRootLifetimes(ast: Chunk, normalized: BytecodeModul
     return anchors?.length===1 && anchors[0]!<statements.length-1 ? [{pc,index:anchors[0]!}] : [];
   }).sort((a,b)=>a.pc-b.pc);
   const minimum=rawResetOnly?3:2;
-  if (rawCandidates.length < minimum || rawCandidates.length>8) return ast;
+  if (rawCandidates.length < minimum || rawCandidates.length>(rawResetOnly?8:24)) return ast;
 
   const cfg = buildControlFlowGraph(p), live = computeLiveness(cfg);
   // A capped liveness computation may stop short of its fixed point.
@@ -122,16 +125,25 @@ export function recoverNativeRootLifetimes(ast: Chunk, normalized: BytecodeModul
     const [node,index]=pending.pop()!;
     if(!node||typeof node!=="object")continue;
     if(--budget<0)return ast;
+    const prior = positions.get(node);
+    if (prior !== undefined && prior !== index && "kind" in node && isStatement(node as Statement)) return ast;
     positions.set(node,index);
     for(const child of Object.values(node))pending.push([child,index]);
   }
 
   const groups: Array<{start:number;end:number}> = [];
   let start=0;
-  for (const {index:end} of endpoints) {
+  for (const {index:end,pc} of endpoints) {
     const owners=bindings.filter(b=>b.scope===body &&
       (positions.get(b.declaration)??-1)>=start && (positions.get(b.declaration)??-1)<=end);
-    if(owners.length<3 || owners.some(b=>[...b.reads,...b.writes].some(ref=>{
+    // For a small region ask for a local spelling whose exact native
+    // lifetime ends at the cut. A register reset alone does not certify it.
+    const nativeOwner = !rawResetOnly && owners.some(owner => p.locals.some(local =>
+      local.endPc === pc && local.endPc > local.startPc && local.name === owner.name &&
+      (owner.declaration.kind !== "local" || !owner.declaration.definition ||
+        owner.declaration.definition.register === local.register)));
+    const minimumOwners = nativeOwner ? 1 : 3;
+    if(owners.length<minimumOwners || owners.some(b=>[...b.reads,...b.writes].some(ref=>{
       const use=positions.get(ref.statement);
       return use===undefined || use<start || use>end;
     }))) {

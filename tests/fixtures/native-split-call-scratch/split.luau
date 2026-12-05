@@ -1,0 +1,3 @@
+local box, expected = ...
+out("first", box.left == box.right, getmetatable(box) == expected)
+out("second", box.one(), box.left ~= box.right, (box.two()))

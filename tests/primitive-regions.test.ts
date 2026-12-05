@@ -301,3 +301,59 @@ it('charges a wide constructor and nested operands as well as the live parameter
   expect(analyzeBindings(chunk(input).body).bindings.length).toBeLessThan(180);
   expect(run(input).result).toEqual(chunk(input));
 });
+
+it('restores a private loop whose first scalar result reuses a caller cell',()=>{
+  const existing:Statement={kind:'local',names:['answer'],values:[lit(99)],types:['number']};
+  const readBefore=local('previous',ident('answer'));
+  const tail=ret(ident('answer'),ident('previous'),lit(null));
+  const actual=copy();
+  actual[0]=set('answer',lit(0));
+  const {result}=run([helper(),existing,readBefore,...actual,tail]);
+  expect(result.body.statements.slice(1)).toEqual([existing,readBefore,set('answer',call('accumulate',[lit(4)])),tail]);
+});
+
+it('does not defer a captured or operand-visible scratch reset',()=>{
+  const actual=copy();
+  actual[0]=set('answer',lit(0));
+  const observe:Statement=local('observe', {kind:'function-expr',params:[],isVararg:false,body:block([ret(ident('answer'))])});
+  const captured=[helper(),local('answer',lit(99)),observe,...actual,ret(ident('observe'))];
+  expect(run(captured).result).toEqual(chunk(captured));
+  const dependent=copy(ident('answer'));
+  dependent[0]=set('answer',lit(0));
+  const input=[helper(),local('answer',lit(99)),...dependent,ret(ident('answer'))];
+  expect(run(input).result).toEqual(chunk(input));
+});
+
+it('keeps a live second native result without shadowing the first caller result',()=>{
+  const candidate=helper(), actual=copy();
+  candidate.body.statements[candidate.body.statements.length-1]=ret(ident('total'),ident('index'));
+  actual[0]=set('answer',lit(0));
+  const before=local('answer',lit(99)), tail=ret(ident('answer'),ident('step'),lit(null));
+  expect(run([candidate,before,...actual,tail]).result.body.statements.slice(1)).toEqual([
+    before,{kind:'local',names:['step'],values:[]},
+    {kind:'assign',targets:[ident('answer'),ident('step')],values:[call('accumulate',[lit(4)])]},tail,
+  ]);
+});
+
+it('recovers a whole loop whose only observation of its flag was folded',()=>{
+  const search=(source:Expression):Statement=>({kind:'generic-for',names:['_','element'],iterators:[source],
+    body:block([guard(binary('>',ident('element'),lit(2)),[set('total',ident('element')),{kind:'break'}])])});
+  const make=()=>({
+    ...fn([local('total',lit(0)), {kind:'if',test:ident('enabled'),consequent:block([search(ident('items'))]),
+      branches:[],alternate:block([set('total',lit(-1))])},ret(binary('*',ident('total'),lit(10)))], 'search'),
+    params:['enabled','items'],
+  });
+  const literal=():Expression=>({kind:'table',fields:[1,2,4].map(n=>({list:true,value:lit(n)}))});
+  const alias=local('total',lit(0));
+  const value=local('result',binary('*',ident('total'),lit(10)));
+  const reset=set('total',lit(7));
+  const tail=ret(ident('result'),ident('total'));
+  const data=[make(),alias,search(literal()),value,reset,tail];
+  const {result}=run(data);
+  expect(result.body.statements.slice(1)).toEqual([alias,local('result',call('search',[lit(true),literal()])),reset,tail]);
+  const queried=make();queried.body.statements.splice(1,0,local('observed',ident('enabled')));
+  const unsafe=[queried,alias,search(literal()),value,reset,tail];
+  expect(run(unsafe).result).toEqual(chunk(unsafe));
+  const exposed=[make(),alias,search(literal()),value,local('beforeReset',ident('total')),reset,tail];
+  expect(run(exposed).result).toEqual(chunk(exposed));
+});

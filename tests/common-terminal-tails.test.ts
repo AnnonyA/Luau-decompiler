@@ -219,3 +219,56 @@ it('joins only an unbroken parent of a newly recovered effect guard',()=>{
   expect(barrier.body.statements[0]).toMatchObject({kind:'if',test:ident('enabled'),consequent:{statements:[effect,
     {kind:'if',test:{kind:'binary',op:'or'}}]}});
 });
+
+function sameNativeLoop(mode: 'shared'|'different-pc'|'different-cell'|'capture'|'unknown'): Chunk {
+  const work=(index:string, pc:number, operand:string):Statement=>({
+    kind:'numeric-for', name:index, start:literal(1), stop:literal(4), body:block([
+      {kind:'expression-stmt',expression:{
+        kind:'call',callee:ident('observe'),args:[ident(index),ident(operand)],open:false,
+        ...(mode==='unknown'?{}:{evaluation:{ownerProtoId:7,pc,operandPcs:[]}}),
+      }},
+      ...(mode==='capture'?[emit({kind:'function-expr',params:[],isVararg:false,
+         body:block([{kind:'return',values:[ident(index)]}])})]:[]),
+    ]),
+  });
+  const fork:Statement={
+    kind:'if',test:ident('equalA'),branches:[],
+    consequent:block([{kind:'if',test:ident('differentB'),branches:[],
+      consequent:block([work('index1',15,'first')])}]),
+    alternate:block([work('index2',mode==='different-pc'?16:15,mode==='different-cell'?'second':'first')]),
+  };
+  return {kind:'chunk',body:block([
+    {kind:'local',names:['first','second'],values:[literal(1),literal(2)]},fork,
+  ])};
+}
+
+it('shares an alpha-equivalent loop reached by the same original guard lanes',()=>{
+  const ast=sameNativeLoop('shared');
+  expect(recoverCommonTerminalTails(ast).body.statements[1]).toMatchObject({
+    kind:'if',alternate:undefined,test:{kind:'binary',op:'or',left:{kind:'unary',op:'not',argument:ident('equalA')},right:ident('differentB')},
+    consequent:{statements:[{kind:'numeric-for',name:'index1'}]},
+  });
+});
+
+it.each(['different-pc','different-cell','capture','unknown'] as const)(
+  'retains copies when a complete loop lane lacks native or lexical identity: %s',(mode)=>{
+    const ast=sameNativeLoop(mode);
+    expect(recoverCommonTerminalTails(ast)).toBe(ast);
+  },
+);
+
+it.each(['O0g1','O0g2','O1g1','O1g2','O2g1','O2g2'])(
+  'reconstructs the independent short-circuit loop and nil-pack control at %s',async profile=>{
+    const {readFileSync}=await import('node:fs');
+    const {decompile}=await import('../src/decompile.ts');
+    const dir=new URL('./fixtures/same-origin-guard-regions/',import.meta.url);
+    const r=decompile(readFileSync(new URL(profile+'.luauc',dir)),{opcodeEncoding:'official'});
+    if(!r.ok)throw Error(r.error);
+    expect(r.validation).toEqual([]);
+    if(profile.startsWith('O0')||profile.startsWith('O1')){
+      expect(r.source).toMatch(/if .*\("?.*\) or .*\) or .*\) then/);
+      expect(r.source.match(/for \w+ = 1, 3 do/g)).toHaveLength(1);
+    }
+    expect(r.source).toMatch(/return \w+, nil, #\w+/);
+  },
+);

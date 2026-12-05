@@ -147,8 +147,19 @@ for (const entry of manifest.entries) {
     expect(result.validation).toEqual([]);
     if (entry.name === "ordered-lookup") expect(result.source.match(/"selected"/g)).toHaveLength(1);
     if (entry.name === "loop-observations") expect(result.source.match(/"w"/g)).toHaveLength(1);
-    // This second test invokes a closure that writes captured state. The
-    // shared-guard proof must decline; the ordinary branches remain present.
-    if (entry.name === "rejected-state") expect(result.source.match(/"selected"/g)).toHaveLength(2);
+    if (entry.name === "rejected-state") {
+      if (entry.profile.startsWith("O2")) {
+        // O2 inlines the effectful guard setup. Do not speculate it or
+        // move it before the first guard.
+        expect(result.source).toMatch(/if not \w+ then\n +\w+ \+= 3\n +.*"condition"/);
+        expect(result.source.match(/"selected"/g)).toHaveLength(2);
+      } else {
+        // The CFG proof still refuses the effectful prelude. A later AST
+        // fold may share its same-origin body, but condition() must remain
+        // the right operand rather than being evaluated on the first path.
+        expect(result.source).toMatch(/if \w+ or (?:condition|\(true and condition\))\(\) then/);
+        expect(result.source.match(/"selected"/g)).toHaveLength(1);
+      }
+    }
   });
 }

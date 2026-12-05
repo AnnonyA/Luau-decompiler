@@ -19,7 +19,11 @@ export interface CallBoundaryPresentation {
  */
 export function analyzeCallBoundaries(body: Block): CallBoundaryPresentation {
   const calls: CallExpression[] = [];
-  const returns = new Set<CallExpression>();
+  const openResultPositions = new Set<CallExpression>();
+  const argumentTails: Array<{parent: CallExpression; child: CallExpression}> = [];
+  const markOpen = (tail: Expression | undefined) => {
+    if (tail?.kind === "call") openResultPositions.add(tail);
+  };
   const occurrences = new Map<CallExpression,number>();
   const functionOccurrences = new Map<object,number>();
   const pending: unknown[] = [body];
@@ -35,9 +39,15 @@ export function analyzeCallBoundaries(body: Block): CallBoundaryPresentation {
         calls.push(call);
         occurrences.set(call,(occurrences.get(call)??0)+1);
       }
+      const child = call.args.at(-1);
+      if (child?.kind === "call") argumentTails.push({parent: call, child});
     } else if (node.kind === "return") {
-      const tail=(value as Extract<Statement,{kind:"return"}>).values.at(-1);
-      if(tail?.kind==="call")returns.add(tail);
+      markOpen((value as Extract<Statement, {kind: "return"}>).values.at(-1));
+    } else if (node.kind === "method-call") {
+      markOpen((value as Extract<Expression, {kind: "method-call"}>).args.at(-1));
+    } else if (node.kind === "table") {
+      const field = (value as Extract<Expression, {kind: "table"}>).fields.at(-1);
+      if (field && field.name === undefined && field.key === undefined) markOpen(field.value);
     }
     pending.push(...Object.values(value));
   }
@@ -156,8 +166,6 @@ export function analyzeCallBoundaries(body: Block): CallBoundaryPresentation {
     const value=initializer(binding);
     return !!value&&localLiteralPacket(value,new Set(seen).add(binding));
   }
-  for(const call of calls)if(returns.has(call)&&occurrences.get(call)===1&&
-    ungroup(call.callee).kind==="identifier"&&localLiteralPacket(call.callee,new Set()))direct.add(call);
   // Both compiler resolvers stop at computed indexes and call results. They
   // also reject written locals. Immutable aliases may reach those values,
   // but fixed-arity parameters are deliberately not runtime proofs: when the
@@ -250,6 +258,25 @@ export function analyzeCallBoundaries(body: Block): CallBoundaryPresentation {
   };
   for (const call of grouped) {
     if (runtimeTarget(call.callee, new Set())) direct.add(call);
+  }
+  // Luau::compileExprCall uses compileExprTempMultRet on the final argument
+  // of an ordinary call, but a fastcall or inlineable parent can instead
+  // request a fixed result. A method uses NAMECALL; a protected parent
+  // is either printed with a fence or separately proved not to be an
+  // inlinable literal or builtin. Unshadowed print/warn are ordinary Luau
+  // calls (neither pinned compiler has a builtin optimization for them).
+  for (const {parent, child} of argumentTails) {
+    const callee = ungroup(parent.callee);
+    const ordinaryGlobal = callee.kind === "identifier" && !references.has(callee) &&
+      globals.has(callee.name) && (callee.name === "print" || callee.name === "warn");
+    if ((parent.preserveBoundary && !parent.inlineForIdentity) || ordinaryGlobal) markOpen(child);
+  }
+  // The compiler cannot inline a call whose consumer needs the open result
+  // packet. Prove the literal can't be narrowed to one result; never turn a
+  // grouped call, fixed assignment or earlier list entry into an open one.
+  for (const call of calls) {
+    if (openResultPositions.has(call) && occurrences.get(call) === 1 &&
+        ungroup(call.callee).kind === "identifier" && localLiteralPacket(call.callee, new Set())) direct.add(call);
   }
   return {grouped, direct};
 }

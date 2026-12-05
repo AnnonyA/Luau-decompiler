@@ -1,0 +1,72 @@
+[
+  {
+    "case": "cases--evaluation_order",
+    "totals": {
+      "base": {
+        "pass": 6
+      },
+      "owner": {
+        "pass": 6
+      }
+    },
+    "similarity": {
+      "base": {
+        "round_trips": 6,
+        "similarity": 76.48888627688089,
+        "size": 1.4034688709233414,
+        "locals": 1.4180732697874534,
+        "nesting": 0.0,
+        "endless": 0,
+        "names": 94.87179487179486,
+        "cpu_ms_median": 23.306,
+        "cpu_ms_total": 141.535
+      },
+      "owner": {
+        "round_trips": 6,
+        "similarity": 81.30680720011392,
+        "size": 1.2663970326838934,
+        "locals": 1.44351040660506,
+        "nesting": 0.0,
+        "endless": 0,
+        "names": 94.87179487179486,
+        "cpu_ms_median": 22.813,
+        "cpu_ms_total": 138.751
+      }
+    }
+  },
+  {
+    "case": "generated--nasty1603",
+    "totals": {
+      "base": {
+        "pass": 6
+      },
+      "owner": {
+        "pass": 6
+      }
+    },
+    "similarity": {
+      "base": {
+        "round_trips": 6,
+        "similarity": 73.5694040854772,
+        "size": 0.8021722466277527,
+        "locals": 1.0294841397314598,
+        "nesting": 0.0,
+        "endless": 2,
+        "names": 78.63984674329501,
+        "cpu_ms_median": 29.506,
+        "cpu_ms_total": 178.92
+      },
+      "owner": {
+        "round_trips": 6,
+        "similarity": 73.58831862608591,
+        "size": 0.801719874730286,
+        "locals": 1.0298667766221703,
+        "nesting": 0.0,
+        "endless": 2,
+        "names": 78.63984674329501,
+        "cpu_ms_median": 25.481,
+        "cpu_ms_total": 222.68599999999998
+      }
+    }
+  }
+]

@@ -105,15 +105,39 @@ test("static demo works under a repository subpath in Chromium", { timeout: 60_0
   await pressKey("ArrowRight");
   assert.equal(await evaluate('document.getElementById("sample-after").getAttribute("aria-selected")'), "true");
 
-  // Current project scores and the independently tested engine are separate.
+  // The latest project run is pinned to its exact engine and suite receipt.
+  const quickReceiptPath = "benchmarks/results/rosetta6/quick-inline-2026-12-05/quick.json";
+  const quickReceipt = JSON.parse(await readFile(new URL(`../${quickReceiptPath}`, import.meta.url), "utf8"));
+  assert.equal(quickReceipt.suite.name, "rosetta-6");
+  assert.equal(quickReceipt.suite.tier, "quick");
+  const quick = await evaluate(`({
+    rows: [...document.querySelectorAll("#rosetta-6-quick tbody tr")].map(row => [...row.cells].map(cell => cell.textContent.trim())),
+    caption: document.querySelector("#rosetta-6-benchmark").textContent,
+    links: [...document.querySelectorAll("#rosetta-6-benchmark a")].map(a => a.href)
+  })`);
+  assert.equal(quick.rows.length, 1);
+  assert.equal(quick.rows[0][0], "Quick");
+  assert.ok(quick.rows[0][1].includes(`${quickReceipt.score.passed.toLocaleString("en-US")} / ${quickReceipt.score.total.toLocaleString("en-US")}`));
+  assert.equal(quick.rows[0][2], `${quickReceipt.quality.similarity.toFixed(2)}%`);
+  assert.ok(quick.caption.includes(quickReceipt.suite.hash));
+  assert.ok(quick.caption.includes(`${quickReceipt.totals.unusable} unusable originals`));
+  assert.ok(quick.caption.includes(`Exact call traces matched on ${quickReceipt.same_calls.passed.toLocaleString("en-US")}`));
+  assert.ok(quick.caption.includes("No Rosetta 6 Obfuscated run"));
+  assert.ok(quick.links.some(link => link.endsWith(quickReceiptPath)));
+  assert.ok(quick.caption.includes(quickReceipt.decompiler.version.slice(0, 7)));
+  assert.ok(quick.links.some(link => link.endsWith(quickReceiptPath.replace(/quick\.json$/, "README.md"))));
+  assert.ok(await evaluate('document.querySelector(".proof-strip").textContent.includes("82.67%")'));
+
+  // Archive rows stay tied to Rosetta 5 and the separate independent result.
   const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
+  const archive = readme.split(/^## Rosetta 5 results$/m)[1].split(/^## /m)[0];
   const benchmark = await evaluate(`({
     headers: [...document.querySelectorAll('#project-benchmarks thead th')].map(cell => cell.textContent.trim()),
     rows: [...document.querySelectorAll('#project-benchmarks tbody tr')].map(row => [...row.cells].map(cell => cell.textContent.trim()))
   })`);
   assert.deepEqual(benchmark.headers, ["Suite", "Behavior", "Source similarity"]);
   assert.equal(benchmark.rows.length, 5);
-  const projectRows = [...readme.matchAll(/^\| (Quick|Full|Hard Quick|Hard Full|Obfuscated) \| \*\*([\d,]+\/[\d,]+) \([\d.]+%\)\*\* \| ([\d.]+%)/gm)];
+  const projectRows = [...archive.matchAll(/^\| (Quick|Full|Hard Quick|Hard Full|Obfuscated) \| \*\*([\d,]+\/[\d,]+) \([\d.]+%\)\*\* \| ([\d.]+%)/gm)];
   assert.equal(projectRows.length, 5);
   for (const [, name, count, similarity] of projectRows) {
     const row = benchmark.rows.find(cells => cells[0].startsWith(name));
@@ -122,7 +146,7 @@ test("static demo works under a repository subpath in Chromium", { timeout: 60_0
     assert.equal(row[2], similarity);
   }
   assert.match(await evaluate('document.querySelector("#benchmarks").textContent'), /8209bed/);
-  assert.match(await evaluate('document.querySelector("#benchmarks a").href'), /rosetta\.wtf/);
+  assert.ok(await evaluate('Boolean(document.querySelector(\'#benchmarks a[href^="https://rosetta.wtf/"]\'))'));
 
   const comparison = JSON.parse(await readFile(new URL("../web/assets/comparison/samples.json", import.meta.url), "utf8"));
   await waitFor('!document.querySelector("#comparison-example").disabled');
