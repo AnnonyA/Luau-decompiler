@@ -294,7 +294,7 @@ function shareEntry(proto:Prototype):Prototype {
           continue;
         }
         if(copiedContinuation&&((x.opcode===Opcode.GETTABLEKS||x.opcode===Opcode.SUBK||x.opcode===Opcode.MODK)&&x.constantIndex===y.constantIndex||
-          (x.opcode===Opcode.ADD||x.opcode===Opcode.GETTABLE)&&x.rawWord===y.rawWord)){
+          (x.opcode===Opcode.ADD||x.opcode===Opcode.SUB||x.opcode===Opcode.GETTABLE)&&x.rawWord===y.rawWord)){
           a[x.a]=b[y.a]=`${x.opcode===Opcode.GETTABLEKS?"matched-member":"paired-value"}:${pair.effects}`;
           matchedEffect=true;
         }else if(x.opcode===Opcode.GETUPVAL&&x.b===y.b){
@@ -374,6 +374,56 @@ function shareEntry(proto:Prototype):Prototype {
     const taken=through(x.jumpTarget),fall=through(next(x));
     return taken!==undefined&&fall!==undefined&&taken===through(y.jumpTarget)&&fall===through(next(y));
   };
+  // A truth selector can choose between exact copies of the same native
+  // fill. Compare the fallback as well as the fast path, and stop exactly
+  // at the owning latch. No instruction may be moved over the table write.
+  const proveExactFastFill = (cold: DecodedInstruction, hot: number, latch: DecodedInstruction): boolean => {
+    if ((cold.opcode !== Opcode.JUMPIF && cold.opcode !== Opcode.JUMPIFNOT) ||
+        through(cold.jumpTarget) !== hot) return false;
+    const packet = (pc: number | undefined) => {
+      const fast = get(through(pc));
+      const move = fast && get(next(fast)), imp = move && get(next(move));
+      const call = imp && get(next(imp)), store = fast && get(through(fast.jumpTarget));
+      if (fast?.opcode !== Opcode.FASTCALL1 || move?.opcode !== Opcode.MOVE ||
+          imp?.opcode !== Opcode.GETIMPORT || call?.opcode !== Opcode.CALL ||
+          call.b !== 2 || call.c !== 2 || imp.a !== call.a ||
+          move.a !== call.a + 1 || move.b !== fast.b ||
+          fast.jumpTarget !== next(call) || store?.opcode !== Opcode.SETTABLE ||
+          store.c !== call.a || through(next(store)) !== latch.pc ||
+          [move, imp, call].some(i => targets.has(i.pc)) ||
+          [...refs].some(r => r >= call.a)) return;
+      return [fast, move, imp, call, store];
+    };
+    const first = packet(next(cold)), repeated = packet(hot);
+    return first !== undefined && repeated !== undefined &&
+      first.every((op, i) => op.rawWord === repeated[i]!.rawWord && op.aux === repeated[i]!.aux);
+  };
+  // The first and repeated trips can also prepare the same method call
+  // and arithmetic result at different addresses before one shared store.
+  const proveExactMethodFill = (cold: number, hot: number, latch: DecodedInstruction): boolean => {
+    const packet = (start: number) => {
+      const a = get(through(start)), b = a && get(next(a)), method = b && get(next(b));
+      const call = method && get(next(method)), index = call && get(next(call));
+      const tail = index && get(through(next(index)));
+      if (a?.opcode !== Opcode.MOVE || b?.opcode !== Opcode.MOVE ||
+          method?.opcode !== Opcode.NAMECALL || call?.opcode !== Opcode.CALL ||
+          call.a !== method.a || call.b !== 4 || call.c !== 2 ||
+          a.a !== call.a + 2 || b.a !== call.a + 3 ||
+          index?.opcode !== Opcode.SUBK || index.a === call.a ||
+          tail?.opcode !== Opcode.SETTABLE || tail.a !== index.a || tail.c !== call.a ||
+          through(next(tail)) !== latch.pc || [b, method, call, index].some(i => targets.has(i.pc)) ||
+          refs.has(index.a) || [...refs].some(r => r >= call.a)) return;
+      return {prefix: [a,b,method,call,index], tail};
+    };
+    const first = packet(cold), repeated = packet(hot);
+    return first !== undefined && repeated !== undefined &&
+      first.tail === repeated.tail &&
+      first.prefix.every((op, i) => op.rawWord === repeated.prefix[i]!.rawWord && op.aux === repeated.prefix[i]!.aux);
+  };
+  const sameReaderExit = (latch: DecodedInstruction, exit: number): boolean => {
+    const exhausted = next(latch);
+    return exhausted !== undefined && proveCopiedEntry(exhausted, exit, "copied-continuation");
+  };
   const cfg=buildControlFlowGraph(proto);
   let dom:ReturnType<typeof computeDominators>|undefined, loops:NaturalLoop[]|undefined;
   for(const {prep,step,signed:adjacent} of preps){
@@ -383,7 +433,7 @@ function shareEntry(proto:Prototype):Prototype {
     if(cold===undefined||exit===undefined||!opener||opener.width!==1||pinned.has(cold)||targets.has(cold))continue;
     const id=cfg.blockOfPc.get(cold), block=id===undefined?undefined:cfg.blocks[id];
     if(!block||block.startPc!==cold||block.predecessors.length!==1||block.predecessors[0]!==cfg.blockOfPc.get(prep.pc))continue;
-    const matching=latches.filter(i=>i.a===prep.a&&(through(next(i))===exit||signed===1&&(sameExit(next(i),exit)||sameTruthExit(next(i),exit))));
+    const matching=latches.filter(i=>i.a===prep.a&&(through(next(i))===exit||signed===1&&(sameExit(next(i),exit)||sameTruthExit(next(i),exit)||sameReaderExit(i,exit))));
     if(matching.length!==1)continue;
     const latch=matching[0]!, hot=latch.jumpTarget;
     if(hot===undefined||hot===cold||hot===exit||!get(hot)||pinned.has(hot))continue;
@@ -401,12 +451,15 @@ function shareEntry(proto:Prototype):Prototype {
     const nativeControlGuard=opener.opcode===Opcode.JUMPIF&&
       opener.a>=prep.a&&opener.a<=prep.a+2&&opener.jumpTarget===hot&&
       prepBlock!==undefined&&dom.dominates(prepBlock,latchBlock);
-    let copiedCall=nativeControlGuard;
-    if(!nativeControlGuard&&signed===undefined){
+    const exactFill = !copiedExit && prepBlock !== undefined && !pinned.has(prep.pc) &&
+      dom.dominates(prepBlock, latchBlock) &&
+      (proveExactFastFill(opener, hot, latch) || proveExactMethodFill(cold, hot, latch));
+    let copiedCall=nativeControlGuard || exactFill;
+    if(!copiedCall&&signed===undefined){
       if(copiedExit||prepBlock===undefined||pinned.has(prep.pc)||!dom.dominates(prepBlock,latchBlock)||
-        !proveCopiedEntry(cold,hot)&&!proveCopiedEntry(cold,hot,"calls"))continue;
+        !proveCopiedEntry(cold,hot)&&!proveCopiedEntry(cold,hot,"calls")&&!proveCopiedEntry(cold,hot,"copied-continuation"))continue;
       copiedCall=true;
-    }else if(!nativeControlGuard&&signed!==undefined&&signed>0&&!copiedExit){
+    }else if(!copiedCall&&signed!==undefined&&signed>0&&!copiedExit){
       const close=ops[index.get(latch.pc)!-1];
       if(close?.opcode===Opcode.CLOSEUPVALS&&cfg.blockOfPc.get(close.pc)===latchBlock&&prepBlock!==undefined){
         loops??=findNaturalLoops(cfg,dom);
@@ -421,7 +474,7 @@ function shareEntry(proto:Prototype):Prototype {
     }
     if(!copiedCall&&!prove(cold,hot,captured,copiedExit)&&
       !(signed===1&&copiedExit&&(sameTruthExit(next(latch),exit)&&proveCopiedEntry(cold,hot,"pretest")||
-        sameExit(next(latch),exit)&&proveCopiedEntry(cold,hot,"copied-continuation"))))continue;
+        (sameExit(next(latch),exit)||sameReaderExit(latch,exit))&&proveCopiedEntry(cold,hot,"copied-continuation"))))continue;
     const delta=hot-cold-1;
     if(delta<-32768||delta>32767)continue;
     const code=proto.code.slice();code[cold]=encodeAd(Opcode.JUMP,0,delta);
@@ -431,6 +484,16 @@ function shareEntry(proto:Prototype):Prototype {
       const offset=exhausted-prep.pc-1;
       if(offset< -32768||offset>32767)continue;
       code[prep.pc]=encodeAd(Opcode.FORNPREP,prep.a,offset);
+      // A shared exhaustion adapter may still select between duplicate
+      // reader packets. Use the fallthrough only if it is equivalent for
+      // every incoming truth value, not just for the step's numeric slot.
+      const chooser = get(through(exhausted));
+      if (chooser && (chooser.opcode === Opcode.JUMPIF || chooser.opcode === Opcode.JUMPIFNOT)) {
+        const linear = next(chooser);
+        if (linear !== undefined && proveCopiedEntry(chooser.pc, linear, "copied-continuation")) {
+          code[chooser.pc] = encodeAd(Opcode.JUMP, 0, linear - chooser.pc - 1);
+        }
+      }
     }
     const instructions=decodeCodeStream(code,proto.constants.length);
     for(const [i,op] of instructions.entries())op.originalPc=ops[i]!.originalPc??ops[i]!.pc;
