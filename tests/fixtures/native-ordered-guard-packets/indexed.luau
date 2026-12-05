@@ -1,0 +1,3 @@
+local box = ...
+if make("left") > box.right then report("arm") end
+if not (make("left") >= box.right) then report("negated") end

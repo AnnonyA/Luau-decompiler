@@ -1,0 +1,12 @@
+# Two-sided guard decision regions
+
+Engine change [`de4356b`](https://github.com/AnnonyA/Luau-decompiler/commit/de4356b3faa52439bef896e789bc0ecb9b8ee7f8), after `5b03cf2` on draft #106. Rosetta 6 `cfbdabca80a74b7742aa39bd62483c5b6075c5ac`, Quick fingerprint `288340af7fce3175`, stock Luau 0.747 and Node 22.23.5. No scoring, profile or corpus changes; no Obfuscated.
+
+- **Official:** 81.42610392% → **81.45774168%**. **Same 1,264 passing profiles:** 81.42865796% → **81.45774168%**. [Official Quick JSON](two-sided-quick.json), [fixed-byte paired report](two-sided-paired.json).
+- **Behavior:** all 1,265 eligible originals before and all 1,264 after pass. No decompiler regression or newly lost exact call trace. The only eligibility delta is the original of `gauntlet/seed24713/O0g2` hitting the stock VM cap. Its emitted source is byte-identical on all six archived inputs.
+- The six changed Quick outputs all improve. [Libdeflate through the stock CLI](two-sided-libdeflate-check.json): 81.68764% → **87.81461%**, 6/6 on both. On fixed O0g2 bytes, the insertion loop in `GetBlockLZ77Result` appears once instead of four times; whole library output drops from 2,889 to 2,498 lines. Native guard PCs 280, 281, 282, 285, 288, 291 select two work entries (293 / 422) that reach their existing follow 445.
+- TypeScript build and 177 focused tests passed. An [independent control](two-sided-authored.json) covers exact order and thrown comparison effects, the two different loop bodies, merging live assignments, zero iterations, and a nil hole in the returns. Both engines pass every one of the [six exact saved-byte observations](two-sided-exact.txt).
+
+Detection certifies two disjoint single-entry regions with the same follow, retains existing lexical cells at the join, and factors a predicate suffix only when the bytecode proves which paths must evaluate it. Guard setup has no live definition outside its block and must emit only the comparison's expression in a reversible dry run. The previous narrow phi-only experiment changed temporary names but not the lost structure and is not part of this commit.
+
+The report was scored by the stock runner replaying actual engine output by exact input hash, with stock CLI fallback; replay timings are not engine timings. To reproduce directly, build the source commit above and run the unchanged Quick command in [the baseline instructions](README.md).

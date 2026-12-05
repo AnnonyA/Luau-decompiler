@@ -1,0 +1,11 @@
+Native project test result
+
+Measured engine: a3d4bc15d70b43ba0984759275cab67233fea2d1
+Test revision: 94f635acdb5949163dc22b8d46a27b52f61a4ffe
+Identical src tree: e6b129488557dee250bed32671bdce321f384c74
+Full tests: 4,205 passed, 0 failed in 494 files
+Runtime: official Luau VM
+Exit code: 0
+Full local log digest: c0d2abb9494f83080303a42bacf9d2f4ddabbc4271e2832410184f1165e4bddf (SHA-256)
+
+The test revision strengthens the FASTCALL regression to follow both direct and aliased calls and verify counts, ordering, and returned identity in the native VM. The engine source is byte-for-byte identical.

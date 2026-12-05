@@ -198,3 +198,40 @@ it('admits an immutable numeric conditional result without reevaluating the guar
   const changed:Statement={kind:'assign',targets:[ident('chosen')],values:[ident('unknown')]};
   expect(recovered([helper(),conditional(lit(2)),changed,site(ident('chosen'))])).toHaveLength(0);
 });
+
+it('recognizes the same primitive selection after comparison and branch orientation change',()=>{
+  const branch=helper();
+  const conditional=(value:Expression):Expression=>({
+    kind:'if-expr',test:{kind:'binary',op:'<',left:value,right:lit(4)},
+    consequent:formula(value),alternate:{kind:'binary',op:'*',left:value,right:value},branches:[],
+  });
+  branch.body=block([{kind:'return',values:[conditional(ident('value'))]}]);
+  const value=ident('index'), shape=conditional(value);
+  if(shape.kind!=='if-expr')throw Error('fixture');
+  const test:Expression={kind:'binary',op:'>',left:lit(4),right:ident('index')};
+  expect(recovered([branch,loop([{kind:'local',names:['result'],values:[{...shape,test}]}])])).toHaveLength(1);
+  const flipped:Expression={...shape,test:{kind:'unary',op:'not',argument:test},consequent:shape.alternate,alternate:shape.consequent};
+  expect(recovered([branch,loop([{kind:'local',names:['result'],values:[flipped]}])])).toHaveLength(1);
+  const complemented:Expression={...shape,test:{kind:'binary',op:'>=',left:ident('index'),right:lit(4)},consequent:shape.alternate,alternate:shape.consequent};
+  expect(recovered([branch,{kind:'local',names:['index'],values:[lit(NaN)]},{kind:'local',names:['result'],values:[complemented]}])).toHaveLength(0);
+  expect(recovered([branch,{kind:'local',names:['index'],values:[{kind:'vararg'}]},{kind:'local',names:['result'],values:[flipped]}])).toHaveLength(0);
+});
+
+it('restores a string-valued primitive helper over a fresh literal numeric iterator only',()=>{
+  const choose=helper();
+  const selection=(id:string):Expression=>({
+    kind:'if-expr',test:{kind:'binary',op:'<',left:ident(id),right:lit(0)},consequent:lit('negative'),
+    branches:[{test:{kind:'binary',op:'==',left:ident(id),right:lit(0)},value:lit('zero')}],
+    alternate:lit('positive'),
+  });
+  choose.body=block([{kind:'return',values:[selection('value')]}]);
+  const result:Statement={kind:'local',names:['score'],values:[selection('item')]};
+  const numericIterator:Expression={kind:'table',fields:[-1,0,1].map(x=>({list:true,value:lit(x)}))};
+  const iterate=(source:Expression,body:Statement[]= [result]):Statement=>({
+    kind:'generic-for',names:['_','item'],iterators:[source],body:block(body),
+  });
+  expect(recovered([choose,iterate(numericIterator)])).toHaveLength(1);
+  expect(recovered([choose,iterate(ident('unknown'))])).toHaveLength(0);
+  expect(recovered([choose,iterate({kind:'table',fields:[{list:true,value:lit(1)},{list:true,value:ident('unproved')}]})])).toHaveLength(0);
+  expect(recovered([choose,iterate(numericIterator,[{kind:'assign',targets:[ident('item')],values:[lit('changed')]},result])])).toHaveLength(0);
+});

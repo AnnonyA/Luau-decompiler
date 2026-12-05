@@ -9,6 +9,7 @@ import type {
   TableField,
 } from "../ast/Ast.js";
 import { block, ident, lit } from "../ast/Ast.js";
+import { foldTemporaries } from "../ast/TempFolding.js";
 import { analyzeBindings, canIntroduceImplicitSelf, renameFreeBindings } from "../analysis/Bindings.js";
 import { effectOf } from "../analysis/SideEffects.js";
 import { buildControlFlowGraph, type BasicBlock, type ControlFlowGraph } from "../cfg/ControlFlowGraph.js";
@@ -32,7 +33,7 @@ import { eventCallbackName, nameFromMethod, nameFromProperty } from "./RobloxSem
 import { ClosureEffects } from "./ClosureEffects.js";
 import { analyzeClosureCachePriming, closureCacheKey, type CaptureIdentity } from "./ClosureCachePriming.js";
 import { groupDebugDeclarations, parallelLocalDefinitions } from "./DebugDeclarations.js";
-import { sharedGuardShape } from "./SharedGuards.js";
+import { sharedGuardShape, sharedGuardRegion, twoSidedGuardRegion } from "./SharedGuards.js";
 import { restoreTemplateFieldOrder } from "./TemplateFieldOrder.js";
 
 export interface FunctionIr {
@@ -2319,7 +2320,7 @@ class SourceBuilder {
         statements.push(...this.snapshotRegisterAliases(phi.register, binding.name));
     }
     let test = this.conditionFrom(last, true);
-    const shared = this.trySharedGuard(basic, join);
+    const shared = this.trySharedGuard(basic, join, stop, visited);
     if (shared) test = shared.test;
     const branchEnv = new Map(this.env);
     const branchEmitted = new Set(this.emitted);
@@ -2335,7 +2336,7 @@ class SourceBuilder {
     this.consumed.clear();
     for (const pc of branchConsumed) this.consumed.add(pc);
     this.pushScope();
-    const alternateStmts = this.emitRange(shared ? join : elseId, join, new Set(visited));
+    const alternateStmts = this.emitRange(shared ? shared.alternate ?? join : elseId, join, new Set(visited));
     const alternateEnv = new Map(this.env);
     this.popScope();
     // Only the split's live bindings and the join's phis survive both arms.
@@ -2369,7 +2370,17 @@ class SourceBuilder {
         this.bindPhi(phi.register, name, openOnBothPaths);
       }
     }
-    const ifStmt: Statement = {
+    // Put the work on the sole arm when this also removes a negation
+    // from the reconstructed predicate. Neither invert a comparison nor
+    // introduce a negative guard that wasn't already there.
+    const ifStmt: Statement = consequent.statements.length === 0 && alternateStmts.length > 0 &&
+      test.kind === "unary" && test.op === "not" &&
+      (test.argument.kind !== "unary" || test.argument.op !== "not") ? {
+      kind: "if",
+      test: test.argument,
+      consequent: block(alternateStmts),
+      branches: [],
+    } : {
       kind: "if",
       test,
       consequent,
@@ -2485,8 +2496,108 @@ class SourceBuilder {
     }
   }
 
-  private trySharedGuard(basic: BasicBlock, follow: number): {test: Expression; body: number} | undefined {
+  private trySharedGuard(
+    basic: BasicBlock, follow: number, stop: number | undefined, visited: ReadonlySet<number>,
+  ): {test: Expression; body: number; alternate?: number} | undefined {
+    if (this.openPacks.size || this.pendingStack.some(pending => !pending.flushed)) return undefined;
+    const region = sharedGuardRegion(this.ir, basic, follow);
+    if (region) {
+      const active = this.currentLoop();
+      const ids = [...region.guards.map(guard => guard.id), ...region.region];
+      if (!this.emitted.has(follow) && (!active || active.blocks.includes(follow)) &&
+          !ids.some(id => id === stop || visited.has(id) || this.emitted.has(id) ||
+            (active && (!active.blocks.includes(id) || id === active.header ||
+              this.loopExit(id) !== undefined)) ||
+            this.ir.cfg.blocks[id]!.instructions.some(insn => this.consumed.has(insn.pc) ||
+              insn.defs.some(register => this.env.get(register)?.forwardRef)))) {
+        let test = this.conditionFrom(basic.instructions.at(-1)!, basic.fallthrough === region.body.id);
+        // These guards contain only their comparison (no pending definitions),
+        // so each test can be rendered against the unchanged split environment.
+        for (const guard of region.guards) {
+          const comparison = guard.instructions[0]!;
+          const right = this.conditionFrom(comparison, guard.fallthrough === region.body.id);
+          test = {kind: "binary", op: "or", left: test, right};
+          this.emitted.add(guard.id);
+          this.consumed.add(comparison.pc);
+        }
+        return {test, body: region.body.id};
+      }
+    }
     this.liveness ??= computeLiveness(this.ir.cfg);
+    const fork = twoSidedGuardRegion(this.ir, basic, follow, this.liveness);
+    if (fork) {
+      const active = this.currentLoop();
+      const parts = [...fork.guards.slice(1).map(b=>b.id),...fork.region];
+      if (!this.emitted.has(follow) && (!active || active.blocks.includes(follow)) &&
+          (this.ir.ssa.phis.get(follow) ?? []).every(phi => {
+            if (active?.latch===follow && fork.carriedIteratorRegisters.has(phi.register)) return true;
+            const name=this.existingPhiName(phi.register), binding=this.env.get(phi.register);
+            return name && !binding?.forwardRef && binding?.expression.kind==="identifier" &&
+              binding.expression.name===name && name===this.phiNames.get(`phi:${follow}:${phi.register}`);
+          }) && !parts.some(id=>id===stop || visited.has(id) || this.emitted.has(id) ||
+            (active && (!active.blocks.includes(id) || id===active.header || this.loopExit(id)!==undefined)) ||
+            this.ir.cfg.blocks[id]!.instructions.some(i=>this.consumed.has(i.pc) ||
+              i.defs.some(reg=>this.env.get(reg)?.forwardRef)))) {
+        const savedEnv=new Map(this.env), savedOpen=new Set(this.openPacks), savedConsumed=new Set(this.consumed);
+        const savedEmitted=new Set(this.emitted), savedPending=[...this.pendingStack], savedPendingState=this.snapshotPendings();
+        const savedNames={allocator:this.allocator.snapshot(),functionCount:this.reconstructionNames.functions.length};
+        const savedScopes=this.scopeStack.map(s=>new Set(s));
+        const savedPhis=new Map(this.phiNames), savedDeclared=new Set(this.declaredPhis);
+        const tests = new Map<number,Expression>([[basic.id,this.conditionFrom(basic.instructions.at(-1)!,true)]]);
+        for (const part of fork.guards.slice(1)) {
+          try {
+            const setup=this.emitStraight(part);
+            const condition=this.conditionFrom(part.instructions.at(-1)!,true);
+            const test=setup.length ? foldSingleGuardScratch(setup,condition) : condition;
+            if (!test) break;
+            tests.set(part.id,test);
+          } finally {
+            this.restoreValueIf(savedEnv,savedOpen,savedConsumed,savedPending,savedPendingState,savedNames,
+              savedScopes,savedPhis,savedDeclared);
+            this.emitted.clear();
+            for (const id of savedEmitted) this.emitted.add(id);
+          }
+        }
+        if (tests.size===fork.guards.length) {
+          const and=(left:Expression,right:Expression):Expression=>({kind:"binary",op:"and",left,right});
+          const or=(left:Expression,right:Expression):Expression=>({kind:"binary",op:"or",left,right});
+          const not=(argument:Expression):Expression=>argument.kind==="unary"&&argument.op==="not"
+            ? argument.argument : {kind:"unary",op:"not",argument};
+          const solve=(id:number,yes:number,no:number):Expression=>{
+            if(id===yes)return lit(true);
+            if(id===no)return lit(false);
+            const test=tests.get(id)!, b=this.ir.cfg.blocks[id]!;
+            if(b.fallthrough===yes&&b.branch===no)return test;
+            if(b.branch===yes&&b.fallthrough===no)return not(test);
+            if(b.fallthrough===yes)return or(test,solve(b.branch!,yes,no));
+            if(b.branch===yes)return or(not(test),solve(b.fallthrough!,yes,no));
+            if(b.fallthrough===no)return and(not(test),solve(b.branch!,yes,no));
+            if(b.branch===no)return and(test,solve(b.fallthrough!,yes,no));
+            // Factoring a shared suffix keeps the predicate in the program
+            // once, but only if that suffix gates every route to this sink.
+            const avoiding=(n:number,hit:number,skip:number,seen=new Set<number>()):boolean=>{
+              if(n===skip)return false;
+              if(n===hit)return true;
+              if(n===yes||n===no||seen.has(n)||!tests.has(n))return false;
+              seen.add(n);
+              return this.ir.cfg.blocks[n]!.successors.some(next=>avoiding(next,hit,skip,seen));
+            };
+            for(const pivot of tests.keys()){
+              if(pivot===id||!avoiding(b.fallthrough!,pivot,no)||!avoiding(b.branch!,pivot,no))continue;
+              if(!avoiding(id,yes,pivot))return and(solve(id,pivot,no),solve(pivot,yes,no));
+              if(!avoiding(id,no,pivot))return or(solve(id,yes,pivot),solve(pivot,yes,no));
+            }
+            return makeIfExpr(test,solve(b.fallthrough!,yes,no),solve(b.branch!,yes,no));
+          };
+          const test=solve(basic.id,fork.body.id,fork.alternate.id);
+          for(const guard of fork.guards.slice(1)){
+            this.emitted.add(guard.id);
+            for(const i of guard.instructions)this.consumed.add(i.pc);
+          }
+          return {test,body:fork.body.id,alternate:fork.alternate.id};
+        }
+      }
+    }
     const shape = sharedGuardShape(this.ir, basic, follow, this.liveness);
     if (!shape || this.openPacks.size > 0 || this.pendingStack.some(pending => !pending.flushed)) return undefined;
     const {guard, body} = shape;
@@ -6686,6 +6797,34 @@ function captureDefine(statements: Statement[], _register: number): Expression |
     }
   }
   return undefined;
+}
+
+/** A prepared guard may pin a table receiver before evaluating its key.
+ * Fold only one unnamed native scratch, and only when the first evaluated
+ * leaf is the scratch itself: no prior operand can observe the move. */
+export function foldSingleGuardScratch(setup: readonly Statement[], test: Expression): Expression | undefined {
+  const statement=setup[0];
+  if (setup.length!==1 || statement?.kind!=="local" || statement.names.length!==1 ||
+      statement.values.length!==1 || !statement.definition || statement.definition.debugName!==undefined ||
+      statement.debugDeclaration || statement.slotDefinitions || statement.preserveEvaluationOrder ||
+      statement.syntheticLoopTail) return;
+  const name=statement.names[0]!;
+  let first=test;
+  for(let steps=0;steps<12;steps++){
+    if(first.kind==="unary")first=first.argument;
+    else if(first.kind==="paren")first=first.expression;
+    else if(first.kind==="index")first=first.table;
+    else if(first.kind==="property")first=first.object;
+    else if(first.kind==="binary"&&!first.nativeReadOrder)first=first.left;
+    else break;
+  }
+  if(first.kind!=="identifier" || first.name!==name || "unresolvedRegisterOwner" in first)return;
+  // The regular single-use folder still rejects intervening evaluation,
+  // multiple reads, shadowing and any change to the scalar use.
+  const guard:Statement={kind:"if",test,consequent:block([]),branches:[]};
+  const folded=foldTemporaries({kind:"chunk",body:block([statement,guard])});
+  const result=folded.body.statements[0];
+  return folded.body.statements.length===1 && result?.kind==="if" ? result.test : undefined;
 }
 
 function makeIfExpr(test: Expression, consequent: Expression, alternate: Expression): Expression {

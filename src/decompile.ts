@@ -27,6 +27,9 @@ import { recoverNativeBranchStoreReturns } from "./reconstruct/NativeBranchStore
 import { recoverIndexedStoreRoles } from "./reconstruct/IndexedStoreRoles.js";
 import { recoverNativeDelayedKeyedStores } from "./reconstruct/NativeDelayedKeyedStores.js";
 import { recoverNativeFieldFunctions } from "./reconstruct/NativeFieldFunctions.js";
+import { recoverNativeRecordPreludes } from "./reconstruct/NativeRecordPreludes.js";
+import { recoverNativeO0MixedRecords } from "./reconstruct/NativeO0MixedRecords.js";
+import { recoverNativeMetatableClosurePackets } from "./reconstruct/NativeMetatableClosurePackets.js";
 import { recoverNativeMetatableFields } from "./reconstruct/NativeMetatableFields.js";
 import { recoverNativeIndexRecordFold } from "./reconstruct/NativeIndexRecordFold.js";
 import { recoverNativeIndexRecordO0Fold } from "./reconstruct/NativeIndexRecordO0Fold.js";
@@ -97,12 +100,21 @@ import { applyOptionalRewrites } from "./reconstruct/OptionalRewrites.js";
 import { releaseWeakResultScopes } from "./reconstruct/WeakResultLifetimes.js";
 import { recoverNativeRootLifetimes } from "./reconstruct/NativeRootLifetimes.js";
 import { boundLocalLifetimes } from "./reconstruct/LocalLifetimes.js";
+import { groupNativeScalarLinePackets } from "./reconstruct/NativeScalarLinePackets.js";
+import { consolidatePrivateCallFences } from "./reconstruct/LocalCallFencePlacement.js";
+import { placeRootCallAliases } from "./reconstruct/RootCallAliasPlacement.js";
+import { recoverNativeEmptyRecordWrites, recoverNativeParallelRecordWrites, recoverNativeParallelLocalRenewals } from "./reconstruct/NativeEmptyRecordWrites.js";
+import { groupFixedTailDebugDeclarations } from "./reconstruct/DebugDeclarations.js";
 import { validateAst, type ValidationFailure } from "./ast/AstValidator.js";
 import type { Chunk } from "./ast/Ast.js";
 import { chunk } from "./ast/Ast.js";
 import { cleanupAst, type CleanupOptions } from "./ast/AstCleanup.js";
 import { presentClosures, presentNamedTableClosures } from "./ast/ClosurePresentation.js";
 import { foldTemporaries } from "./ast/TempFolding.js";
+import { recoverAdjacentLocalInitializers } from "./ast/AdjacentLocalInitializers.js";
+import { recoverCallEvaluationPackets } from "./ast/CallEvaluationPackets.js";
+import { recoverNativeOrderedGuardPackets } from "./ast/NativeOrderedGuardPackets.js";
+import { recoverIndexedCompoundAssignments } from "./ast/IndexedCompoundAssignments.js";
 import { decodeBytecode, type DecodeOptions, type DecodeResult } from "./decode/Decoder.js";
 import { BytecodeError } from "./decode/BytecodeError.js";
 import type { BytecodeModule } from "./decode/Prototype.js";
@@ -260,7 +272,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       nameStems: reconstructed.nameStems, workingNames: reconstructed.workingNames });
     const helpers = new Set<string>();
     const restored = options.recoverInlinedFunctions === false ? cleaned
-      : recoverInlineCalls(cleaned, inlineHelperLines(reconstructionModule), helpers);
+      : recoverInlineCalls(cleaned, inlineHelperLines(reconstructionModule), helpers, decoded.module);
     const recovered = helpers.size === 0 || options.foldSingleUseTemps === false
       ? restored : foldTemporaries(restored, { argumentsOf: helpers });
     const rewritten = options.mathConstants || options.rerollUnrolledLoops || options.keepDeadFunctions === false || options.unfoldModuleTables !== false
@@ -272,7 +284,9 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     }, decoded.module) : recovered;
     const presented = options.foldSingleUseTemps === false ? rewritten : presentNamedTableClosures(rewritten);
     const contextual = options.runtimeContext === false ? presented : applyRuntimeContext(presented, options.runtimeContext);
-    const scoped = boundLocalLifetimes(releaseWeakResultScopes(styleLocalNames(recoverFunctionEvidence(contextual, {...options,nativeLocalNames:debugNames}), options), reconstructionModule), options);
+    const grouped = groupFixedTailDebugDeclarations(contextual, reconstructionModule, decoded.module);
+    const scopes = boundLocalLifetimes(releaseWeakResultScopes(styleLocalNames(recoverFunctionEvidence(grouped, {...options,nativeLocalNames:debugNames}), options), reconstructionModule), options, {raw:decoded.module, normalized:reconstructionModule});
+    const scoped = groupNativeScalarLinePackets(scopes, reconstructionModule, decoded.module);
     if (!options.nameCasing || options.nameCasing === "preserve") restoreDebugShadowNames(scoped, reconstructionModule, decoded.module);
     const scratch = options.foldSingleUseTemps === false ? scoped : recoverComparisonScratch(scoped, reconstructionModule);
     // Late role proofs do not override an explicit identifier style.
@@ -394,6 +408,23 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     if (options.ifExpressions !== false) ast = recoverTerminalFallbackLadders(ast);
     if (options.recoverInlinedFunctions !== false) reuseFreshClosureFactories(ast,reconstructionModule);
     ast = recoverNativeRootLifetimes(ast, reconstructionModule, decoded.module);
+    if (options.foldSingleUseTemps !== false) {
+      ast = recoverAdjacentLocalInitializers(ast);
+      ast = recoverCallEvaluationPackets(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeOrderedGuardPackets(ast, reconstructionModule, decoded.module);
+      ast = recoverIndexedCompoundAssignments(ast);
+      ast = recoverNativeMetatableClosurePackets(ast, reconstructionModule, decoded.module);
+      const publishedRecords = recoverNativeRecordPreludes(ast, reconstructionModule, decoded.module);
+      if (publishedRecords !== ast) ast = recoverCallEvaluationPackets(publishedRecords, reconstructionModule, decoded.module);
+      ast = recoverNativeO0MixedRecords(ast, reconstructionModule, decoded.module);
+    }
+    if (options.foldSingleUseTemps !== false) {
+      ast = recoverNativeEmptyRecordWrites(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeParallelRecordWrites(ast, reconstructionModule, decoded.module);
+      ast = recoverNativeParallelLocalRenewals(ast, reconstructionModule, decoded.module);
+      ast = consolidatePrivateCallFences(ast);
+      ast = placeRootCallAliases(ast, decoded.module);
+    }
     const validation = validateAst(ast);
     for (const failure of validation) {
       diagnostics.error(failure.code, failure.message);

@@ -24,6 +24,27 @@ browser. The current limits are **16 MiB** per input and **15 seconds** per run.
 
 ## Rosetta 6 results
 
+### Latest Quick run
+
+On the unmodified [Rosetta 6 suite](https://github.com/Scrensayol/rosetta/tree/cfbdabca80a74b7742aa39bd62483c5b6075c5ac),
+LUVEX passed **1,261/1,261 eligible Quick profiles** with **82.67% source
+similarity**. This project run measured engine
+`a3d4bc1`
+against suite `288340af7fce3175` on December 5, 2026. Rosetta excluded five
+unusable originals. Exact call traces matched on 1,235 of the 1,261 passes.
+
+On the same 1,261 passing profiles, similarity rose from 82.62962893613623% on
+`9bbaeaa` to 82.66812361043164%, without a change in behavioral verdicts or
+exact-call matches. These changes recover staged call arguments while
+preserving evaluation order and multiple-return values, and simplify repeated
+calls without changing captured function identity. This run measured Quick
+only; no Rosetta 6 Obfuscated run was performed.
+
+[Complete Quick report (JSON)](benchmarks/results/rosetta6/quick-inline-2026-12-05/quick.json) ·
+[Reproduction and paired comparison](benchmarks/results/rosetta6/quick-inline-2026-12-05/README.md)
+
+### Earlier Rosetta 6 runs
+
 The official [Rosetta 6 suite](https://github.com/Scrensayol/rosetta/tree/cfbdabca80a74b7742aa39bd62483c5b6075c5ac)
 measured engine [`4574842`](https://github.com/AnnonyA/Luau-decompiler/commit/45748423ee3521e26eb216f5c81e19a9c26469e7).
 These are official verdicts on that exact engine, not comparisons with Rosetta 5.

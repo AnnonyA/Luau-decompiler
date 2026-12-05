@@ -1,28 +1,82 @@
 import {block, cloneAst, type Block, type Chunk, type Statement, type Expression} from '../ast/Ast.js';
 import {analyzeBindings, replaceReferences, type LexicalBinding} from '../analysis/Bindings.js';
+import {rewriteRegisterCount} from './RegisterBudget.js';
+import {hasNativeScalarFrame,type LifetimeSource} from './NativeScalarFrameLifetimes.js';
 
 /** Close completed lexical lifetimes in large reconstructed blocks. Luau limits
  * active locals, even when most register values are no longer live. This final
  * pass fuses proven ordered argument temporaries, then encloses dependency-
  * closed intervals in do. Captures and writes count as uses; repeat conditions
  * retain body visibility. */
-export function boundLocalLifetimes(ast: Chunk, options: {foldSingleUseTemps?: boolean} = {}): Chunk {
+export function boundLocalLifetimes(ast: Chunk, options: {foldSingleUseTemps?: boolean} = {}, source?:LifetimeSource): Chunk {
   const result = cloneAst(ast);
-  const visit = (node: unknown, repeatBody = false): void => {
+  const visit = (node: unknown, repeatBody = false, parameterCount?: number, site?:{ownerProtoId:number;pc:number}): void => {
     if (!node || typeof node !== 'object') return;
     if (Array.isArray(node)) {node.forEach(value => visit(value)); return;}
     const record = node as Record<string, unknown>;
-    for (const [key, child] of Object.entries(record)) visit(child, record.kind === 'repeat' && key === 'body');
-    if (record.kind === 'block' && !repeatBody) closeLifetimes(node as Block, options.foldSingleUseTemps !== false);
+    const directFunction = record.kind === 'function-decl' || record.kind === 'function-expr';
+    for (const [key, child] of Object.entries(record)) {
+      const parameters = directFunction && key === 'body' && Array.isArray(record.params) ? record.params.length : undefined;
+      const creation = parameters === undefined ? undefined : (record as unknown as {creationSite?:{ownerProtoId:number;pc:number}}).creationSite;
+      visit(child, record.kind === 'repeat' && key === 'body', parameters, creation);
+    }
+    if (record.kind === 'block' && !repeatBody) closeLifetimes(node as Block, options.foldSingleUseTemps !== false, parameterCount, site, source);
   };
   visit(result);
   return result;
 }
 
-function closeLifetimes(body: Block, fold: boolean): void {
+const scalarMath = new Set(['+', '-', '*', '/', '//', '%', '^']);
+
+function scalarInitializer(e:Expression | undefined, remaining = 7):boolean {
+  if (!e || remaining < 0) return false;
+  if (e.kind === 'identifier') return true;
+  if (e.kind === 'literal') return typeof e.value === 'number' || typeof e.value === 'boolean' || e.value === null;
+  if (e.kind === 'paren') return scalarInitializer(e.expression, remaining - 1);
+  if (e.kind === 'unary') return e.op === '-' && scalarInitializer(e.argument, remaining - 1);
+  return e.kind === 'binary' && scalarMath.has(e.op) &&
+    scalarInitializer(e.left, remaining - 1) && scalarInitializer(e.right, remaining - 1);
+}
+
+/** The default early pressure cutoff covers calls, table constructors and
+ * loops with hidden register windows. A complete straight-line scalar function
+ * has none of those windows. Retain its authored bindings if conservative
+ * bounds independently fit both Luau's 200 locals and 255 registers. */
+function canKeepScalarLocals(body:Block, locals:number, parameters:number):boolean {
+  if (locals + parameters > 190 || body.statements.length > 480) return false;
+  let proto: number | undefined;
+  const slots = new Set<number>();
+  for (const [i, s] of body.statements.entries()) {
+    if (s.kind === 'local' && s.names.length === 1 && s.values.length === 1 &&
+        s.definition?.debugName && scalarInitializer(s.values[0])) {
+      // A reused physical slot can come from two originally disjoint
+      // lifetimes. Keep the existing narrow form rather than extending both.
+      if ((proto !== undefined && proto !== s.definition.prototypeId) || slots.has(s.definition.register)) return false;
+      proto = s.definition.prototypeId;
+      slots.add(s.definition.register);
+    } else if (s.kind === 'assign' && s.targets.length === 1 && s.targets[0]?.kind === 'identifier' &&
+               s.values.length === 1 && scalarInitializer(s.values[0])) {
+      // Keeping this unchanged doesn't drop, move, or duplicate the write.
+    } else if (s.kind === 'return' && i === body.statements.length - 1 && s.values.length <= 12 &&
+               s.values.every(v => scalarInitializer(v))) {
+      // A bounded fixed return uses no implicit open call or vararg pack.
+    } else return false;
+  }
+  return proto !== undefined && rewriteRegisterCount(analyzeBindings(body).bindings,body) + parameters <= 225;
+}
+
+function closeLifetimes(body: Block, fold: boolean, parameterCount?: number,
+  site?:{ownerProtoId:number;pc:number},source?:LifetimeSource): void {
   // Binding/arity safety is mandatory when the uncollapsed form would exceed
   // Luau's local register budget, even with optional folding switched off.
   const pressure = body.statements.reduce((n, s) => n + (s.kind === 'local' ? s.names.length : s.kind === 'function-decl' && s.local ? 1 : 0), 0);
+  if (pressure >= 128 && parameterCount !== undefined) {
+    if (canKeepScalarLocals(body, pressure, parameterCount)) return;
+    if (hasNativeScalarFrame(body,parameterCount,site,source) &&
+        body.statements.every(s=> s.kind==='local' ? scalarInitializer(s.values[0]) :
+          s.kind==='return' && s.values.every(value=>value.kind==='identifier')) &&
+        rewriteRegisterCount(analyzeBindings(body).bindings,body)+parameterCount<=225) return;
+  }
   if (pressure >= 128) {
     coalesceAdjacentResultAliases(body);
     foldAdjacentFirstOperands(body);

@@ -1,9 +1,10 @@
-import type { Block, LocalDeclaration, Statement } from "../ast/Ast.js";
+import type { Block, Chunk, LocalDeclaration, Statement } from "../ast/Ast.js";
 import { forEachIdentifier, rewriteBlocks } from "../ast/AstWalk.js";
 import { buildControlFlowGraph, type ControlFlowGraph } from "../cfg/ControlFlowGraph.js";
-import type { LocalDebugInfo, Prototype } from "../decode/Prototype.js";
+import type { BytecodeModule, LocalDebugInfo, Prototype } from "../decode/Prototype.js";
 import { analyzeBindings, type LexicalBinding } from "../analysis/Bindings.js";
 import { normalizationSource } from "../decode/NormalizeControlFlow.js";
+import { Opcode } from "../decode/Opcode.js";
 
 /** Luau starts every name in a parallel declaration after the complete RHS
  * list, not after that name's individual producer. Follow the one incoming
@@ -138,4 +139,88 @@ function canJoin(previous: Statement | undefined, next: Statement): boolean {
     forEachIdentifier(expression, name => { if (names.has(name)) reads = true; });
   }
   return !reads;
+}
+
+/** Restore a parallel declaration split at its fixed multi-result tail.
+ * The earlier scalar slots and the tail call must share the complete native
+ * debug window. Moving the left names to that window is safe only when no
+ * initializer can resolve a read to one of the newly introduced names. */
+export function groupFixedTailDebugDeclarations(ast:Chunk, normalized:BytecodeModule, raw:BytecodeModule):Chunk {
+  const protoNames = new Map<number, Map<number, LocalDebugInfo[]>>();
+  const nativeCalls = new Map<number, Map<number, {a:number; c:number; width:number}>>();
+  const normalizedPcs = new Map<number, Map<number, number>>();
+  for (const p of raw.prototypes) {
+    if (p.locals.length < 3 || p.locals.length > 4096 || p.instructions.length > 32_000) continue;
+    const groups = new Map<number,LocalDebugInfo[]>();
+    for (const l of p.locals) {
+      if (l.startPc <= 0 || l.startPc >= l.endPc) continue;
+      const same = groups.get(l.startPc) ?? [];
+      same.push(l);
+      groups.set(l.startPc, same);
+    }
+    const eligible = new Map<number,LocalDebugInfo[]>();
+    for (const [start, group] of groups) {
+      if (group.length < 3 || group.length > 20) continue;
+      group.sort((a,b)=>a.register-b.register);
+      if (group.some((l,i)=>l.endPc!==group[0]!.endPc || l.register!==group[0]!.register+i)) continue;
+      eligible.set(start,group);
+    }
+    if (!eligible.size) continue;
+    const calls = new Map(p.instructions.flatMap(i=>
+      (i.opcode===Opcode.CALL || i.opcode===Opcode.CALLFB) && i.c>=3 && eligible.has(i.pc+i.width)
+        ? [[i.pc, i] as const] : []));
+    if (!calls.size) continue;
+    const np = normalized.prototypes[p.id];
+    if (!np) continue;
+    protoNames.set(p.id,eligible);
+    nativeCalls.set(p.id,calls);
+    normalizedPcs.set(p.id,new Map(np.instructions.map(i=>[i.pc,i.originalPc??i.pc])));
+  }
+  if (!nativeCalls.size) return ast;
+  let changed = false;
+  const body = rewriteBlocks(ast.body, block=>{
+    const statements:Statement[] = [];
+    let localChange = false;
+    for (const tail of block.statements) {
+      const prefix = statements.at(-1);
+      const expr = tail.kind==='local' ? tail.values[0] : undefined;
+      if (prefix?.kind==='local' && prefix.debugDeclaration &&
+          prefix.names.length===prefix.values.length &&
+          tail.kind==='local' && tail.names.length>=2 && tail.values.length===1 &&
+          (expr?.kind==='call' || expr?.kind==='method-call') && expr.evaluation) {
+        const {ownerProtoId,pc}=expr.evaluation,a=prefix.debugDeclaration;
+        const original = normalizedPcs.get(ownerProtoId)?.get(pc);
+        const call = original===undefined ? undefined : nativeCalls.get(ownerProtoId)?.get(original);
+        const names = [...prefix.names,...tail.names];
+        const group = original===undefined || !call ? undefined : protoNames.get(ownerProtoId)?.get(original+call.width);
+        if (call && a.prototypeId===ownerProtoId && original!==undefined && original+call.width===a.startPc &&
+            call.a===a.register+prefix.names.length && call.c===tail.names.length+1 &&
+            group?.length===names.length && new Set(names).size===names.length &&
+            group.every((l,j)=>l.name===names[j] && l.register===a.register+j && l.endPc===a.endPc)) {
+          const introduces = new Set(names);
+          let shadows = false;
+          for (const value of [...prefix.values,expr]) {
+            forEachIdentifier(value, id=>{if(introduces.has(id))shadows=true;});
+          }
+          if (!shadows) {
+            const slots=(s:LocalDeclaration)=>s.slotDefinitions??s.names.map((_,i)=>i===0?s.definition:undefined);
+            statements[statements.length-1]={
+              ...prefix,
+              names,
+              values:[...prefix.values,expr],
+              slotDefinitions:[...slots(prefix),...slots(tail)],
+              ...(prefix.types || tail.types ? {
+                types:[...prefix.names.map((_,j)=>prefix.types?.[j]),...tail.names.map((_,j)=>tail.types?.[j])],
+              } : {}),
+            };
+            changed=localChange=true;
+            continue;
+          }
+        }
+      }
+      statements.push(tail);
+    }
+    return localChange ? {...block,statements} : block;
+  });
+  return changed ? {...ast,body} : ast;
 }

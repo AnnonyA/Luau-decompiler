@@ -5,12 +5,19 @@ import {lineAt, type BytecodeModule} from '../decode/Prototype.js';
 import {Opcode} from '../decode/Opcode.js';
 import {canonicalWrites, tableStore} from './InlineWrites.js';
 import {numericStateBindings} from './NumericState.js';
+import {closedCellUpdate, closedNumericFormals} from './ClosedNumericFormals.js';
+import {recoverNativeClosedGuards} from './NativeClosedGuardRecovery.js';
+import {recoverNativeLinkedSearch} from './NativeLinkedSearchRecovery.js';
+import {recoverNativePrivateScans} from './NativePrivateScanRecovery.js';
+import {recoverNativePrivateMethodGuard} from './NativePrivateMethodGuard.js';
+import {recoverNativeCapturedArgumentPackets} from './NativeCapturedArgumentPackets.js';
 import {NameAllocator} from './Naming.js';
 import {rewriteRegisterCount} from './RegisterBudget.js';
-import {recoverPrimitiveRegions} from './PrimitiveRegions.js';
+import {nativePrimitiveSearchLines, recoverPrimitiveRegions} from './PrimitiveRegions.js';
 
 const arithmetic = new Set(['+', '-', '*', '/', '//', '%', '^']);
 const comparisons = new Set(['<', '<=', '>', '>=', '==', '~=']);
+const reversedComparison = new Map([['<','>'],['>','<'],['<=','>='],['>=','<=']]);
 const evidenceOpcodes = new Set([Opcode.ADD, Opcode.SUB, Opcode.MUL, Opcode.DIV, Opcode.IDIV, Opcode.MOD, Opcode.POW,
   Opcode.ADDK, Opcode.SUBK, Opcode.MULK, Opcode.DIVK, Opcode.IDIVK, Opcode.MODK, Opcode.POWK, Opcode.SUBRK,
   Opcode.DIVRK, Opcode.MINUS, Opcode.JUMPIFEQ, Opcode.JUMPIFNOTEQ, Opcode.JUMPIFLT, Opcode.JUMPIFLE,
@@ -54,7 +61,7 @@ interface CallTarget {
 }
 interface Target extends CallTarget {expression: Expression}
 interface TupleTarget extends CallTarget {returns: Expression[]}
-interface WriteTarget extends CallTarget {writes:Statement[];tableParameter?:number}
+interface WriteTarget extends CallTarget {writes:Statement[];tableParameter?:number;singleResult?:LexicalBinding}
 type Available = Map<string, Target | TupleTarget | WriteTarget>;
 const unparen = (expression: Expression): Expression => {
   while (expression.kind === 'paren') expression = expression.expression;
@@ -69,8 +76,17 @@ const unparen = (expression: Expression): Expression => {
  * are admitted only in ordered write regions with a whole-binding type proof;
  * they never become stable arguments or initializer substitutions. Table writes
  * additionally require a fresh, unescaped table and static valid keys. */
-export function recoverInlineCalls(ast: Chunk, evidence: ReadonlySet<number>, recoveredHelpers?: Set<string>): Chunk {
-  if (!evidence.size) return ast;
+export function recoverInlineCalls(ast: Chunk, evidence: ReadonlySet<number>, recoveredHelpers?: Set<string>,
+  native?: BytecodeModule): Chunk {
+  const search=native && nativePrimitiveSearchLines(native);
+  const primitiveEvidence=search?.size ? new Set([...evidence,...search]) : evidence;
+  const regions=(value:Chunk)=> {
+    const primitive=recoverPrimitiveRegions(value,primitiveEvidence,recoveredHelpers);
+    if(!native)return primitive;
+    const linked=recoverNativeLinkedSearch(recoverNativeClosedGuards(primitive,native,recoveredHelpers),native,recoveredHelpers);
+    return recoverNativeCapturedArgumentPackets(recoverNativePrivateMethodGuard(recoverNativePrivateScans(linked,native,recoveredHelpers),native,recoveredHelpers),native);
+  };
+  if (!evidence.size) return regions(ast);
   const {bindings,globals} = analyzeBindings(ast.body);
   const names = new NameAllocator([...globals,...bindings.map(binding=>binding.name)]);
   const owners = new Map<object, LexicalBinding>(), declarations = new Map<object, LexicalBinding[]>();
@@ -132,7 +148,16 @@ export function recoverInlineCalls(ast: Chunk, evidence: ReadonlySet<number>, re
     const value = declaration.kind === 'local' ? declaration.values[binding.declarationIndex!] : undefined;
     // This fact is about the value *after* a local initializer has run.
     // Its guard can read a property or call out; the guard isn't substituted.
-    const result = declaration.kind === 'numeric-for' || !!value && numericResult(value, seen);
+    // A fresh literal passed directly to generalized iteration cannot have
+    // a user __iter, and each value in this fixed, homogeneous list is a
+    // number. Do not infer anything from an iterator name or its annotation.
+    const iterable = declaration.kind === 'generic-for' && declaration.iterators.length === 1
+      ? unparen(declaration.iterators[0]!) : undefined;
+    const literalIteratorValue = declaration.kind === 'generic-for' && binding.declarationIndex === 1 &&
+      iterable?.kind === 'table' && iterable.fields.length > 0 &&
+      iterable.fields.every(field => !field.name && !field.key &&
+        field.value.kind === 'literal' && typeof field.value.value === 'number');
+    const result = declaration.kind === 'numeric-for' || literalIteratorValue || !!value && numericResult(value, seen);
     seen.delete(binding); numericBindings.set(binding, result);
     return result;
   }
@@ -144,26 +169,52 @@ export function recoverInlineCalls(ast: Chunk, evidence: ReadonlySet<number>, re
       e.branches.every(branch=>numericResult(branch.value,seen));
   }
   let stateBindings:ReadonlySet<LexicalBinding>|undefined;
-  const numericState=()=>stateBindings ??= numericStateBindings(bindings,owners,numeric,()=>--budget>=0);
-  function scalar(expression: Expression, parameters: Map<LexicalBinding, number>, state?:ReadonlySet<LexicalBinding>): 'number' | 'boolean' | undefined {
+  const numericState=()=> {
+    if(stateBindings)return stateBindings;
+    const closed=closedNumericFormals(ast.body,declarations,owners,numeric,()=>--budget>=0);
+    // Separately bound the optional call-site sweep. The live proof's
+    // deliberately smaller scalar grammar cannot populate or poison the
+    // established numeric caches if its own budget is exhausted.
+    let entryBudget=Math.min(Math.floor(budget/2),60000);
+    function entryOperand(e:Expression,depth=0):boolean {
+      if(--entryBudget<0||depth>24)return false;
+      if(e.kind==='literal')return typeof e.value==='number';
+      if(e.kind==='paren')return entryOperand(e.expression,depth+1);
+      if(e.kind==='unary')return e.op==='-'&&entryOperand(e.argument,depth+1);
+      if(e.kind==='binary')return arithmetic.has(e.op)&&entryOperand(e.left,depth+1)&&entryOperand(e.right,depth+1);
+      if(e.kind!=='identifier')return false;
+      const b=owners.get(e),d=b?.declaration;
+      if(!b||b.writes.length||!d)return false;
+      if(d.kind==='numeric-for')return true;
+      const init=d.kind==='local'?d.values[b.declarationIndex!]:undefined;
+      return !!init&&entryOperand(init,depth+1);
+    }
+    const live=closedNumericFormals(ast.body,declarations,owners,entryOperand,()=>--entryBudget>=0,true);
+    const formals=new Set([...closed,...live]);
+    return stateBindings=numericStateBindings(bindings,owners,e=>{
+      const value=unparen(e), owner=value.kind==='identifier'?owners.get(value):undefined;
+      return !!owner && !owner.writes.length && formals.has(owner) || numeric(e);
+    },()=>--budget>=0,formals,true);
+  };
+  function scalar(expression: Expression, parameters: Map<LexicalBinding, number>, state?:ReadonlySet<LexicalBinding>, plainText=false): 'number' | 'boolean' | 'string' | undefined {
     if (--budget < 0) return;
     const e = unparen(expression);
     if (e.kind === 'identifier') return parameters.has(owners.get(e)!) || state?.has(owners.get(e)!) || numeric(e) ? 'number' : undefined;
-    if (e.kind === 'literal') return typeof e.value === 'number' ? 'number' : typeof e.value === 'boolean' ? 'boolean' : undefined;
+    if (e.kind === 'literal') return typeof e.value === 'number' ? 'number' : typeof e.value === 'boolean' ? 'boolean' : plainText && typeof e.value === 'string' ? 'string' : undefined;
     if (e.kind === 'unary') {
-      const argument = scalar(e.argument, parameters,state);
+      const argument = scalar(e.argument, parameters,state,plainText);
       return e.op === '-' && argument === 'number' ? 'number' : e.op === 'not' && argument ? 'boolean' : undefined;
     }
     if (e.kind === 'if-expr') {
-      if (!scalar(e.test, parameters,state)) return;
-      const result = scalar(e.consequent, parameters,state);
-      if (!result || scalar(e.alternate, parameters,state) !== result) return;
+      if (!scalar(e.test, parameters,state,plainText)) return;
+      const result = scalar(e.consequent, parameters,state,plainText);
+      if (!result || scalar(e.alternate, parameters,state,plainText) !== result) return;
       for (const branch of e.branches)
-        if (!scalar(branch.test, parameters,state) || scalar(branch.value, parameters,state) !== result) return;
+        if (!scalar(branch.test, parameters,state,plainText) || scalar(branch.value, parameters,state,plainText) !== result) return;
       return result;
     }
     if (e.kind !== 'binary') return undefined;
-    const left = scalar(e.left, parameters,state), right = scalar(e.right, parameters,state);
+    const left = scalar(e.left, parameters,state,plainText), right = scalar(e.right, parameters,state,plainText);
     if (left === 'number' && right === 'number') {
       if (arithmetic.has(e.op)) return 'number';
       if (comparisons.has(e.op)) return 'boolean';
@@ -248,7 +299,7 @@ export function recoverInlineCalls(ast: Chunk, evidence: ReadonlySet<number>, re
     if (parameters.size !== statement.params.length || [...parameters.keys()].some(b=>b.writes.length)) return;
     const expression = returnPattern(statement.body,parameters);
     const base={name:binding.name,binding,parameters,count:statement.params.length};
-    if (statement.params.length && expression && size(expression)<=128 && size(expression)>=5 && scalar(expression,parameters))return {...base,expression};
+    if (statement.params.length && expression && size(expression)<=128 && size(expression)>=5 && scalar(expression,parameters,undefined,true))return {...base,expression};
     // A retained fixed tuple is a separate candidate: never substitute it into
     // a scalar slot and accidentally expand or discard additional results.
     const last=statement.body.statements.at(-1);
@@ -259,7 +310,9 @@ export function recoverInlineCalls(ast: Chunk, evidence: ReadonlySet<number>, re
         if(cost>=5 && cost<=128)return {...base,returns};
       }
     }
-    const writes=canonicalWrites(statement.body.statements,true,()=>--budget>=0);
+    const singleResult=!initialized && statement.kind==='function-decl'?closedCellUpdate(statement,owners):undefined;
+    const writes=canonicalWrites(singleResult?statement.body.statements.slice(0,1):statement.body.statements,
+      true,()=>--budget>=0);
     if(!writes)return;
     let tableParameter:number|undefined,stores=0;
     const values:Expression[]=[];
@@ -284,10 +337,10 @@ export function recoverInlineCalls(ast: Chunk, evidence: ReadonlySet<number>, re
       }
       return true;
     }
-    if(!inspect(writes) || stores<2)return;
+    if(!inspect(writes) || (!singleResult && stores<2) || (singleResult && stores!==1))return;
     const numericParameters=new Map([...parameters].filter(([,index])=>index!==tableParameter));
     if(!values.every(e=>scalar(e,numericParameters,numericState())))return;
-    return {...base,writes,tableParameter};
+    return {...base,writes,tableParameter,singleResult};
   }
   // Bound candidate/unification work independently of attacker-controlled
   // names and line metadata. Exhaustion preserves all remaining expressions.
@@ -299,6 +352,14 @@ export function recoverInlineCalls(ast: Chunk, evidence: ReadonlySet<number>, re
     if (a.kind === 'unary' && b.kind === 'unary') return a.op === b.op && same(a.argument,b.argument);
     return a.kind === 'binary' && b.kind === 'binary' && a.op === b.op && same(a.left,b.left) && same(a.right,b.right);
   }
+  function primitiveInput(e:Expression,candidate:CallTarget):boolean {
+    if(numeric(e))return true;
+    const value=unparen(e),owner=value.kind==='identifier'?owners.get(value):undefined;
+    if(!('expression' in candidate)||!owner)return false;
+    if(!owner.writes.length&&(owner.declaration.kind!=='local'||
+       owner.declaration.values[owner.declarationIndex!]?.kind!=='identifier'))return false;
+    return numericState().has(owner);
+  }
   function match(pattern: Expression, value: Expression, candidate: CallTarget, args: Map<number,Expression>): boolean {
     if (--budget < 0) return false;
     const p = unparen(pattern), v = unparen(value);
@@ -306,7 +367,7 @@ export function recoverInlineCalls(ast: Chunk, evidence: ReadonlySet<number>, re
       const index = candidate.parameters.get(owners.get(p)!);
       if (index === undefined) return v.kind==='identifier' && owners.get(p)===owners.get(v) &&
         (numeric(v) || 'writes' in candidate && numericState().has(owners.get(v)!));
-      if (!numeric(v)) return false;
+      if (!primitiveInput(v,candidate)) return false;
       const prior = args.get(index);
       if (prior) return same(prior,v);
       args.set(index,v); return true;
@@ -322,12 +383,58 @@ export function recoverInlineCalls(ast: Chunk, evidence: ReadonlySet<number>, re
     }
     if (p.kind === 'literal' && v.kind === 'literal') return Object.is(p.value,v.value);
     if (p.kind === 'unary' && v.kind === 'unary') return p.op === v.op && match(p.argument,v.argument,candidate,args);
-    if(p.kind==='if-expr' && v.kind==='if-expr') return p.branches.length===v.branches.length &&
-      match(p.test,v.test,candidate,args) && match(p.consequent,v.consequent,candidate,args) &&
-      p.branches.every((b,i)=>match(b.test,v.branches[i]!.test,candidate,args) && match(b.value,v.branches[i]!.value,candidate,args)) &&
-      match(p.alternate,v.alternate,candidate,args);
-    return p.kind === 'binary' && v.kind === 'binary' && p.op === v.op &&
-      match(p.left,v.left,candidate,args) && match(p.right,v.right,candidate,args);
+    if(p.kind==='if-expr' && v.kind==='if-expr') {
+      if(p.branches.length!==v.branches.length||
+         (unparen(p.alternate).kind==='if-expr') !== (unparen(v.alternate).kind==='if-expr')) {
+        // Equivalent Luau expression presentations: a lazy else containing
+        // another if and an elseif. Only flatten the alternate, never
+        // move the test or cross a consequent. Original leaf nodes keep
+        // their lexical identity and evaluation position.
+        const linear=(node:Extract<Expression,{kind:'if-expr'}>)=>{
+          let alternate=node.alternate;
+          if(node.branches.length>16)return;
+          const branches=node.branches.slice();
+          for(let depth=0;depth<8;depth++){
+            if(--budget<0)return;
+            const q=unparen(alternate);
+            if(q.kind!=='if-expr')return {...node,branches,alternate};
+            if(branches.length+q.branches.length>=16)return;
+            branches.push({test:q.test,value:q.consequent},...q.branches);
+            alternate=q.alternate;
+          }
+        };
+        const a=linear(p),b=linear(v);
+        return !!a&&!!b&&a.branches.length===b.branches.length&&match(a,b,candidate,args);
+      }
+      const forward=new Map(args);
+      if(match(p.test,v.test,candidate,forward) && match(p.consequent,v.consequent,candidate,forward) &&
+        p.branches.every((b,i)=>match(b.test,v.branches[i]!.test,candidate,forward) &&
+          match(b.value,v.branches[i]!.value,candidate,forward)) && match(p.alternate,v.alternate,candidate,forward)) {
+        for(const [index,value] of forward) args.set(index,value);
+        return true;
+      }
+      if (p.branches.length || !('expression' in candidate)) return false;
+      const left=unparen(p.test), right=unparen(v.test);
+      const pt=left.kind==='unary'&&left.op==='not'?left.argument:undefined;
+      const vt=right.kind==='unary'&&right.op==='not'?right.argument:undefined;
+      if (!pt && !vt) return false;
+      const swapped=new Map(args);
+      // Float relational negation is not its complementary comparator:
+      // NaN is unordered. Only accept an actual logical not on one test.
+      if (match(pt??p.test,pt?v.test:vt!,candidate,swapped) &&
+          match(p.consequent,v.alternate,candidate,swapped) && match(p.alternate,v.consequent,candidate,swapped)) {
+        for(const [index,value] of swapped) args.set(index,value);
+        return true;
+      }
+      return false;
+    }
+    if(p.kind!=='binary'||v.kind!=='binary')return false;
+    if(p.op===v.op)return match(p.left,v.left,candidate,args)&&match(p.right,v.right,candidate,args);
+    // A swap of primitive numeric operands preserves even NaN behavior;
+    // never infer such symmetry on operations that can call a metamethod.
+    return 'expression' in candidate && reversedComparison.get(p.op)===v.op &&
+      primitiveInput(v.left,candidate)&&primitiveInput(v.right,candidate) &&
+      match(p.left,v.right,candidate,args)&&match(p.right,v.left,candidate,args);
   }
   const replacements = new Map<object,object>();
   function continues(body: Block): boolean {
@@ -436,6 +543,28 @@ export function recoverInlineCalls(ast: Chunk, evidence: ReadonlySet<number>, re
         matchWrites(p.alternate!.statements,v.alternate!.statements,candidate,args);
     });
   }
+  /** Move the closed counter's result straight into its immediately following
+   * consumer only across inert reads of other lexical cells. A global lookup,
+   * method/index, call, or earlier read of the written cell must stay after
+   * the original update. The recovered result is closed even in last slot. */
+  function consumeCell(next:Statement|undefined,cell:LexicalBinding,
+    result:Extract<Expression,{kind:'call'}>):Statement|undefined {
+    if(next?.kind!=='expression-stmt'||next.expression.kind!=='call')return;
+    const consumer=next.expression, callee=unparen(consumer.callee);
+    if(callee.kind!=='identifier')return;
+    const calleeBinding=owners.get(callee);
+    if(!calleeBinding||calleeBinding===cell)return;
+    for(let i=0;i<consumer.args.length;i++){
+      const arg=unparen(consumer.args[i]!);
+      if(arg.kind==='literal')continue;
+      const owner=arg.kind==='identifier'?owners.get(arg):undefined;
+      if(!owner)return;
+      if(owner!==cell)continue;
+      const args=consumer.args.slice();
+      args[i]=i===args.length-1?{kind:'paren',expression:result}:result;
+      return {...next,expression:{...consumer,args,evaluation:undefined}};
+    }
+  }
   function region(statements:Statement[],start:number,available:Available,visible:Visible,context:CaptureContext):{count:number;call:Statement}|undefined {
     const targets=[...available.values()].filter((t):t is WriteTarget=>'writes' in t);
     if(!targets.length || budget<=0)return;
@@ -450,6 +579,7 @@ export function recoverInlineCalls(ast: Chunk, evidence: ReadonlySet<number>, re
       if(!pattern)break;
       for(const candidate of targets) {
         if(--budget<0)return;
+        if(candidate.singleResult && count!==1)continue;
         const args=new Map<number,Expression>();
         if(!matchWrites(candidate.writes,pattern,candidate,args) || args.size!==candidate.count)continue;
         const ordered=Array.from({length:candidate.count},(_,i)=>args.get(i)!);
@@ -459,7 +589,10 @@ export function recoverInlineCalls(ast: Chunk, evidence: ReadonlySet<number>, re
         // Arguments expanded from earlier initializers have already passed the
         // destination binding proof. Detach them from replacements scheduled at
         // their old site: those calls can name helpers shadowed in this scope.
-        recoveredHelpers?.add(candidate.name);selected={count,call:{kind:'expression-stmt',expression:{kind:'call',callee:ident(candidate.name),args:cloneAst(ordered),open:false}}};
+        const call:Extract<Expression,{kind:'call'}>={kind:'call',callee:ident(candidate.name),args:cloneAst(ordered),open:false};
+        const consumed=candidate.singleResult && consumeCell(statements[start+count],candidate.singleResult,call);
+        recoveredHelpers?.add(candidate.name);
+        selected=consumed?{count:count+1,call:consumed}:{count,call:{kind:'expression-stmt',expression:call}};
       }
     }
     return budget>0 ? selected : undefined;
@@ -591,5 +724,5 @@ export function recoverInlineCalls(ast: Chunk, evidence: ReadonlySet<number>, re
     return {available,visible};
   }
   walk(ast.body,new Map(),new Map(),{depth:0});
-  return recoverPrimitiveRegions(replacements.size ? replaceReferences(ast,replacements) : ast, evidence, recoveredHelpers);
+  return regions(replacements.size ? replaceReferences(ast,replacements) : ast);
 }

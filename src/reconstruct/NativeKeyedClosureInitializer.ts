@@ -1,8 +1,17 @@
 import {analyzeBindings,type LexicalBinding} from "../analysis/Bindings.js";
-import type {Chunk,Expression} from "../ast/Ast.js";
+import type {Chunk,Expression,TableField} from "../ast/Ast.js";
 import {Opcode} from "../decode/Opcode.js";
-import {lineAt,type BytecodeModule} from "../decode/Prototype.js";
+import {lineAt,type BytecodeModule,type Prototype} from "../decode/Prototype.js";
+import type {DecodedInstruction} from "../decode/DecodedInstruction.js";
 import {isValidIdentifier} from "./Naming.js";
+
+function nativeRecordLiteral(p:Prototype, op:DecodedInstruction):string|number|boolean|undefined {
+  if(op.opcode===Opcode.LOADN)return op.d;
+  if(op.opcode===Opcode.LOADB&&op.c===0&&op.b<=1)return op.b===1;
+  if(op.opcode!==Opcode.LOADK&&op.opcode!==Opcode.LOADKX)return;
+  const v=p.constants[op.constantIndex??-1];
+  if(v?.kind==="string"||v?.kind==="boolean"||v?.kind==="number"&&Number.isFinite(v.value))return v.value;
+}
 
 /** A reserved key and a contiguous native closure write constitute one
  * constructor, not a displayed placeholder value followed by a mutation. */
@@ -35,7 +44,8 @@ export function recoverNativeKeyedClosureInitializer(ast:Chunk,normal:BytecodeMo
     const code=p.instructions,at=code.findIndex(x=>x.pc===site.pc),alloc=code[at];
     if(alloc?.opcode!==Opcode.DUPTABLE||alloc.a!==site.register)continue;
     const template=p.constants[alloc.d];
-    if(template?.kind!=="table"||template.keys.length!==1)continue;
+    if(template?.kind!=="table"||template.keys.length<1||template.keys.length>6||
+      new Set(template.keys).size!==template.keys.length)continue;
     const wanted=p.constants[template.keys[0]!];
     if(wanted?.kind!=="string"||wanted.value!==name)continue;
     const [key,create,store]=code.slice(at+1,at+4),origin=n.instructions.find(x=>x.pc===before.creationSite!.pc);
@@ -48,8 +58,33 @@ export function recoverNativeKeyedClosureInitializer(ast:Chunk,normal:BytecodeMo
       lineAt(p,key.pc)!==lineAt(p,create.pc)||lineAt(p,create.pc)!==lineAt(p,store.pc)||
       p.locals.some(l=>l.startPc<=store.pc&&l.endPc>alloc.pc&&(l.register===alloc.a||l.register===key.a||l.register===create.a))||
       code.some(i=>i.jumpTarget!==undefined&&i.jumpTarget>alloc.pc&&i.jumpTarget<=store.pc))continue;
+    // A trailing primitive field may have spilled alongside the closure.
+    // Match the original reserved keys and each adjacent key/value/store.
+    const fields:TableField[]=[];
+    let last=store;
+    for(let j=1;j<template.keys.length;j++){
+      const fieldStmt=body[index+1+j], label=p.constants[template.keys[j]!];
+      const [nextKey,value,write]=code.slice(at+1+j*3,at+4+j*3);
+      if(fieldStmt?.kind!=="assign"||fieldStmt.targets.length!==1||fieldStmt.values.length!==1||
+        label?.kind!=="string"||!isValidIdentifier(label.value)||!nextKey||!value||!write||
+        (nextKey.opcode!==Opcode.LOADK&&nextKey.opcode!==Opcode.LOADKX)||nextKey.constantIndex!==template.keys[j]||
+        nextKey.a!==key.a||value.a!==create.a||write.opcode!==Opcode.SETTABLE||
+        write.a!==value.a||write.b!==alloc.a||write.c!==nextKey.a||
+        lineAt(p,nextKey.pc)!==lineAt(p,value.pc)||lineAt(p,value.pc)!==lineAt(p,write.pc))break;
+      const dst=fieldStmt.targets[0]!,rhs=fieldStmt.values[0]!;
+      const receiver=dst.kind==="index"?dst.table:dst.kind==="property"?dst.object:undefined;
+      const spelling=dst.kind==="index"&&dst.key.kind==="literal"?dst.key.value:dst.kind==="property"?dst.name:undefined;
+      if(!receiver||owners.get(receiver)!==b||spelling!==label.value||
+        b.reads[j]?.node!==receiver||b.reads[j]?.statement!==fieldStmt||rhs.kind!=="literal"||
+        !Object.is(nativeRecordLiteral(p,value),rhs.value))break;
+      fields.push({name:label.value,value:rhs});
+      last=write;
+    }
+    if(fields.length!==template.keys.length-1||
+      last!==store&&(p.locals.some(l=>l.startPc<=last.pc&&l.endPc>alloc.pc&&(l.register===alloc.a||l.register===key.a||l.register===create.a))||
+        code.some(i=>i.jumpTarget!==undefined&&i.jumpTarget>alloc.pc&&i.jumpTarget<=last.pc)))continue;
     const {kind:_,name:__,local:___,...detail}=before;
-    body.splice(index-1,3,{...decl,values:[{...t,fields:[{name,value:{...detail,kind:"function-expr",debugName:name}}]}]});
+    body.splice(index-1,3+fields.length,{...decl,values:[{...t,fields:[{name,value:{...detail,kind:"function-expr",debugName:name}},...fields]}]});
   }
   return ast;
 }
