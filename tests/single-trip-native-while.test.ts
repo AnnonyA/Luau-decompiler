@@ -3,7 +3,7 @@ import {mkdtempSync,rmSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {expect,it} from "vitest";
-import {resolveSingleTripWhile} from "../src/decode/NormalizeControlFlow.js";
+import {resolveSingleTripWhile,shareScalarLoopEntry} from "../src/decode/NormalizeControlFlow.js";
 import {abc,ad,decode,Opcode,proto,sourceOf} from "./helpers.ts";
 
 it.each(["one trip","extra trip","changed guard"] as const)(
@@ -41,4 +41,33 @@ print(run(true,false),run(false,true))
 `);
       expect(execFileSync(vm,["-O1",file],{encoding:"utf8",timeout:5000}).trim()).toBe("8\t8");
     }finally{rmSync(dir,{recursive:true,force:true});}
+  });
+
+it.each(["dead detour scratch","observed scratch","different condition"] as const)(
+  "shares two loop entrances only when the detour is inert (%s)", variant => {
+    const words = [
+      ad(Opcode.LOADN,1,7),
+      ad(Opcode.LOADN,2,0),
+      ad(Opcode.LOADN,3,0),
+      ad(Opcode.JUMPIF,0,8),                                    // 3 -> 12
+      ad(Opcode.LOADN,4,1),
+      ad(Opcode.JUMPIFNOTLT,2,11),4,                              // 5 -> 17
+      abc(Opcode.ADDK,1,1,0),
+      ad(Opcode.LOADN,3,1),
+      abc(Opcode.MOVE,2,3),
+      ad(Opcode.LOADN,4,8),
+      ad(Opcode.JUMP,0,0),                                      // 11 -> 12
+      ad(Opcode.LOADN,3,variant==="different condition"?9:7),
+      ad(Opcode.JUMPIFNOTEQ,1,2),3,                                 // 13 -> 16
+      ad(Opcode.JUMP,0,-12),                                     // 15 -> 4
+      abc(Opcode.RETURN,3,2),
+      abc(Opcode.RETURN,2,2),
+    ];
+    if(variant==="observed scratch") words[7]=abc(Opcode.ADD,1,1,3);
+    const fixture=proto({numParams:1,maxStackSize:5,constants:[{kind:"number",value:1}],instructions:words});
+    const before=decode(fixture).module.prototypes[0]!;
+    const after=shareScalarLoopEntry(before);
+    if(variant!=="dead detour scratch"){expect(after).toBe(before);return;}
+    expect(after.instructions.find(i=>i.pc===3)).toMatchObject({opcode:Opcode.JUMP,jumpTarget:4});
+    expect([...before.code].flatMap((word,pc)=>word===after.code[pc]?[]:[pc])).toEqual([3]);
   });

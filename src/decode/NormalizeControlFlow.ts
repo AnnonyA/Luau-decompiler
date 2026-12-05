@@ -50,11 +50,13 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const prior = restorePeeledCapturedWhileEntry(joinCopiedNumericPrepStepAdapters(callBodies), module.prototypes);
     const sharedLookups = rejoinCopiedTableLatch(shareRepeatedLookupGuards(prior));
     const placed = sharedLookups === prior ? prior : layoutControlFlow(sharedLookups);
-    const numericEntries = shareNumericFirstEntryPackets(placed);
+    const numericEntries = shareNumericFirstEntryPackets(placed, module.prototypes);
     const numericLayout = numericEntries === placed ? placed : layoutControlFlow(numericEntries);
     const sharedFirstTrip = laidOut !== compact ? rejoinRepeatedFirstTrip(numericLayout) : numericLayout;
     const latest = sharedFirstTrip === numericLayout ? numericLayout : layoutControlFlow(sharedFirstTrip);
-    const singleTrip = resolveSingleTripWhile(latest);
+    const sharedEntry = shareScalarLoopEntry(latest);
+    const entryLayout = sharedEntry === latest ? latest : layoutControlFlow(sharedEntry);
+    const singleTrip = resolveSingleTripWhile(entryLayout);
     const singleTripLayout = singleTrip === latest ? latest : normalizePrototype(layoutControlFlow(singleTrip), module.prototypes);
     const inner = shareCopiedInnerPretests(linkDualLaneNumericPrep(singleTripLayout));
     const refresh = shareCopyOfLoopRefresh(inner);
@@ -68,6 +70,97 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
   });
   return prototypes.some((prototype, index) => prototype !== module.prototypes[index])
     ? { ...module, prototypes } : module;
+}
+
+/** Both sides of a preheader selector may enter the same loop header,
+ * with one side taking a scalar-only adapter. Remove that detour only
+ * when every scratch write is overwritten before it can be observed. */
+export function shareScalarLoopEntry(proto: Prototype): Prototype {
+  const ops = proto.instructions;
+  if (proto.locals.length || proto.feedback.length || ops.length > 4096 ||
+      !ops.some(i => i.jumpTarget !== undefined && i.jumpTarget < i.pc)) return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const at = new Map(ops.map((i,n) => [i.pc,n]));
+  const refs = new Set(ops.flatMap(i => i.capture?.type === CaptureType.REF ? [i.capture.source] : []));
+  const pinned = new Set<number>();
+  for (const i of ops) if (i.jumpTarget !== undefined &&
+      (isFastCall(i.opcode) || i.opcode === Opcode.FINCONSTRUCT || i.opcode === Opcode.LOADB)) {
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  }
+  const literal = (op: DecodedInstruction): boolean =>
+    op.opcode === Opcode.LOADN || op.opcode === Opcode.LOADK || op.opcode === Opcode.LOADKX ||
+    op.opcode === Opcode.LOADNIL || op.opcode === Opcode.LOADB && op.c === 0;
+  const scalarWrites = (op: DecodedInstruction): boolean => literal(op) || op.opcode === Opcode.MOVE;
+  const next = (op: DecodedInstruction, facts: Facts): number | undefined => {
+    if (pinned.has(op.pc)) return;
+    const fall = ops[at.get(op.pc)! + 1]?.pc;
+    if (scalarWrites(op)) {
+      transfer(op, facts, proto, refs);
+      return fall;
+    }
+    if (op.opcode === Opcode.NOP) return fall;
+    if (op.opcode === Opcode.JUMP || op.opcode === Opcode.JUMPX) return op.jumpTarget;
+    if (op.jumpTarget === undefined) {
+      const lhs = facts.get(op.b);
+      const rhs = op.opcode === Opcode.ADDK ? constant(proto.constants[op.c]) : unknown;
+      if (typeof lhs !== "number" || typeof rhs !== "number") return;
+      facts.set(op.a, lhs + rhs);
+      return fall;
+    }
+    if (op.opcode !== Opcode.JUMPIF && op.opcode !== Opcode.JUMPIFNOT &&
+        op.uses.some(r => typeof facts.get(r) !== "number")) return;
+    if (op.opcode === Opcode.JUMPXEQKS) return;
+    const decision = branchOf(op, facts, proto);
+    if (decision !== undefined) return decision ? op.jumpTarget : fall;
+  };
+  for (const component of findCyclicComponents(cfg)) {
+    if (component.length > 16) continue;
+    const loop = new Set(component);
+    const incoming = component.flatMap(id => cfg.blocks[id]!.predecessors
+      .filter(parent => !loop.has(parent) && !cfg.blocks[parent]!.unreachable).map(parent => ({id,parent})));
+    if (incoming.length !== 2 || incoming[0]!.parent !== incoming[1]!.parent) continue;
+    const parent = cfg.blocks[incoming[0]!.parent]!;
+    const guard = parent.instructions.at(-1)!;
+    if (parent.successors.length !== 2 || parent.fallthrough === undefined ||
+        !incoming.some(edge => edge.id === parent.fallthrough) ||
+        (guard.opcode !== Opcode.JUMPIF && guard.opcode !== Opcode.JUMPIFNOT) || pinned.has(guard.pc)) continue;
+    const header = cfg.blocks[parent.fallthrough]!.startPc;
+    const initial: Facts = new Map();
+    const init: DecodedInstruction[] = [];
+    for (const op of parent.instructions.slice(-13,-1).reverse()) {
+      if (pinned.has(op.pc) || (!scalarWrites(op) && op.opcode !== Opcode.NOP)) break;
+      init.push(op);
+    }
+    for (const op of init.reverse()) transfer(op,initial,proto,refs);
+    const detour = new Map(initial), dirty = new Set<number>();
+    let pc = guard.jumpTarget, budget = 12;
+    while (pc !== undefined && pc !== header && budget-- > 0) {
+      const op = ops[at.get(pc) ?? -1];
+      if (!op || !loop.has(cfg.blockOfPc.get(pc) ?? -1) || op.defs.some(r => refs.has(r))) break;
+      for (const r of op.defs) dirty.add(r);
+      pc = next(op, detour);
+    }
+    if (pc !== header) continue;
+    // No stack-top operation, metamethod, or open argument can be skipped
+    // while the two paths have different register values.
+    const before = new Map(initial);
+    budget = 16;
+    while (dirty.size && pc !== undefined && budget-- > 0) {
+      const op: DecodedInstruction | undefined = ops[at.get(pc) ?? -1];
+      if (!op || op.uses.some(r => dirty.has(r))) break;
+      const following = next(op,before);
+      if (following === undefined) break;
+      for (const r of op.defs) dirty.delete(r);
+      pc = following;
+    }
+    if (dirty.size || header !== guard.pc + 1) continue;
+    const code = proto.code.slice();
+    code[guard.pc] = encodeAd(Opcode.JUMP,0,0);
+    const instructions = decodeCodeStream(code,proto.constants.length);
+    for (const i of instructions) i.originalPc = ops[at.get(i.pc) ?? -1]?.originalPc ?? i.pc;
+    return {...proto,code,instructions};
+  }
+  return proto;
 }
 
 /** A bounded scalar proof can show that a syntactic while never takes

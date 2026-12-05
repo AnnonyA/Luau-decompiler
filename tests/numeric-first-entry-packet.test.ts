@@ -283,3 +283,89 @@ end
     }finally{rmSync(dir,{recursive:true,force:true});}
   },
 );
+
+it.each(["same CAPTURE VAL", "different slot", "reference cell"] as const)(
+  "shares an exact fast fill whose loop exits allocate equivalent closures (%s)", variant => {
+    const words:number[]=[];
+    const labels=new Map<string,number>(), fixups:Array<[number,Opcode,number,string]>=[];
+    const label=(name:string)=>labels.set(name,words.length);
+    const jump=(opcode:Opcode,a:number,destination:string)=>{
+      fixups.push([words.length,opcode,a,destination]);words.push(0);
+    };
+    const fill=()=>words.push(abc(Opcode.FASTCALL1,42,5,3),abc(Opcode.MOVE,8,5),
+      ad(Opcode.GETIMPORT,7,2),0x80000400,abc(Opcode.CALL,7,2,2));
+    words.push(abc(Opcode.MOVE,3,1),ad(Opcode.LOADN,5,1),ad(Opcode.LOADN,4,1));
+    jump(Opcode.FORNPREP,3,"zero");label("cold");
+    jump(Opcode.JUMPIFNOT,0,"hot");fill();jump(Opcode.JUMP,0,"store");
+    label("hot");fill();words.push(abc(Opcode.NOP));
+    label("store");words.push(abc(Opcode.SETTABLE,5,2,7));jump(Opcode.FORNLOOP,3,"hot");
+    label("exhausted");
+    words.push(ad(Opcode.NEWCLOSURE,3,0),abc(Opcode.CAPTURE,0,2));
+    jump(Opcode.JUMP,0,"return");
+    label("zero");words.push(ad(Opcode.NEWCLOSURE,3,0),
+      abc(Opcode.CAPTURE,variant==="reference cell"?1:0,variant==="different slot"?0:2));
+    label("return");words.push(abc(Opcode.RETURN,3,2));
+    for(const [pc,op,a,destination] of fixups)words[pc]=ad(op,a,labels.get(destination)!-pc-1);
+    const body=proto({numParams:3,maxStackSize:9,constants:[
+      {kind:"string",value:"string"},{kind:"string",value:"char"},{kind:"import",path:["string","char"]},
+    ],children:[proto({numUpvalues:1,maxStackSize:1,
+      instructions:[abc(Opcode.GETUPVAL,0,0),abc(Opcode.RETURN,0,2)]})],instructions:words});
+    const module=decode(body).module, before=module.prototypes[module.mainProtoId]!;
+    const after=shareNumericFirstEntryPackets(before,module.prototypes);
+    if(variant!=="same CAPTURE VAL"){expect(after).toBe(before);return;}
+    expect(after.instructions.find(i=>i.pc===labels.get("cold")))
+      .toMatchObject({opcode:Opcode.JUMP,jumpTarget:labels.get("hot")});
+    expect(after.instructions.find(i=>i.opcode===Opcode.FORNPREP)?.jumpTarget).toBe(labels.get("exhausted"));
+    const vm=process.env.LUVEX_NATIVE_LUAU;
+    if(!vm)return;
+    const src=sourceOf(proto({children:[body],instructions:[
+      ad(Opcode.NEWCLOSURE,0,0),abc(Opcode.RETURN,0,2),
+    ]}));
+    const dir=mkdtempSync(join(tmpdir(),"luvex-value-exit-"));
+    try{
+      const file=join(dir,"value-exit.luau");
+      writeFileSync(file,`local run=assert(loadstring(${JSON.stringify(src)}))()
+for _, guard in ipairs({true,false}) do
+  local zero={}
+  local positive={}
+  local z=run(guard,0,zero)
+  local p=run(guard,2,positive)
+  print(z()==zero,p()==positive,z~=p,#zero,positive[string.char(1)],positive[string.char(2)])
+end
+`);
+      expect(execFileSync(vm,[file],{encoding:"utf8",timeout:5000})).toBe("true\ttrue\ttrue\t0\t1\t2\n".repeat(2));
+    }finally{rmSync(dir,{recursive:true,force:true});}
+  },
+);
+
+it.each(["same exit selector", "different exit selector", "observed scratch"] as const)(
+  "joins a copied native entry with exact exit selectors and dead scratch (%s)", variant => {
+    const words:number[]=[];
+    const labels=new Map<string,number>(), fixups:Array<[number,Opcode,number,string]>=[];
+    const label=(name:string)=>labels.set(name,words.length);
+    const jump=(opcode:Opcode,a:number,destination:string)=>{
+      fixups.push([words.length,opcode,a,destination]);words.push(0);
+    };
+    words.push(abc(Opcode.MOVE,4,1),ad(Opcode.LOADN,6,1),ad(Opcode.LOADN,5,1));
+    jump(Opcode.FORNPREP,4,"zero");
+    label("cold");jump(Opcode.JUMPIFNOT,0,"hot");
+    words.push(abc(Opcode.ADD,8,6,3));jump(Opcode.JUMP,0,"store");
+    label("hot");words.push(abc(Opcode.ADD,9,6,3),abc(Opcode.MOVE,8,9));
+    label("store");words.push(abc(Opcode.GETTABLE,10,2,8),abc(Opcode.SETTABLE,10,2,6));
+    jump(Opcode.FORNLOOP,4,"hot");
+    label("exhausted");words.push(abc(Opcode.MOVE,11,0));
+    jump(Opcode.JUMPIFNOT,11,"first");jump(Opcode.JUMP,0,"second");
+    label("zero");words.push(abc(Opcode.MOVE,11,variant==="different exit selector"?1:0));
+    jump(Opcode.JUMPIFNOT,11,"first");
+    label("second");words.push(abc(Opcode.RETURN,variant==="observed scratch"?9:2,2));
+    label("first");words.push(abc(Opcode.RETURN,2,2));
+    for(const [pc,op,a,destination] of fixups)words[pc]=ad(op,a,labels.get(destination)!-pc-1);
+    const body=proto({numParams:4,maxStackSize:12,instructions:words});
+    const before=decode(body).module.prototypes[0]!;
+    const after=shareNumericFirstEntryPackets(before);
+    if(variant!=="same exit selector"){expect(after).toBe(before);return;}
+    expect(after.instructions.find(i=>i.pc===labels.get("cold")))
+      .toMatchObject({opcode:Opcode.JUMP,jumpTarget:labels.get("hot")});
+    expect(after.instructions.find(i=>i.opcode===Opcode.FORNPREP)?.jumpTarget).toBe(labels.get("exhausted"));
+  },
+);
