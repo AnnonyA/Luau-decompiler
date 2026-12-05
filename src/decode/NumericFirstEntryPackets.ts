@@ -194,11 +194,12 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
   // Prove the entry copies together: align each observable instruction
   // and ensure continuations cannot read differing scratch slots. The
   // supported packets are a lookup and its scalar call or an ordered pretest.
-  const proveCopiedEntry = (cold:number, hot:number, mode:"lookup"|"compare"|"pretest"|"reader"|"calls"|"copied-continuation"|"paired-native-exit"|"duplicated-upvalue-reader"="lookup", nativeStep?:number):boolean => {
+  const proveCopiedEntry = (cold:number, hot:number, mode:"lookup"|"compare"|"pretest"|"reader"|"calls"|"copied-continuation"|"paired-native-exit"|"duplicated-upvalue-reader"|"copied-type-frontier"="lookup", nativeStep?:number):boolean => {
     // The native FORNPREP has converted the step before either entry.
     // A fact names only that incoming value, not later writes to its slot.
     const duplicatedReader=mode==="duplicated-upvalue-reader";
-    const copiedContinuation=mode==="copied-continuation"||mode==="paired-native-exit"||duplicatedReader;
+    const typeFrontier=mode==="copied-type-frontier";
+    const copiedContinuation=mode==="copied-continuation"||mode==="paired-native-exit"||duplicatedReader||typeFrontier;
     const callPackets=mode==="calls"||copiedContinuation;
     const compare=mode==="compare", orderedPretest=mode==="pretest", upvalueTest=mode==="reader";
     if(refs.size&&mode!=="lookup")return false;
@@ -304,6 +305,21 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
           (x.uses.some(reg=>a[reg]?.startsWith("fast-result:")||duplicatedReader&&a[reg]?.startsWith("call-result:"))||memberTest)){
           if(memberTest)pair.comparedMember=true;
           if(!enqueue(x.jumpTarget,y.jumpTarget)||!enqueue(next(x),next(y)))return false;
+          continue;
+        }
+        // The two type-test lanes must compare the same fast/fallback
+        // result against the exact same literal and keep both successors.
+        if(typeFrontier&&x.opcode===Opcode.JUMPXEQKS&&x.aux===y.aux&&
+          a[x.a]?.startsWith("fast-result:")){
+          pair.comparedMember=true;
+          if(!enqueue(x.jumpTarget,y.jumpTarget)||!enqueue(next(x),next(y)))return false;
+          continue;
+        }
+        // Align the modulo, rather than folding it: a replaced fallback
+        // can still produce non-numbers, so both effects must be kept.
+        if(typeFrontier&&x.opcode===Opcode.MOD&&x.rawWord===y.rawWord&&pair.comparedMember){
+          a[x.a]=b[y.a]=`same-remainder:${pair.effects}`;
+          if(!enqueue(next(x),next(y)))return false;
           continue;
         }
         if(copiedContinuation&&x.opcode===Opcode.JUMPXEQKN&&x.aux===y.aux&&
@@ -539,7 +555,8 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
       if(!captured){
         if(prepBlock===undefined||pinned.has(prep.pc)||!dom.dominates(prepBlock,latchBlock)||
           !proveCopiedEntry(cold,hot,"compare")&&!proveCopiedEntry(cold,hot,"reader")&&!proveCopiedEntry(cold,hot)&&!proveCopiedEntry(cold,hot,"calls")&&!proveCopiedEntry(cold,hot,"copied-continuation")&&
-          !proveCopiedEntry(cold,hot,"duplicated-upvalue-reader",prep.a+1))continue;
+          !proveCopiedEntry(cold,hot,"duplicated-upvalue-reader",prep.a+1)&&
+          !proveCopiedEntry(cold,hot,"copied-type-frontier"))continue;
         copiedCall=true;
       }
     }

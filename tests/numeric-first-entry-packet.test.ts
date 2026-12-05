@@ -526,3 +526,62 @@ end
     }finally{rmSync(dir,{recursive:true,force:true});}
   },
 );
+
+it.each(["same type frontier","different comparison","different fallback"] as const)(
+  "rejoins a copied typed input without dropping the concatenation loop (%s)", variant=>{
+    const words:number[]=[];
+    const labels=new Map<string,number>(), patches:Array<[number,Opcode,number,string]>=[];
+    const label=(name:string)=>labels.set(name,words.length);
+    const jump=(opcode:Opcode,a:number,to:string,aux?:number)=>{
+      patches.push([words.length,opcode,a,to]);words.push(0);
+      if(aux!==undefined)words.push(aux);
+    };
+    const packet=(hot:boolean)=>{
+      const other=hot&&variant==="different fallback";
+      words.push(abc(Opcode.GETTABLE,7,1,5),abc(Opcode.FASTCALL1,40,7,3),
+        abc(Opcode.MOVE,9,7),ad(Opcode.GETIMPORT,8,other?3:2),other?0x40100000:0x40000000,
+        abc(Opcode.CALL,8,2,2));
+      jump(Opcode.JUMPXEQKS,8,"concat",0x80000000|(hot&&variant==="different comparison"?5:4));
+      words.push(ad(Opcode.LOADN,9,1),abc(Opcode.MOD,8,7,9),ad(Opcode.LOADN,9,0));
+      jump(Opcode.JUMP,0,"test");
+    };
+    words.push(abc(Opcode.MOVE,3,2),ad(Opcode.LOADN,5,1),ad(Opcode.LOADN,4,1));
+    jump(Opcode.FORNPREP,3,"exit");
+    label("cold");jump(Opcode.JUMPIF,0,"hot");packet(false);
+    label("hot");packet(true);
+    label("test");jump(Opcode.JUMPIFNOTEQ,8,"step",9);
+    label("concat");words.push(abc(Opcode.MOVE,9,6),abc(Opcode.MOVE,10,7),abc(Opcode.CONCAT,6,9,10));
+    label("step");jump(Opcode.FORNLOOP,3,"hot");
+    label("exit");words.push(abc(Opcode.RETURN,6,2));
+    for(const [pc,op,a,to] of patches)words[pc]=ad(op,a,labels.get(to)!-pc-1);
+    const body=proto({numParams:7,maxStackSize:11,constants:[
+      {kind:"string",value:"type"},{kind:"string",value:"typeof"},
+      {kind:"import",path:["type"]},{kind:"import",path:["typeof"]},
+      {kind:"string",value:"number"},{kind:"string",value:"string"},
+    ],instructions:words});
+    const before=decode(body).module.prototypes[0]!;
+    const after=shareNumericFirstEntryPackets(before);
+    if(variant!=="same type frontier"){expect(after).toBe(before);return;}
+    expect(after.instructions.find(i=>i.pc===labels.get("cold")))
+      .toMatchObject({opcode:Opcode.JUMP,jumpTarget:labels.get("hot")});
+    const vm=process.env.LUVEX_NATIVE_LUAU;
+    if(!vm)return;
+    const src=sourceOf(proto({children:[body],instructions:[
+      ad(Opcode.NEWCLOSURE,0,0),abc(Opcode.RETURN,0,2),
+    ]}));
+    const dir=mkdtempSync(join(tmpdir(),"luvex-copy-type-frontier-"));
+    try{
+      const file=join(dir,"concat.luau");
+      writeFileSync(file,`local run=assert(loadstring(${JSON.stringify(src)}))()
+for _, gate in ipairs({true,false}) do
+  local values=setmetatable({}, {__index=function(_, i) print("read",i);if i==1 then return "a" elseif i==2 then return 2 else return 3.5 end end})
+  print(run(gate,values,0,nil,nil,nil,"prefix"))
+  print(run(gate,values,3,nil,nil,nil,"prefix"))
+end
+`);
+      expect(execFileSync(vm,[file],{encoding:"utf8",timeout:5000})).toBe(
+        "prefix\nread\t1\nread\t2\nread\t3\nprefixa2\n".repeat(2),
+      );
+    }finally{rmSync(dir,{recursive:true,force:true});}
+  },
+);
