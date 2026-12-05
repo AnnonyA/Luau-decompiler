@@ -1,0 +1,90 @@
+name: Rosetta 6 Nightmare integration
+
+on:
+  push:
+    branches: [bench/rosetta6-nightmare-integration-4143fd5]
+
+permissions:
+  contents: read
+
+env:
+  ENGINE_REV: e107836150a0c817c4a98deab9cb84b1a24e74f6
+  ENGINE_TREE: e7a01e7d780aa5dfead04b1dd5c7037e1a26e9ad
+  ROSETTA_REV: cfbdabca80a74b7742aa39bd62483c5b6075c5ac
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tier: nightmare
+            suite: 32d8b442d145c0c7
+    steps:
+      - name: Checkout measured LUVEX engine
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ENGINE_REV }}
+          path: engine
+          persist-credentials: false
+      - name: Checkout pinned stock Rosetta
+        uses: actions/checkout@v4
+        with:
+          repository: Scrensayol/rosetta
+          ref: ${{ env.ROSETTA_REV }}
+          path: rosetta
+          persist-credentials: false
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: engine/package-lock.json
+      - name: Build LUVEX
+        working-directory: engine
+        run: npm ci && npm run build
+      - name: Use pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.0'
+      - name: Build stock benchmark with locked dependencies
+        working-directory: rosetta
+        run: cargo build --release --locked
+      - name: Run one complete official tier
+        working-directory: rosetta
+        shell: bash
+        env:
+          RAYON_NUM_THREADS: '9'
+          TIER: ${{ matrix.tier }}
+          SUITE: ${{ matrix.suite }}
+        run: |
+          set -euo pipefail
+          export ANNONYA_DIR="$GITHUB_WORKSPACE/engine"
+          out="$GITHUB_WORKSPACE/results"
+          mkdir -p "$out"
+          test "$(git -C "$ANNONYA_DIR" rev-parse HEAD)" = "$ENGINE_REV"
+          test "$(git -C "$ANNONYA_DIR" rev-parse HEAD^{tree})" = "$ENGINE_TREE"
+          test "$(git rev-parse HEAD)" = "$ROSETTA_REV"
+          printf '%s  %s\n' 61602d3f2728a41fa760f86de4e311ccf53d3c820d23395b9c6f64862e0a7551 adapters/annonya.sh | sha256sum -c -
+          {
+            printf 'Rosetta %s\nEngine %s\nEngine tree %s\n' "$ROSETTA_REV" "$ENGINE_REV" "$ENGINE_TREE"
+            sha256sum adapters/annonya.sh target/release/rosetta
+          } >"$out/provenance.txt"
+          rc=0
+          target/release/rosetta bench --tier "$TIER" --decompiler 'luvex=./adapters/annonya.sh {}' \
+            --version "luvex=$ENGINE_REV" --out "$out" >"$out/bench.log" 2>&1 || rc=$?
+          cat "$out/bench.log"
+          printf '%s\n' "$rc" >"$out/bench.exit"
+          [[ "$rc" == 0 || "$rc" == 2 ]]
+          (cd "$out"; sha256sum "luvex-$TIER.json" >report.sha256)
+          jq -e --arg engine "$ENGINE_REV" --arg tier "$TIER" --arg suite "$SUITE" '.decompiler.version==$engine and .suite.name=="rosetta-6" and .suite.tier==$tier and .suite.hash==$suite and .score.total>0 and .score.passed==.totals.pass' "$out/luvex-$TIER.json"
+      - name: Preserve the official report and toolchain receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rosetta6-nightmare-integration
+          path: results/
+          retention-days: 30
+          if-no-files-found: warn
