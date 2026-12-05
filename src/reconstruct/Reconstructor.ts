@@ -3579,6 +3579,39 @@ class SourceBuilder {
     return statements;
   }
 
+  /** A copied table may survive as scratch for JUMPIF/JUMPIFNOT only.
+   * Prove every path stops reading it before it can observe table identity. */
+  private openListTruthCopy(copy: DecodedInstruction, home: number): boolean {
+    const cfg=this.ir.cfg, reg=copy.a;
+    if(this.referenceCaptureCanReach(reg,copy.pc)&&!this.noOpenCellsAtPrep(home,copy.pc,reg))return false;
+    const todo:Array<[number,number]>=[[home,copy.pc+copy.width]], seen=new Set<string>();
+    let budget=96;
+    while(todo.length){
+      const [id,from]=todo.pop()!, key=`${id}:${from}`;
+      if(seen.has(key))continue;
+      seen.add(key);
+      const block=cfg.blocks[id]!;
+      let killed=false;
+      for(const i of block.instructions){
+        if(i.pc<from)continue;
+        if(--budget<0||isFastCall(i.opcode)||i.opcode===Opcode.FINCONSTRUCT||
+          i.opcode===Opcode.NATIVECALL||i.opcode===Opcode.BREAK||
+          i.opcode===Opcode.CLOSEUPVALS&&i.a<=reg)return false;
+        if(i.uses.includes(reg)&&i.opcode!==Opcode.JUMPIF&&i.opcode!==Opcode.JUMPIFNOT)return false;
+        const open=i.call?.argumentCount==="multret"?i.a+1:
+          i.opcode===Opcode.RETURN&&i.b===0?i.a:i.opcode===Opcode.SETLIST&&i.c===0?i.b:undefined;
+        if(open!==undefined&&open<=reg&&
+          ((this.openTails??=openTailsAt(this.proto.instructions)).get(i.pc)??Infinity)>reg)return false;
+        if(i.defs.includes(reg)&&i.jumpTarget===undefined&&i.call?.resultCount!=="multret"&&
+          !(i.opcode===Opcode.GETVARARGS&&i.b===0)){
+          killed=true;break;
+        }
+      }
+      if(!killed)for(const next of block.successors)todo.push([next,cfg.blocks[next]!.startPc]);
+    }
+    return true;
+  }
+
   /** An already materialized empty table in a simple diamond can be
    * replaced by the arm's completed list only when no operation has
    * observed the original identity, on either path. */
@@ -3606,29 +3639,29 @@ class SourceBuilder {
     if(alloc?.opcode===Opcode.NEWTABLE&&alloc.a===sink.a&&home!==guard.id&&
       this.ir.dominators.dominates(guard.id,home)&&
       (!this.referenceCaptureCanReach(sink.a,alloc.pc)||this.noOpenCellsAtPrep(guard.id,alloc.pc,sink.a))){
-      const visited=new Set<number>(),todo=[home];
-      let valid=true, instructions=0;
-      while(todo.length&&valid){
-        const id=todo.pop()!, b=cfg.blocks[id]!;
-        if(visited.has(id))continue;
-        if(visited.size>=12||b.unreachable||!this.ir.dominators.dominates(guard.id,id)){
-          valid=false;break;
-        }
-        visited.add(id);
+      const checking=new Set<number>(), proved=new Set<number>();
+      let instructions=0;
+      const privatePath=(id:number):boolean=>{
+        if(proved.has(id))return true;
+        const b=cfg.blocks[id]!;
+        if(checking.has(id)||checking.size+proved.size>=12||b.unreachable||
+          !this.ir.dominators.dominates(guard.id,id))return false;
+        checking.add(id);
         for(const i of b.instructions){
           if(id===guard.id&&i.pc<=alloc.pc)continue;
           if(id===home&&i.pc>=sink.pc)break;
-          if(++instructions>100||observes(i)||isFastCall(i.opcode)||
-            i.opcode===Opcode.CLOSEUPVALS&&i.a<=sink.a){
-            valid=false;break;
-          }
+          if(++instructions>100||isFastCall(i.opcode)||i.opcode===Opcode.CLOSEUPVALS&&i.a<=sink.a)return false;
+          if(observes(i)&&!(i.opcode===Opcode.MOVE&&i.b===sink.a&&i.a!==sink.a&&this.openListTruthCopy(i,id)))
+            return false;
         }
-        if(id===guard.id)continue;
-        const prev=b.predecessors.filter(from=>!cfg.blocks[from]!.unreachable);
-        if(!prev.length||prev.some(from=>cfg.blocks[from]!.startPc>=b.startPc))valid=false;
-        else todo.push(...prev);
-      }
-      if(valid&&visited.has(guard.id))return owner.name;
+        if(id!==guard.id){
+          const prev=b.predecessors.filter(from=>!cfg.blocks[from]!.unreachable);
+          if(!prev.length||!prev.every(privatePath))return false;
+        }
+        checking.delete(id);proved.add(id);
+        return true;
+      };
+      if(privatePath(home)&&proved.has(guard.id))return owner.name;
     }
     if (guard.successors.length!==2 || !guard.successors.includes(home)) return undefined;
     if (alloc) {

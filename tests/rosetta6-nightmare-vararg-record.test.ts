@@ -60,7 +60,7 @@ it.each([false,true])("keeps the keyed count and open tail when allocation is at
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
 
-function arrayProgram(fixed:boolean) {
+function arrayProgram(fixed:boolean, truthCopy=false) {
   const instructions:number[]=[], labels=new Map<string,number>();
   const jumps:Array<[number,Opcode,number,string]>=[];
   const emit=(...code:number[])=>instructions.push(...code);
@@ -70,12 +70,22 @@ function arrayProgram(fixed:boolean) {
   };
   // The initial scratch guard is distinct from the two arms that fill the array.
   emit(abc(Opcode.NEWTABLE,3,0,0),0);
-  jump(Opcode.JUMPIFNOT,0,"select-arm");
+  if(truthCopy){
+    emit(abc(Opcode.MOVE,8,3,0));
+    jump(Opcode.JUMPIFNOT,8,"detour");
+  }
+  jump(Opcode.JUMPIFNOT,0,truthCopy?"detour":"select-arm");
   emit(abc(Opcode.MOVE,8,1,0));
   mark("select-arm");
   jump(Opcode.JUMPIFNOT,0,"second");
   for(const first of [true,false]){
-    if(!first)mark("second");
+    if(!first){
+      if(truthCopy){
+        mark("detour");
+        jump(Opcode.JUMP,0,"select-arm");
+      }
+      mark("second");
+    }
     emit(abc(Opcode.MOVE,4,2,0),ad(Opcode.LOADN,5,first?17:23),abc(Opcode.CALL,4,2,fixed?4:0),
       abc(Opcode.SETLIST,3,4,fixed?4:0),1);
     if(first)jump(Opcode.JUMP,0,"read");
@@ -103,8 +113,13 @@ function arrayProgram(fixed:boolean) {
   return proto({maxStackSize:7,children:[fill,callback],constants:strings("print"),instructions:root});
 }
 
-it.each([false,true])("mutates the same array across scratch guards (fixed tail: %s)",fixed=>{
-  const input=arrayProgram(fixed);
+it.each([
+  {fixed:false,truthCopy:false},
+  {fixed:true,truthCopy:false},
+  {fixed:false,truthCopy:true},
+  {fixed:true,truthCopy:true},
+])("preserves the array across guards (fixed tail: $fixed, truth copy: $truthCopy)",({fixed,truthCopy})=>{
+  const input=arrayProgram(fixed,truthCopy);
   const emitted=sourceOf(input);
   if(!fixed){
     const owner=/\blocal (\w+)\s*=\s*\{\}/.exec(emitted)?.[1];
