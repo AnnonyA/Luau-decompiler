@@ -200,7 +200,8 @@ function shareEntry(proto:Prototype):Prototype {
     const compare=mode==="compare", orderedPretest=mode==="pretest", upvalueTest=mode==="reader";
     if(refs.size&&mode!=="lookup")return false;
     type Lane = {pc:number; state:string[]};
-    type Pair = {left:Lane; right:Lane; facts:ReadonlyMap<string,boolean>; effects:number};
+    type Pair = {left:Lane; right:Lane; facts:ReadonlyMap<string,boolean>; effects:number;
+      renamedWrite?:boolean; comparedMember?:boolean};
     const scan=(start:Lane,facts:Pair["facts"])=>{
       const trace=new Map<number,string[]>(), state=start.state.slice();
       let pc:number|undefined=start.pc;
@@ -243,7 +244,10 @@ function shareEntry(proto:Prototype):Prototype {
         const b=r.trace.get(pc);
         return b!==undefined&&a.every((v,j)=>v===b[j]||!refs.has(j)&&isDead(pc,j));
       });
-      if(common)continue;
+      if(common){
+        if(pair.renamedWrite&&!pair.comparedMember)return false;
+        continue;
+      }
       const split=l.split??r.split;
       if(split!==undefined){
         for(const truth of [false,true])work.push({...pair,facts:new Map([...pair.facts,[split,truth]])});
@@ -283,8 +287,12 @@ function shareEntry(proto:Prototype):Prototype {
           if(!enqueue(x.jumpTarget,y.jumpTarget))return false;
           continue;
         }
+        const memberTest = x.uses.some(reg=>a[reg]?.startsWith("matched-member:"))&&
+          x.uses.some(reg=>a[reg]?.startsWith("n")&&a[reg]!=="nil"||
+            a[reg]?.startsWith("k")&&proto.constants[Number(a[reg]!.slice(1))]?.kind==="number");
         if(copiedContinuation&&(x.opcode===Opcode.JUMPIFEQ||x.opcode===Opcode.JUMPIFNOTEQ)&&
-          x.uses.some(reg=>a[reg]?.startsWith("fast-result:"))){
+          (x.uses.some(reg=>a[reg]?.startsWith("fast-result:"))||memberTest)){
+          if(memberTest)pair.comparedMember=true;
           if(!enqueue(x.jumpTarget,y.jumpTarget)||!enqueue(next(x),next(y)))return false;
           continue;
         }
@@ -294,7 +302,9 @@ function shareEntry(proto:Prototype):Prototype {
           continue;
         }
         if(copiedContinuation&&((x.opcode===Opcode.GETTABLEKS||x.opcode===Opcode.SUBK||x.opcode===Opcode.MODK)&&x.constantIndex===y.constantIndex||
-          (x.opcode===Opcode.ADD||x.opcode===Opcode.SUB||x.opcode===Opcode.GETTABLE)&&x.rawWord===y.rawWord)){
+          (x.opcode===Opcode.ADD||x.opcode===Opcode.SUB||x.opcode===Opcode.GETTABLE)&&
+          (x.rawWord&~0xff00)===(y.rawWord&~0xff00))){
+          if(x.a!==y.a&&(x.opcode===Opcode.ADD||x.opcode===Opcode.SUB||x.opcode===Opcode.GETTABLE))pair.renamedWrite=true;
           a[x.a]=b[y.a]=`${x.opcode===Opcode.GETTABLEKS?"matched-member":"paired-value"}:${pair.effects}`;
           matchedEffect=true;
         }else if(x.opcode===Opcode.GETUPVAL&&x.b===y.b){
@@ -430,7 +440,8 @@ function shareEntry(proto:Prototype):Prototype {
     const signed=step&&cfg.blockOfPc.get(step.pc)===cfg.blockOfPc.get(prep.pc)?adjacent:undefined;
     if(signed!==undefined&&(!Number.isFinite(signed)||(signed>=0&&signed!==1)))continue;
     const cold=next(prep), exit=through(prep.jumpTarget), opener=get(cold);
-    if(cold===undefined||exit===undefined||!opener||opener.width!==1||pinned.has(cold)||targets.has(cold))continue;
+    if(cold===undefined||exit===undefined||!opener||pinned.has(cold)||targets.has(cold)||
+      (opener.width!==1&&(opener.opcode!==Opcode.GETTABLEKS||pinned.has(cold+1)||targets.has(cold+1))))continue;
     const id=cfg.blockOfPc.get(cold), block=id===undefined?undefined:cfg.blocks[id];
     if(!block||block.startPc!==cold||block.predecessors.length!==1||block.predecessors[0]!==cfg.blockOfPc.get(prep.pc))continue;
     const matching=latches.filter(i=>i.a===prep.a&&(through(next(i))===exit||signed===1&&(sameExit(next(i),exit)||sameTruthExit(next(i),exit)||sameReaderExit(i,exit))));
@@ -478,6 +489,7 @@ function shareEntry(proto:Prototype):Prototype {
     const delta=hot-cold-1;
     if(delta<-32768||delta>32767)continue;
     const code=proto.code.slice();code[cold]=encodeAd(Opcode.JUMP,0,delta);
+    if(opener.width===2)code[cold+1]=0; // replace the lookup AUX with an unreachable NOP
     if(copiedExit){
       const exhausted=next(latch);
       if(exhausted===undefined)continue;
@@ -496,7 +508,7 @@ function shareEntry(proto:Prototype):Prototype {
       }
     }
     const instructions=decodeCodeStream(code,proto.constants.length);
-    for(const [i,op] of instructions.entries())op.originalPc=ops[i]!.originalPc??ops[i]!.pc;
+    for(const op of instructions)op.originalPc=get(op.pc)?.originalPc??(index.has(op.pc)?op.pc:undefined);
     return {...proto,code,instructions};
   }
   return proto;
