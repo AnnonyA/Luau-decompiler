@@ -1,0 +1,58 @@
+{
+  "generator": "typed-v3",
+  "cases": 4,
+  "profiles": [
+    "O2g2+x7+o4"
+  ],
+  "totals": {
+    "base": {
+      "pass": 3,
+      "mismatch": 1
+    },
+    "candidate": {
+      "pass": 4
+    }
+  },
+  "by_profile": {
+    "base": {
+      "O2g2+x7+o4": 1
+    }
+  },
+  "failures": {
+    "base": [
+      {
+        "case": "events",
+        "profile": "O2g2+x7+o4",
+        "kind": "mismatch",
+        "detail": "printed 0 lines, want 2"
+      }
+    ]
+  },
+  "quality": {
+    "round_trips": 3,
+    "by_decompiler": {
+      "base": {
+        "round_trips": 3,
+        "similarity": 33.8335598508517,
+        "size": 4.032207753338114,
+        "locals": 3.013282607055002,
+        "nesting": 2.0,
+        "endless": 9,
+        "names": 17.660550458715598,
+        "cpu_ms_median": 4838.497,
+        "cpu_ms_total": 14240.396
+      },
+      "candidate": {
+        "round_trips": 3,
+        "similarity": 33.8335598508517,
+        "size": 4.032207753338114,
+        "locals": 3.013282607055002,
+        "nesting": 2.0,
+        "endless": 9,
+        "names": 17.660550458715598,
+        "cpu_ms_median": 5343.489,
+        "cpu_ms_total": 15081.121
+      }
+    }
+  }
+}

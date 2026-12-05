@@ -57,3 +57,31 @@ it.each(["same fields","different member","different fetch"] as const)(
     expect([...before.code].flatMap((word,pc)=>word===after.code[pc]?[]:[pc])).toEqual([16]);
   },
 );
+
+it.each(["both members match","different first member","different second member"] as const)(
+  "redirects a real poll only when both record members match (%s)", variant=>{
+    const fixture=proto({numParams:3,maxStackSize:6,constants:[
+      {kind:"string",value:"flag"}, {kind:"string",value:"tag"},
+      {kind:"string",value:"position"}, {kind:"number",value:1},
+    ],instructions:[
+      abc(Opcode.GETTABLE,3,1,2),
+      abc(Opcode.GETTABLEKS,4,3),0,
+      abc(Opcode.GETTABLEKS,5,3),1,
+      ad(Opcode.JUMPIFNOT,4,14),abc(Opcode.NOP),                  // 5 -> 20
+      abc(Opcode.ADDK,2,2,3),
+      ad(Opcode.JUMPIF,5,3),                                    // 8 -> 12
+      abc(Opcode.SETTABLEKS,2,0),2,
+      ad(Opcode.JUMPBACK,0,-12),                                 // 11 -> 0
+      abc(Opcode.SETTABLEKS,2,0),2,
+      abc(Opcode.GETTABLE,3,1,2),
+      abc(Opcode.GETTABLEKS,4,3),variant==="different first member"?1:0,
+      abc(Opcode.GETTABLEKS,5,3),variant==="different second member"?0:1,
+      ad(Opcode.JUMP,0,-15),                                    // 19 -> 5
+      abc(Opcode.RETURN,2,2),
+    ]});
+    const before=decode(fixture).module.prototypes[0]!;
+    const after=shareCopyOfLoopRefresh(before);
+    if(variant!=="both members match"){expect(after).toBe(before);return;}
+    expect(after.instructions.find(i=>i.pc===11)).toMatchObject({opcode:Opcode.JUMPBACK,jumpTarget:14});
+    expect([...before.code].flatMap((word,pc)=>word===after.code[pc]?[]:[pc])).toEqual([11]);
+  });

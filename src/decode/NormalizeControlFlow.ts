@@ -552,21 +552,33 @@ export function shareCopyOfLoopRefresh(proto: Prototype): Prototype {
       !ops.some(op => op.opcode === Opcode.JUMPBACK)) return proto;
   const cfg = buildControlFlowGraph(proto);
   const dom = computeDominators(cfg);
+  const pinned = new Set<number>();
+  for (const i of ops) if (i.jumpTarget !== undefined &&
+      (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT)) {
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  }
+  const pinnedOp = (i: DecodedInstruction) => pinned.has(i.pc) || i.width === 2 && pinned.has(i.pc + 1);
   let code: Uint32Array | undefined;
   for (const head of cfg.blocks) {
-    const [lookup, move] = head.instructions;
+    const [lookup, ...suffix] = head.instructions;
     const into = head.successors[0];
     const inner = into === undefined ? undefined : cfg.blocks[into];
-    if (head.unreachable || head.instructions.length !== 2 || lookup?.opcode !== Opcode.GETTABLE ||
-        move?.opcode !== Opcode.MOVE || head.successors.length !== 1 || !inner ||
+    const shortMove = suffix.length === 1 && suffix[0]?.opcode === Opcode.MOVE;
+    const fields = suffix.length >= 2 && suffix.length <= 4 && suffix.every(i =>
+      i.opcode === Opcode.GETTABLEKS && i.b === lookup?.a && i.a !== lookup.a);
+    if (head.unreachable || lookup?.opcode !== Opcode.GETTABLE ||
+        (!shortMove && !fields) || head.instructions.some(pinnedOp) ||
+        head.successors.length !== 1 || !inner ||
         !dom.dominates(head.id, inner.id)) continue;
     const copies = inner.predecessors.flatMap(id => {
       const copy = cfg.blocks[id]!;
-      const [store, fetch, load, jump] = copy.instructions;
-      return copy.instructions.length === 4 && dom.dominates(inner.id, id) &&
-        store?.opcode === Opcode.SETTABLEKS && fetch?.rawWord === lookup.rawWord &&
-        load?.rawWord === move.rawWord && jump?.opcode === Opcode.JUMP &&
-        jump.jumpTarget === inner.startPc ? [fetch] : [];
+      const [store, fetch, ...tail] = copy.instructions;
+      const jump = tail.pop();
+      return tail.length === suffix.length && dom.dominates(inner.id, id) &&
+        !copy.instructions.some(pinnedOp) && store?.opcode === Opcode.SETTABLEKS &&
+        fetch?.rawWord === lookup.rawWord &&
+        tail.every((i,n) => i.rawWord === suffix[n]!.rawWord && i.aux === suffix[n]!.aux) &&
+        jump?.opcode === Opcode.JUMP && jump.jumpTarget === inner.startPc ? [fetch] : [];
     });
     if (copies.length !== 1) continue;
     const refresh = copies[0]!.pc;
@@ -574,7 +586,7 @@ export function shareCopyOfLoopRefresh(proto: Prototype): Prototype {
       const pred = cfg.blocks[id]!;
       const jump = pred.instructions.at(-1), write = pred.instructions.at(-2);
       if (jump?.opcode !== Opcode.JUMPBACK || jump.jumpTarget !== head.startPc ||
-          !dom.dominates(inner.id, id) || write?.opcode !== Opcode.SETTABLEKS) continue;
+          !dom.dominates(inner.id, id) || write?.opcode !== Opcode.SETTABLEKS || pinnedOp(jump)) continue;
       const delta = refresh - jump.pc - 1;
       if (delta < -32768 || delta > 32767) continue;
       code ??= proto.code.slice();
@@ -4327,11 +4339,10 @@ function factorClosedRepeatGate(proto:Prototype, prototypes:readonly Prototype[]
   return proto;
 }
 
-/** An open pack is not a scalar phi. If each arm ends in the exact same
- * callee move and open CALL, share that suffix before the same open-argument
- * consumer; the MOVE and both original calls still run in their original
- * order with the same registers and dynamic top. */
-function factorOpenArgumentEntries(proto: Prototype): Prototype {
+/** Share identical open CALLs immediately before an open consumer. Keep
+ * divergent argument setup on its original arm and fold a matching callee
+ * move only when both sides already execute it. */
+export function factorOpenArgumentEntries(proto: Prototype): Prototype {
   if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i =>
       i.opcode === Opcode.CALL && i.b === 0)) return proto;
   const cfg = buildControlFlowGraph(proto);
@@ -4355,19 +4366,28 @@ function factorOpenArgumentEntries(proto: Prototype): Prototype {
       const jumps = last.opcode === Opcode.JUMP;
       const call = jumps ? b.instructions.at(-2) : last;
       const move = b.instructions.at(jumps ? -3 : -2);
-      if (call?.opcode !== Opcode.CALL || call.c !== 0 || call.b === 0 || move?.opcode !== Opcode.MOVE ||
-          call.a !== move.a || call.a <= consumer.a || call.a <= highestRef || move.b >= move.a ||
-          branchTargets.has(call.pc) || pinned.has(move.pc) || pinned.has(call.pc) || (jumps && pinned.has(last.pc))) return undefined;
-      return {call, move, jumps};
+      if (call?.opcode !== Opcode.CALL || call.c !== 0 || call.b === 0 ||
+          call.a <= consumer.a || call.a <= highestRef ||
+          branchTargets.has(call.pc) || pinned.has(call.pc) || (jumps && pinned.has(last.pc))) return undefined;
+      const sameMove = move?.opcode === Opcode.MOVE && call.a === move.a &&
+        move.b < move.a && !pinned.has(move.pc) ? move : undefined;
+      return {call, sameMove, jumps};
     };
     const a = readSuffix(preds[0]!), b = readSuffix(preds[1]!);
-    if (!a || !b || a.jumps === b.jumps || a.call.rawWord !== b.call.rawWord || a.move.rawWord !== b.move.rawWord) continue;
+    if (!a || !b || a.jumps === b.jumps || a.call.rawWord !== b.call.rawWord) continue;
     const [clone, shared] = a.jumps ? [a, b] : [b, a];
     if (shared.call.pc + shared.call.width !== consumer.pc) continue;
-    const offset = shared.move.pc - clone.move.pc - 1;
+    const shareMove = clone.sameMove && shared.sameMove && clone.sameMove.rawWord === shared.sameMove.rawWord;
+    // Inputs need not be computed by identical prefixes. When the producer
+    // starts directly at the consumer's argument base, share just the call
+    // so that its open result is not reconstructed as a fixed scalar phi.
+    if (!shareMove && (clone.call.a !== consumer.a + 1 || consumer.c !== 0)) continue;
+    const source = shareMove ? clone.sameMove! : clone.call;
+    const destination = shareMove ? shared.sameMove! : shared.call;
+    const offset = destination.pc - source.pc - 1;
     if (offset < -32768 || offset > 32767) continue;
     const code = proto.code.slice();
-    code[clone.move.pc] = encodeAd(Opcode.JUMP, 0, offset);
+    code[source.pc] = encodeAd(Opcode.JUMP, 0, offset);
     const instructions = decodeCodeStream(code, proto.constants.length);
     for (const [j,i] of instructions.entries()) i.originalPc = proto.instructions[j]!.originalPc ?? proto.instructions[j]!.pc;
     return {...proto, code,instructions};
