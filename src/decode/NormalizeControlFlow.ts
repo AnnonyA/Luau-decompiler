@@ -1,3 +1,4 @@
+import {shareGuardedIndexedCycleEntry} from "./ShareGuardedIndexedCycleEntry.js";
 import {shareOrderedCycleEntry} from "./ShareOrderedCycleEntry.js";
 import {separateCycleEntry} from "./SeparateCycleEntry.js";
 import {linkDualLaneNumericPrep} from "./DualLaneNumericPrep.js";
@@ -62,7 +63,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const singleTripLayout = singleTrip === latest ? latest : normalizePrototype(layoutControlFlow(singleTrip), module.prototypes);
     const inner = shareCopiedInnerPretests(linkDualLaneNumericPrep(singleTripLayout));
     const refresh = shareCopyOfLoopRefresh(inner);
-    const entry = separateCycleEntry(shareCopiedCycleEntryLookup(refresh));
+    const entry = separateCycleEntry(shareGuardedIndexedCycleEntry(shareCopiedCycleEntryLookup(refresh)));
     const lookupLayout = entry === refresh ? entry : layoutControlFlow(entry);
     const joined = normalizeCopiedShortCircuit(lookupLayout, module.prototypes);
     const pretest = shareOrderedCycleEntry(shareCopiedCycleComparison(joined));
