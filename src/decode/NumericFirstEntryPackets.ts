@@ -254,7 +254,9 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
         return b!==undefined&&a.every((v,j)=>v===b[j]||!pinned.has(pc)&&!refs.has(j)&&isDead(pc,j));
       });
       if(common){
-        if(pair.renamedWrite&&!pair.comparedMember&&mode!=="paired-native-exit")return false;
+        const sharedIndexedRead = nativeTruthySlot !== undefined && mode === "copied-continuation" &&
+          get(common[0])?.opcode === Opcode.GETTABLE && pair.effects === 2;
+        if(pair.renamedWrite&&!pair.comparedMember&&mode!=="paired-native-exit"&&!sharedIndexedRead)return false;
         // A copied upvalue load can join immediately before its one shared
         // nullary call. The effect is not duplicated, and equality here
         // was proved on both complete incoming frames.
@@ -357,6 +359,7 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
         }
         if(copiedContinuation&&x.opcode===Opcode.JUMPXEQKN&&x.aux===y.aux&&
           (a[x.a]?.startsWith("call-result:")||a[x.a]?.startsWith("matched-member:"))){
+          if (nativeTruthySlot !== undefined && a[x.a]?.startsWith("matched-member:")) pair.comparedMember = true;
           if(!enqueue(x.jumpTarget,y.jumpTarget)||!enqueue(next(x),next(y)))return false;
           continue;
         }
@@ -592,7 +595,7 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
       }
       if(!captured){
         if(prepBlock===undefined||pinned.has(prep.pc)||!dom.dominates(prepBlock,latchBlock)||
-          !proveCopiedEntry(cold,hot,"compare")&&!proveCopiedEntry(cold,hot,"reader")&&!proveCopiedEntry(cold,hot)&&!proveCopiedEntry(cold,hot,"calls")&&!proveCopiedEntry(cold,hot,"copied-continuation")&&
+          !proveCopiedEntry(cold,hot,"compare")&&!proveCopiedEntry(cold,hot,"reader")&&!proveCopiedEntry(cold,hot)&&!proveCopiedEntry(cold,hot,"calls")&&!proveCopiedEntry(cold,hot,"copied-continuation",prep.a+1)&&
           !proveCopiedEntry(cold,hot,"duplicated-upvalue-reader",prep.a+1)&&
           !proveCopiedEntry(cold,hot,"copied-type-frontier"))continue;
         copiedCall=true;

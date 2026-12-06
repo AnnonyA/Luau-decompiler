@@ -720,3 +720,71 @@ end
     }finally{rmSync(dir,{recursive:true,force:true});}
   },
 );
+
+it.each(["same read", "different key", "live scratch", "unknown guard"] as const)(
+  "joins a copied index packet before an effectful read only when all live values agree (%s)", variant => {
+    const words: number[] = [], labels = new Map<string, number>();
+    const patches: Array<[number, Opcode, number, string]> = [];
+    const label = (name: string) => labels.set(name, words.length);
+    const jump = (op: Opcode, a: number, to: string) => {
+      patches.push([words.length, op, a, to]);
+      words.push(0);
+    };
+    words.push(ad(Opcode.LOADN, 11, 99), ad(Opcode.LOADN, 3, 3),
+      ad(Opcode.LOADN, 5, 1), ad(Opcode.LOADN, 4, 1));
+    jump(Opcode.FORNPREP, 3, "exit");
+    label("cold");
+    jump(Opcode.JUMPIFNOT, 0, "hot");
+    words.push(abc(Opcode.ADD, 7, 5, 3), abc(Opcode.SUBK, 8, 7, 0));
+    label("read");
+    words.push(abc(Opcode.GETTABLE, 9, 1, 8), abc(Opcode.SETTABLE, 9, 2, 5));
+    if (variant === "live scratch") words.push(abc(Opcode.SETTABLE, 11, 2, 3));
+    jump(Opcode.JUMP, 0, "step");
+    label("hot");
+    words.push(abc(Opcode.ADD, 11, 5, 3), abc(Opcode.MOVE, 7, 11));
+    jump(Opcode.JUMPIFNOT, variant === "unknown guard" ? 9 : 4, "alternative");
+    words.push(abc(Opcode.SUBK, 11, 7, variant === "different key" ? 1 : 0),
+      abc(Opcode.MOVE, 8, 11));
+    jump(Opcode.JUMP, 0, "read");
+    label("alternative");
+    words.push(abc(Opcode.SUBK, 8, 7, 1));
+    jump(Opcode.JUMP, 0, "read");
+    label("step");
+    jump(Opcode.FORNLOOP, 3, "hot");
+    label("exit");
+    words.push(abc(Opcode.RETURN, 2, 2));
+    for (const [pc, op, a, to] of patches) words[pc] = ad(op, a, labels.get(to)! - pc - 1);
+    const input = proto({numParams: 3, maxStackSize: 12, constants: [
+      {kind: "number", value: 1}, {kind: "number", value: 2},
+    ], instructions: words});
+    const before = decode(input).module.prototypes[0]!;
+    const after = shareNumericFirstEntryPackets(before);
+    if (variant !== "same read") { expect(after).toBe(before); return; }
+    expect(after.instructions.find(i => i.pc === labels.get("cold")))
+      .toMatchObject({opcode: Opcode.JUMP, jumpTarget: labels.get("hot")});
+    expect([...before.code].filter((op, n) => op !== after.code[n])).toHaveLength(1);
+    const vm = process.env.LUVEX_NATIVE_LUAU;
+    if (!vm) return;
+    const source = sourceOf(proto({children: [input], instructions: [
+      ad(Opcode.NEWCLOSURE, 0, 0), abc(Opcode.RETURN, 0, 2),
+    ]}));
+    const dir = mkdtempSync(join(tmpdir(), "luvex-first-entry-index-"));
+    try {
+      const file = join(dir, "index.luau");
+      writeFileSync(file, `
+local run = (function()
+${source}
+end)()
+for _, cold in ipairs({false, true}) do
+  local values = setmetatable({}, {__index = function(_, k) print("read", k); return k * 10 end})
+  local out = run(cold, values, {})
+  print(out[1], out[2], out[3])
+end
+`);
+      expect(execFileSync(vm, [file], {encoding: "utf8", timeout: 5000}))
+        .toBe("read\t3\nread\t4\nread\t5\n30\t40\t50\n".repeat(2));
+    } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
+  },
+);
