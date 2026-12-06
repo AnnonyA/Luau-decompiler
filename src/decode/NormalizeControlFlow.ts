@@ -1,3 +1,4 @@
+import {separateCycleEntry} from "./SeparateCycleEntry.js";
 import {linkDualLaneNumericPrep} from "./DualLaneNumericPrep.js";
 import { rejoinRepeatedFirstTrip } from "./RepeatedFirstTrip.js";
 import {rejoinCopiedTableLatch} from "./CopiedTableLatch.js";
@@ -60,7 +61,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const singleTripLayout = singleTrip === latest ? latest : normalizePrototype(layoutControlFlow(singleTrip), module.prototypes);
     const inner = shareCopiedInnerPretests(linkDualLaneNumericPrep(singleTripLayout));
     const refresh = shareCopyOfLoopRefresh(inner);
-    const entry = shareCopiedCycleEntryLookup(refresh);
+    const entry = separateCycleEntry(shareCopiedCycleEntryLookup(refresh));
     const lookupLayout = entry === refresh ? entry : layoutControlFlow(entry);
     const joined = normalizeCopiedShortCircuit(lookupLayout, module.prototypes);
     const pretest = shareCopiedCycleComparison(joined);
