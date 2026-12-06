@@ -585,3 +585,73 @@ end
     }finally{rmSync(dir,{recursive:true,force:true});}
   },
 );
+
+it.each(["same arguments", "different argument", "same product", "different product"] as const)(
+  "keeps observable method calls when sharing a numeric first entry (%s)", variant=>{
+    const words:number[]=[];
+    const labels=new Map<string,number>(), patches:Array<[number,Opcode,number,string]>=[];
+    const label=(name:string)=>labels.set(name,words.length);
+    const jump=(opcode:Opcode,a:number,to:string)=>{
+      patches.push([words.length,opcode,a,to]);words.push(0);
+    };
+    const product=variant==="same product"||variant==="different product";
+    const call=()=>words.push(abc(Opcode.NAMECALL,6,1,0),0,abc(Opcode.CALL,6,4,2));
+    words.push(abc(Opcode.MOVE,3,2),ad(Opcode.LOADN,5,1),ad(Opcode.LOADN,4,1));
+    jump(Opcode.FORNPREP,3,"exit");
+    label("cold");jump(Opcode.JUMPIF,0,"hot");
+    if(product)words.push(abc(Opcode.MUL,13,1,5));
+    words.push(abc(Opcode.MOVE,8,5),abc(Opcode.MOVE,9,product?13:5));call();
+    jump(Opcode.JUMP,0,"store");
+    label("hot");
+    if(product)words.push(abc(Opcode.MUL,12,1,variant==="different product"?4:5));
+    words.push(abc(Opcode.MOVE,8,5),abc(Opcode.MOVE,10,5));
+    jump(Opcode.JUMPIFNOT,10,"alternate");
+    if(variant==="different argument")words.push(ad(Opcode.LOADN,9,99));
+    else words.push(abc(Opcode.MOVE,9,product?12:10));
+    call();jump(Opcode.JUMP,0,"store");
+    label("alternate");words.push(ad(Opcode.LOADN,9,88));call();
+    label("store");words.push(abc(Opcode.MOVE,11,6));
+    jump(Opcode.FORNLOOP,3,"hot");
+    label("exit");words.push(abc(Opcode.RETURN,11,2));
+    for(const [pc,op,a,to] of patches)words[pc]=ad(op,a,labels.get(to)!-pc-1);
+    const body=proto({numParams:3,maxStackSize:14,constants:[{kind:"string",value:"visit"}],
+      instructions:words});
+    const before=decode(body).module.prototypes[0]!;
+    const after=shareNumericFirstEntryPackets(before);
+    if(variant.startsWith("different")){expect(after).toBe(before);return;}
+    expect(after.instructions.find(i=>i.pc===labels.get("cold")))
+      .toMatchObject({opcode:Opcode.JUMP,jumpTarget:labels.get("hot")});
+    expect([...before.code].flatMap((word,i)=>word===after.code[i]?[]:[i])).toEqual([labels.get("cold")]);
+    const vm=process.env.LUVEX_NATIVE_LUAU;
+    if(!vm)return;
+    const src=sourceOf(proto({children:[body],instructions:[
+      ad(Opcode.NEWCLOSURE,0,0),abc(Opcode.RETURN,0,2),
+    ]}));
+    const dir=mkdtempSync(join(tmpdir(),"luvex-copied-numeric-method-"));
+    try{
+      const file=join(dir,"method.luau");
+      writeFileSync(file,`local run=assert(loadstring(${JSON.stringify(src)}))()
+for _, gate in ipairs({true,false}) do
+  local receiver=setmetatable({}, {__mul=function(_,i)
+    print("multiply",i)
+    return i
+  end, __index=function(self, key)
+    print("lookup",key)
+    return function(actual,a,b)
+      assert(actual==self)
+      print("effect",a,b)
+      return a+b
+    end
+  end})
+  print("final",run(gate,receiver,0))
+  print("final",run(gate,receiver,2))
+end
+`);
+      expect(execFileSync(vm,[file],{encoding:"utf8",timeout:5000})).toBe(
+        ("final\tnil\n" +
+          [1,2].map(i=>(product?`multiply\t${i}\n`:"")+`lookup\tvisit\neffect\t${i}\t${i}\n`).join("") +
+          "final\t4\n").repeat(2),
+      );
+    }finally{rmSync(dir,{recursive:true,force:true});}
+  },
+);

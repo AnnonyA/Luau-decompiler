@@ -194,15 +194,16 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
   // Prove the entry copies together: align each observable instruction
   // and ensure continuations cannot read differing scratch slots. The
   // supported packets are a lookup and its scalar call or an ordered pretest.
-  const proveCopiedEntry = (cold:number, hot:number, mode:"lookup"|"compare"|"pretest"|"reader"|"calls"|"copied-continuation"|"paired-native-exit"|"duplicated-upvalue-reader"|"copied-type-frontier"="lookup", nativeStep?:number):boolean => {
-    // The native FORNPREP has converted the step before either entry.
-    // A fact names only that incoming value, not later writes to its slot.
+  const proveCopiedEntry = (cold:number, hot:number, mode:"lookup"|"compare"|"pretest"|"reader"|"calls"|"copied-continuation"|"paired-native-exit"|"duplicated-upvalue-reader"|"copied-type-frontier"|"native-method-entry"="lookup", nativeTruthySlot?:number):boolean => {
+    // FORNPREP has validated the incoming control value. The fact
+    // follows that value through moves, not later writes to its slot.
+    const nativeMethod=mode==="native-method-entry";
     const duplicatedReader=mode==="duplicated-upvalue-reader";
     const typeFrontier=mode==="copied-type-frontier";
     const copiedContinuation=mode==="copied-continuation"||mode==="paired-native-exit"||duplicatedReader||typeFrontier;
-    const callPackets=mode==="calls"||copiedContinuation;
+    const callPackets=mode==="calls"||copiedContinuation||nativeMethod;
     const compare=mode==="compare", orderedPretest=mode==="pretest", upvalueTest=mode==="reader";
-    if(refs.size&&mode!=="lookup")return false;
+    if(refs.size&&mode!=="lookup"&&!nativeMethod)return false;
     type Lane = {pc:number; state:string[]};
     type Pair = {left:Lane; right:Lane; facts:ReadonlyMap<string,boolean>; effects:number;
       renamedWrite?:boolean; comparedMember?:boolean};
@@ -234,7 +235,10 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
       }
       return {trace};
     };
-    const work:Pair[]=[{left:{pc:cold,state:base},right:{pc:hot,state:base},facts:nativeStep===undefined?new Map():new Map([[base[nativeStep]!,true]]),effects:0}];
+    const numericSlots=nativeTruthySlot===undefined?[]:nativeMethod
+      ?[nativeTruthySlot,nativeTruthySlot+1,nativeTruthySlot+2]:[nativeTruthySlot];
+    const work:Pair[]=[{left:{pc:cold,state:base},right:{pc:hot,state:base},
+      facts:new Map(numericSlots.map(r=>[base[r]!,true])),effects:0}];
     let matchedEffect=false;
     const dead=new Map<string,boolean>();
     const isDead=(pc:number,reg:number)=>{
@@ -275,6 +279,34 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
       };
       if(callPackets){
         if(pair.effects>=(copiedContinuation?10:6))return false;
+        // NAMECALL can perform a lookup with effects. Align it together
+        // with its fixed-arity CALL; do not drop or duplicate either.
+        if(nativeMethod&&x.opcode===Opcode.NAMECALL&&x.rawWord===y.rawWord&&x.aux===y.aux){
+          const left=get(next(x)),right=get(next(y));
+          if(left?.opcode!==Opcode.CALL||right?.opcode!==Opcode.CALL||
+            left.rawWord!==right.rawWord||left.a!==x.a||left.b<2||left.c!==2||
+            targets.has(left.pc)||targets.has(right.pc)||pinned.has(x.pc+1)||pinned.has(y.pc+1)||
+            [...refs].some(r=>r>=x.a))return false;
+          for(let r=x.a+2;r<x.a+left.b;r++)if(a[r]===undefined||a[r]!==b[r])return false;
+          for(let r=x.a+1;r<base.length;r++){
+            a[r]=`method-scratch:${pair.effects}:${r}:${a[r]}`;
+            b[r]=`method-scratch:${pair.effects}:${r}:${b[r]}`;
+          }
+          for(const r of refs)a[r]=b[r]=`method-cell:${pair.effects}:${r}`;
+          a[x.a]=b[x.a]=`method-result:${pair.effects}`;
+          matchedEffect=true;
+          if(!enqueue(next(left),next(right)))return false;
+          continue;
+        }
+        // A copied arithmetic producer can precede the method packet.
+        // Match its operands and execute it once, including any metamethod.
+        if(nativeMethod){
+          if(pair.effects!==0||x.opcode!==Opcode.MUL||refs.has(x.a)||refs.has(y.a))return false;
+          for(const r of refs)a[r]=b[r]=`method-cell:${pair.effects}:${r}`;
+          a[x.a]=b[y.a]=`method-product:${pair.effects}`;
+          if(!enqueue(next(x),next(y)))return false;
+          continue;
+        }
         // Align a FASTCALL1 along with the exact ordinary call it can
         // fall back to. Neither path gains nor loses a native lookup.
         if(copiedContinuation&&x.opcode===Opcode.FASTCALL1&&x.rawWord===y.rawWord){
@@ -540,7 +572,10 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
       dom.dominates(prepBlock, latchBlock) &&
       ((!copiedExit || sameValueClosureExit(next(latch), exit)) && proveExactFastFill(opener, hot, latch) ||
         !copiedExit && proveExactMethodFill(cold, hot, latch));
-    let copiedCall=nativeControlGuard || exactFill || sharedMethod;
+    const nativeMethodEntry = !copiedExit && opener.opcode===Opcode.JUMPIF && opener.jumpTarget===hot &&
+      prepBlock!==undefined && !pinned.has(prep.pc) && dom.dominates(prepBlock,latchBlock) &&
+      proveCopiedEntry(cold,hot,"native-method-entry",prep.a);
+    let copiedCall=nativeControlGuard || exactFill || sharedMethod || nativeMethodEntry;
     if(!copiedCall&&signed===undefined){
       if(copiedExit||prepBlock===undefined||pinned.has(prep.pc)||!dom.dominates(prepBlock,latchBlock)||
         !proveCopiedEntry(cold,hot)&&!proveCopiedEntry(cold,hot,"calls")&&!proveCopiedEntry(cold,hot,"copied-continuation"))continue;
