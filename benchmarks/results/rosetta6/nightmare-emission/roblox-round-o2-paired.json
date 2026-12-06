@@ -1,0 +1,58 @@
+{
+  "generator": "typed-v3",
+  "cases": 8,
+  "profiles": [
+    "O2g2+x7+o4"
+  ],
+  "totals": {
+    "base": {
+      "pass": 7,
+      "mismatch": 1
+    },
+    "candidate": {
+      "pass": 8
+    }
+  },
+  "by_profile": {
+    "base": {
+      "O2g2+x7+o4": 1
+    }
+  },
+  "failures": {
+    "base": [
+      {
+        "case": "roblox_round",
+        "profile": "O2g2+x7+o4",
+        "kind": "mismatch",
+        "detail": "printed 0 lines, want 19"
+      }
+    ]
+  },
+  "quality": {
+    "round_trips": 7,
+    "by_decompiler": {
+      "base": {
+        "round_trips": 7,
+        "similarity": 39.67177761452539,
+        "size": 3.1124885166333707,
+        "locals": 2.2560898471719018,
+        "nesting": 1.5714285714285714,
+        "endless": 16,
+        "names": 18.11881188118812,
+        "cpu_ms_median": 3324.542,
+        "cpu_ms_total": 25851.03
+      },
+      "candidate": {
+        "round_trips": 7,
+        "similarity": 39.67177761452539,
+        "size": 3.1124885166333707,
+        "locals": 2.2560898471719018,
+        "nesting": 1.5714285714285714,
+        "endless": 16,
+        "names": 18.11881188118812,
+        "cpu_ms_median": 3281.122,
+        "cpu_ms_total": 25371.757999999998
+      }
+    }
+  }
+}
