@@ -247,20 +247,24 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
       return dead.get(key);
     };
     for(let k=0;k<work.length;k++){
-      if(k>=40)return false;
+      if(k>=(nativeTruthySlot!==undefined&&mode==="copied-continuation"?72:40))return false;
       const pair=work[k]!, l=scan(pair.left,pair.facts), r=scan(pair.right,pair.facts);
       const common=[...l.trace].find(([pc,a])=>{
         const b=r.trace.get(pc);
         return b!==undefined&&a.every((v,j)=>v===b[j]||!pinned.has(pc)&&!refs.has(j)&&isDead(pc,j));
       });
       if(common){
+        const [pc,state]=common, consumer=get(pc);
+        // The two entries may converge before either the record read or
+        // its shared numeric member test. The full live frame has already
+        // agreed: nothing at or after that frontier is moved or duplicated.
         const sharedIndexedRead = nativeTruthySlot !== undefined && mode === "copied-continuation" &&
-          get(common[0])?.opcode === Opcode.GETTABLE && pair.effects === 2;
+          (consumer?.opcode === Opcode.GETTABLE && pair.effects === 2 ||
+            consumer?.opcode === Opcode.JUMPXEQKN && state[consumer.a]?.startsWith("matched-member:"));
         if(pair.renamedWrite&&!pair.comparedMember&&mode!=="paired-native-exit"&&!sharedIndexedRead)return false;
         // A copied upvalue load can join immediately before its one shared
         // nullary call. The effect is not duplicated, and equality here
         // was proved on both complete incoming frames.
-        const [pc,state]=common, consumer=get(pc);
         if(duplicatedReader&&consumer?.opcode===Opcode.CALL&&consumer.b===1&&consumer.c===2&&
           state[consumer.a]?.startsWith("up:"))matchedEffect=true;
         if(nativeMethod&&pair.effects===1&&l.stop===r.stop&&l.stop?.opcode===Opcode.NAMECALL)matchedEffect=true;
@@ -603,7 +607,7 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
     }
     if(!copiedCall&&!prove(cold,hot,captured,copiedExit)&&
       !(signed===1&&copiedExit&&(sameTruthExit(next(latch),exit)&&proveCopiedEntry(cold,hot,"pretest")||
-        (sameExit(next(latch),exit)||sameReaderExit(latch,exit))&&proveCopiedEntry(cold,hot,"copied-continuation")||
+        (sameExit(next(latch),exit)||sameReaderExit(latch,exit))&&proveCopiedEntry(cold,hot,"copied-continuation",prep.a+1)||
         sameExit(next(latch),exit)&&proveCopiedEntry(cold,hot,"copied-type-frontier")||
         sameCopiedTruthSetup(next(latch),exit)&&proveCopiedEntry(cold,hot,"paired-native-exit"))))continue;
     const delta=hot-cold-1;

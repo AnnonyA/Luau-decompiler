@@ -788,3 +788,75 @@ end
     }
   },
 );
+
+it.each(["same member", "different member", "different exit"] as const)(
+  "shares a copied capture-fill entry without moving reads or combining distinct exits (%s)", variant => {
+    const words: number[] = [], labels = new Map<string, number>();
+    const patches: Array<[number, Opcode, number, string]> = [];
+    const label = (name: string) => labels.set(name, words.length);
+    const jump = (o: Opcode, a: number, to: string, aux?: number) => {
+      patches.push([words.length, o, a, to]); words.push(0);
+      if (aux !== undefined) words.push(aux);
+    };
+    words.push(ad(Opcode.LOADN, 6, 7), ad(Opcode.LOADN, 3, 3), ad(Opcode.LOADN, 5, 1), ad(Opcode.LOADN, 4, 1));
+    jump(Opcode.FORNPREP, 3, "empty");
+    label("cold");
+    jump(Opcode.JUMPIFNOT, 0, "hot");
+    words.push(abc(Opcode.ADD, 7, 5, 3), abc(Opcode.SUBK, 8, 7, 0),
+      abc(Opcode.GETTABLE, 9, 1, 8), abc(Opcode.GETTABLEKS, 10, 9), 1);
+    jump(Opcode.JUMP, 0, "test");
+    label("hot");
+    words.push(abc(Opcode.ADD, 11, 5, 3), abc(Opcode.MOVE, 7, 11),
+      abc(Opcode.SUBK, 8, 7, 0), abc(Opcode.GETTABLE, 9, 1, 8),
+      abc(Opcode.GETTABLEKS, 10, 9), variant === "different member" ? 2 : 1);
+    label("test");
+    jump(Opcode.JUMPXEQKN, 10, "step", 0);
+    words.push(abc(Opcode.SETTABLE, 10, 2, 5));
+    label("step");
+    jump(Opcode.FORNLOOP, 3, "hot");
+    words.push(abc(Opcode.ADD, 8, 6, 6));
+    jump(Opcode.JUMP, 0, "exhausted");
+    label("empty");
+    words.push(abc(Opcode.ADD, 8, 6, variant === "different exit" ? 0 : 6));
+    label("exhausted");
+    words.push(abc(Opcode.RETURN, 2, 2));
+    for (const [pc, o, a, to] of patches) words[pc] = ad(o, a, labels.get(to)! - pc - 1);
+    const fixture = proto({numParams: 3, maxStackSize: 12, constants: [
+      {kind: "number", value: 1}, {kind: "string", value: "read"},
+      {kind: "string", value: "other"},
+    ], instructions: words});
+    const before = decode(fixture).module.prototypes[0]!;
+    const after = shareNumericFirstEntryPackets(before);
+    if (variant !== "same member") { expect(after).toBe(before); return; }
+    expect(after.instructions.find(i => i.pc === labels.get("cold")))
+      .toMatchObject({opcode: Opcode.JUMP, jumpTarget: labels.get("hot")});
+    const vm = process.env.LUVEX_NATIVE_LUAU;
+    if (!vm) return;
+    const src = sourceOf(proto({children: [fixture], instructions: [
+      ad(Opcode.NEWCLOSURE, 0, 0), abc(Opcode.RETURN, 0, 2),
+    ]}));
+    const dir = mkdtempSync(join(tmpdir(), "luvex-copy-member-frontier-"));
+    try {
+      const file = join(dir, "loop.luau");
+      writeFileSync(file, `local run=assert(loadstring(${JSON.stringify(src)}))()
+for _, cold in ipairs({false, true}) do
+  local values=setmetatable({}, {__index=function(_, k)
+    print("entry", k)
+    return setmetatable({}, {__index=function(_, name)
+      print(name, k)
+      if k == 4 then return 1 end
+      return k * 10
+    end})
+  end})
+  local out=run(cold, values, {})
+  print(out[1],out[2],out[3])
+end
+`);
+      expect(execFileSync(vm, [file], {encoding: "utf8", timeout: 5000})).toBe(
+        "entry\t3\nread\t3\nentry\t4\nread\t4\nentry\t5\nread\t5\n30\tnil\t50\n".repeat(2),
+      );
+    } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
+  },
+);
