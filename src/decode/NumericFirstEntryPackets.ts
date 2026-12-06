@@ -261,6 +261,7 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
         const [pc,state]=common, consumer=get(pc);
         if(duplicatedReader&&consumer?.opcode===Opcode.CALL&&consumer.b===1&&consumer.c===2&&
           state[consumer.a]?.startsWith("up:"))matchedEffect=true;
+        if(nativeMethod&&pair.effects===1&&l.stop===r.stop&&l.stop?.opcode===Opcode.NAMECALL)matchedEffect=true;
         continue;
       }
       const split=l.split??r.split;
@@ -334,7 +335,7 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
           x.uses.some(reg=>a[reg]?.startsWith("n")&&a[reg]!=="nil"||
             a[reg]?.startsWith("k")&&proto.constants[Number(a[reg]!.slice(1))]?.kind==="number");
         if(copiedContinuation&&(x.opcode===Opcode.JUMPIFEQ||x.opcode===Opcode.JUMPIFNOTEQ)&&
-          (x.uses.some(reg=>a[reg]?.startsWith("fast-result:")||duplicatedReader&&a[reg]?.startsWith("call-result:"))||memberTest)){
+          (x.uses.some(reg=>a[reg]?.startsWith("fast-result:")||a[reg]?.startsWith("call-result:"))||memberTest)){
           if(memberTest)pair.comparedMember=true;
           if(!enqueue(x.jumpTarget,y.jumpTarget)||!enqueue(next(x),next(y)))return false;
           continue;
@@ -423,14 +424,14 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
   // Check operands, order and arity, not just the common destination.
   const identicalExitOps=new Set([Opcode.NEWTABLE,Opcode.MOVE,Opcode.LOADK,
     Opcode.LOADKX,Opcode.LOADN,Opcode.LOADNIL,Opcode.CALL,Opcode.GETGLOBAL,Opcode.GETUPVAL,Opcode.ADD,Opcode.GETTABLEKS]);
-  const sameExit=(a:number|undefined,b:number|undefined):boolean=>{
+  const sameExit=(a:number|undefined,b:number|undefined,allowLength=false):boolean=>{
     for(let n=0;n<16;n++){
       a=through(a); b=through(b);
       if(a===undefined||b===undefined)return false;
       if(a===b)return true;
       const x=get(a),y=get(b);
       if(!x||!y||x.rawWord!==y.rawWord||x.aux!==y.aux||
-        x.jumpTarget!==undefined||y.jumpTarget!==undefined||!identicalExitOps.has(x.opcode)||
+        x.jumpTarget!==undefined||y.jumpTarget!==undefined||!(identicalExitOps.has(x.opcode)||allowLength&&x.opcode===Opcode.LENGTH)||
         x.call?.argumentCount==="multret"||x.call?.resultCount==="multret")return false;
       a=next(x); b=next(y);
     }
@@ -549,7 +550,9 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
       (opener.width!==1&&(opener.opcode!==Opcode.GETTABLEKS||pinned.has(cold+1)||targets.has(cold+1))))continue;
     const id=cfg.blockOfPc.get(cold), block=id===undefined?undefined:cfg.blocks[id];
     if(!block||block.startPc!==cold||block.predecessors.length!==1||block.predecessors[0]!==cfg.blockOfPc.get(prep.pc))continue;
-    const matching=latches.filter(i=>i.a===prep.a&&(through(next(i))===exit||signed===1&&(sameExit(next(i),exit)||sameTruthExit(next(i),exit)||sameReaderExit(i,exit)||sameValueClosureExit(next(i),exit)||sameCopiedTruthSetup(next(i),exit))));
+    const methodOpener=opener.opcode===Opcode.JUMPIF||opener.opcode===Opcode.JUMPIFNOT;
+    const methodExit=(i:DecodedInstruction)=>signed===1&&methodOpener&&opener.jumpTarget===i.jumpTarget&&sameExit(next(i),exit,true);
+    const matching=latches.filter(i=>i.a===prep.a&&(through(next(i))===exit||methodExit(i)||signed===1&&(sameExit(next(i),exit)||sameTruthExit(next(i),exit)||sameReaderExit(i,exit)||sameValueClosureExit(next(i),exit)||sameCopiedTruthSetup(next(i),exit))));
     if(matching.length!==1)continue;
     const latch=matching[0]!, hot=latch.jumpTarget;
     if(hot===undefined||hot===cold||hot===exit||!get(hot)||pinned.has(hot))continue;
@@ -572,7 +575,7 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
       dom.dominates(prepBlock, latchBlock) &&
       ((!copiedExit || sameValueClosureExit(next(latch), exit)) && proveExactFastFill(opener, hot, latch) ||
         !copiedExit && proveExactMethodFill(cold, hot, latch));
-    const nativeMethodEntry = !copiedExit && opener.opcode===Opcode.JUMPIF && opener.jumpTarget===hot &&
+    const nativeMethodEntry = (!copiedExit||methodExit(latch)) && methodOpener && opener.jumpTarget===hot &&
       prepBlock!==undefined && !pinned.has(prep.pc) && dom.dominates(prepBlock,latchBlock) &&
       proveCopiedEntry(cold,hot,"native-method-entry",prep.a);
     let copiedCall=nativeControlGuard || exactFill || sharedMethod || nativeMethodEntry;

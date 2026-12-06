@@ -655,3 +655,60 @@ end
     }finally{rmSync(dir,{recursive:true,force:true});}
   },
 );
+
+it.each(["same exit","different exit"] as const)(
+  "shares the copied head of a common method without dropping either length exit (%s)", variant=>{
+    const words:number[]=[];
+    const labels=new Map<string,number>(), patches:Array<[number,Opcode,number,string]>=[];
+    const label=(name:string)=>labels.set(name,words.length);
+    const jump=(opcode:Opcode,a:number,to:string)=>{
+      patches.push([words.length,opcode,a,to]);words.push(0);
+    };
+    words.push(abc(Opcode.MOVE,3,2),ad(Opcode.LOADN,5,1),ad(Opcode.LOADN,4,1));
+    jump(Opcode.FORNPREP,3,"zero");
+    label("cold");jump(Opcode.JUMPIFNOT,0,"hot");
+    words.push(abc(Opcode.MUL,11,1,5),abc(Opcode.MOVE,8,11));
+    jump(Opcode.JUMP,0,"method");
+    label("hot");words.push(abc(Opcode.MUL,11,1,5),abc(Opcode.MOVE,8,11));
+    label("method");words.push(abc(Opcode.NAMECALL,6,1,0),0,abc(Opcode.CALL,6,3,2));
+    jump(Opcode.FORNLOOP,3,"hot");
+    label("exhausted");words.push(abc(Opcode.LENGTH,10,1,0));jump(Opcode.JUMP,0,"return");
+    label("zero");words.push(abc(Opcode.LENGTH,10,variant==="same exit"?1:2,0));
+    label("return");words.push(abc(Opcode.RETURN,10,2));
+    for(const [pc,op,a,to] of patches)words[pc]=ad(op,a,labels.get(to)!-pc-1);
+    const body=proto({numParams:3,maxStackSize:12,constants:[{kind:"string",value:"visit"}],instructions:words});
+    const before=decode(body).module.prototypes[0]!;
+    const after=shareNumericFirstEntryPackets(before);
+    if(variant==="different exit"){expect(after).toBe(before);return;}
+    expect(after.instructions.find(i=>i.pc===labels.get("cold")))
+      .toMatchObject({opcode:Opcode.JUMP,jumpTarget:labels.get("hot")});
+    expect(after.instructions.find(i=>i.opcode===Opcode.FORNPREP)?.jumpTarget).toBe(labels.get("exhausted"));
+    const vm=process.env.LUVEX_NATIVE_LUAU;
+    if(!vm)return;
+    const src=sourceOf(proto({children:[body],instructions:[
+      ad(Opcode.NEWCLOSURE,0,0),abc(Opcode.RETURN,0,2),
+    ]}));
+    const dir=mkdtempSync(join(tmpdir(),"luvex-shared-method-length-"));
+    try{
+      const file=join(dir,"method.luau");
+      writeFileSync(file,`local run=assert(loadstring(${JSON.stringify(src)}))()
+local object=setmetatable({}, {
+  __len=function() print("length");return 4 end,
+  __mul=function(_,i) print("product",i);return i end,
+  __index=function(_,key)
+    print("lookup",key)
+    return function(_,value) print("call",value);return value end
+  end,
+})
+for _, gate in {false,true} do
+  print("result",run(gate,object,0))
+  print("result",run(gate,object,2))
+end
+`);
+      expect(execFileSync(vm,[file],{encoding:"utf8",timeout:5000})).toBe(
+        ("length\nresult\t4\nproduct\t1\nlookup\tvisit\ncall\t1\n" +
+         "product\t2\nlookup\tvisit\ncall\t2\nlength\nresult\t4\n").repeat(2),
+      );
+    }finally{rmSync(dir,{recursive:true,force:true});}
+  },
+);
