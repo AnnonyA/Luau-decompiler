@@ -5,6 +5,7 @@ import {decodeBytecode} from '../src/decode/Decoder.ts';
 import {decompile} from '../src/decompile.ts';
 import {reconstructFunction} from '../src/reconstruct/Reconstructor.ts';
 import {recoverClosureFactories} from '../src/reconstruct/ClosureInlineRecovery.ts';
+import {abc, ad, decode, Opcode, proto} from './helpers.ts';
 
 const bytes = readFileSync(new URL('../benchmarks/closure-identity/runtime-first.luauc', import.meta.url));
 function example() {
@@ -135,4 +136,14 @@ describe('bounded native closure factory recovery', () => {
     expect(rejected.requiresOptimization2).toBe(false);
     expect(rejected.diagnostics.some(d => d.code === 'closure-identity-inline-unproved')).toBe(true);
   });
+});
+
+it('rules out a capture-free NEW without cloning the source tree',()=>{
+ const child=proto({instructions:[abc(Opcode.RETURN,0,1)]});
+ const {module}=decode(proto({children:[child],instructions:[ad(Opcode.NEWCLOSURE,0,0),abc(Opcode.RETURN,0,2)]}));
+ const input=chunk([{kind:'return',values:[lit(0)]}]);
+ const result=recoverClosureFactories(input,module);
+ expect(result.ast).toBe(input);
+ expect(result.diagnostics).toEqual([]);
+ expect(result.requiresOptimization2).toBe(false);
 });

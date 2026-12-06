@@ -22,6 +22,19 @@ type Load = { index: number; statement: Statement; fn: FunctionExpression; key: 
 export function lowerClosureIdentity(ast: Chunk, module: BytecodeModule): {
   ast: Chunk; resolvedKeys: ReadonlySet<string>;
 } {
+  const expected = new Map<string, number>();
+  for (const proto of module.prototypes) for (const insn of proto.instructions) {
+    if (insn.opcode !== Opcode.DUPCLOSURE) continue;
+    const constant = proto.constants[insn.d];
+    if (constant?.kind !== "closure" || module.prototypes[constant.protoId]?.numUpvalues !== 0) continue;
+    const key = `${proto.id}:${insn.d}`;
+    expected.set(key, (expected.get(key) ?? 0) + 1);
+  }
+  const resolvedKeys = new Set<string>();
+  // No AST group can be eligible unless the bytecode actually loads a
+  // capture-free owner/constant more than once. Skip all tree walks in
+  // that common case, including synthetic AST repetitions of one load.
+  if (![...expected.values()].some(count => count > 1)) return {ast, resolvedKeys};
   const inventory = new Set<string>();
   forEachDeclaredName(ast.body, name => inventory.add(name));
   forEachIdentifier(ast.body, name => inventory.add(name));
@@ -32,15 +45,6 @@ export function lowerClosureIdentity(ast: Chunk, module: BytecodeModule): {
     if (value.kind === "function-expr" && value.debugName) inventory.add(value.debugName);
   });
   const names = new NameAllocator(inventory);
-  const expected = new Map<string, number>();
-  for (const proto of module.prototypes) for (const insn of proto.instructions) {
-    if (insn.opcode !== Opcode.DUPCLOSURE) continue;
-    const constant = proto.constants[insn.d];
-    if (constant?.kind !== "closure" || module.prototypes[constant.protoId]?.numUpvalues !== 0) continue;
-    const key = `${proto.id}:${insn.d}`;
-    expected.set(key, (expected.get(key) ?? 0) + 1);
-  }
-  const resolvedKeys = new Set<string>();
   const body = rewriteBlocks(ast.body, body => {
     const groups = new Map<string, Load[]>();
     body.statements.forEach((statement, index) => {

@@ -381,6 +381,27 @@ function dropOverwrittenGenerated(statements: Statement[]): Statement[] {
   const { assignedBindings, readBindings } = scratchBindings(statements);
   const out: Statement[] = [];
   const items = [...statements];
+  // The slow scan can cross only resolved stores of read-free values.
+  // Index the first candidate per binding up to the next barrier. The
+  // barrier itself can still overwrite that binding, but only if it
+  // does not read it (checked at the original forward decision point).
+  const crossesStore = (statement: Statement): boolean =>
+    (statement.kind === "local" || statement.kind === "assign") &&
+    (statement.kind === "local" || assignedBindings.has(statement)) &&
+    statement.values.every(isDiscardableInitializer);
+  let indexed: Int32Array | undefined;
+  if (items.length >= 128) {
+    indexed = new Int32Array(items.length).fill(-1);
+    const next = new Map<LexicalBinding, number>();
+    for (let i = items.length - 1; i >= 0; i--) {
+      const statement = items[i]!;
+      const binding = assignedBindings.get(statement);
+      const candidate = binding && singleGeneratedAssign(statement);
+      if (binding && candidate) indexed[i] = next.get(binding) ?? -1;
+      if (!crossesStore(statement)) next.clear();
+      if (binding && candidate) next.set(binding, i);
+    }
+  }
   for (let i = 0; i < items.length; i++) {
     const assigned = singleGeneratedAssign(items[i]!);
     const binding = assignedBindings.get(items[i]!);
@@ -388,19 +409,21 @@ function dropOverwrittenGenerated(statements: Statement[]): Statement[] {
       out.push(items[i]!);
       continue;
     }
-    let overwrite = -1;
-    for (let j = i + 1; j < items.length; j++) {
-      const statement = items[j]!;
-      if (readBindings.get(statement)?.has(binding)) break;
-      if (singleGeneratedAssign(statement) && assignedBindings.get(statement) === binding) {
-        overwrite = j;
-        break;
+    // Converting the indexed target from an assignment to a declaration
+    // leaves its value, binding and barrier classification unchanged.
+    let overwrite = indexed?.[i] ?? -1;
+    if (indexed) {
+      if (overwrite >= 0 && readBindings.get(items[overwrite]!)?.has(binding)) overwrite = -1;
+    } else {
+      for (let j = i + 1; j < items.length; j++) {
+        const statement = items[j]!;
+        if (readBindings.get(statement)?.has(binding)) break;
+        if (singleGeneratedAssign(statement) && assignedBindings.get(statement) === binding) {
+          overwrite = j;
+          break;
+        }
+        if (!crossesStore(statement)) break;
       }
-      // Only cross inert straight-line stores. A branch may exit before the
-      // overwrite; calls, metamethods, and environment writes can observe cells.
-      if ((statement.kind !== "local" && statement.kind !== "assign") ||
-          !statement.values.every(isDiscardableInitializer) ||
-          (statement.kind === "assign" && !assignedBindings.has(statement))) break;
     }
     if (overwrite >= 0) {
       if (items[i]!.kind === "local" && items[overwrite]!.kind === "assign") {
@@ -846,14 +869,81 @@ function inlineStatements(statements: Statement[]): Statement[] {
       if(value.kind==='method-call' && contains(value.object,node))return true;
       return Object.values(tree).some(child=>tablePrefix(child,node));
     };
+    // Multiple constructor candidates can feed the same large statement.
+    // Index protected operand identities and identifier paths once rather
+    // than walking the whole statement for each candidate.
+    const prefixChecks = new Map<number, {protected: WeakSet<object>; paths: WeakMap<object, ReplacementPath>} | false>();
+    const isTablePrefix = (to: number, target: Statement, node: Expression): boolean => {
+      const cached = prefixChecks.get(to);
+      if (cached) return cached.protected.has(node);
+      if (cached === undefined) {
+        prefixChecks.set(to, false);
+        return tablePrefix(target, node);
+      }
+      const found = new WeakSet<object>();
+      const paths = new WeakMap<object, ReplacementPath>();
+      const visited = new WeakSet<object>();
+      const inPrefix = new WeakSet<object>();
+      const work: Array<{tree: unknown; prefix: boolean; path?: ReplacementPath}> = [{tree: target, prefix: false}];
+      while (work.length) {
+        const {tree, prefix, path} = work.pop()!;
+        if (!tree || typeof tree !== "object") continue;
+        const seen = prefix ? inPrefix : visited;
+        if (seen.has(tree)) continue;
+        seen.add(tree);
+        const obj = tree as Record<string, unknown>;
+        if (obj.kind === "identifier") {
+          if (prefix) found.add(tree);
+          if (path) paths.set(tree, path);
+        }
+        for (const key of Object.keys(obj)) {
+          const child = obj[key];
+          if (child && typeof child === "object") work.push({
+            tree: child,
+            prefix: prefix || (obj.kind === "call" && key === "callee") ||
+              (obj.kind === "method-call" && key === "object") ||
+              (obj.kind === "assign" && key === "targets") ||
+              (obj.kind === "compound-assign" && key === "target"),
+            path: {key, previous: path},
+          });
+        }
+      }
+      prefixChecks.set(to, {protected: found, paths});
+      return found.has(node);
+    };
+    // Moving an immutable local read preserves its lexical owner (proved
+    // by stableTable). Its use position may change, so only reuse the
+    // binding analysis if that owner cannot ever be a source candidate:
+    // replacing an inner identifier cannot turn its initializer into a
+    // table, and a non-identifier root cannot itself be the replaced node.
+    const stableNonCandidateReads = (value: Expression): boolean => {
+      if (value.kind === "literal") return true;
+      if (value.kind === "identifier") {
+        const owner = owners.get(value);
+        if (!owner || owner.declaration.kind !== "local") return false;
+        if (owner.scope !== body) return true;
+        const {names, values} = owner.declaration;
+        return names.length !== 1 || values.length !== 1 ||
+          (values[0]!.kind !== "table" && values[0]!.kind !== "identifier");
+      }
+      return value.kind === "table" && value.fields.every(field =>
+        (!field.key || field.key.kind === "literal") && stableNonCandidateReads(field.value));
+    };
+    // Incremental replacements preserve candidate use identities and
+    // their statement positions. Index the eligible scope and position pairs
+    // once per binding graph instead of revisiting nested bindings each time.
+    const candidates = bindings.flatMap(binding => {
+      if (binding.scope !== body) return [];
+      const from = positions.get(binding.declaration as Statement);
+      const use = binding.reads[0];
+      const to = use && positions.get(use.statement);
+      return use && from !== undefined && to !== undefined && to > from
+        ? [{binding, from, to, use}] : [];
+    });
     for (;;) {
       let match: {from: number; to: number; node: Expression; initializer: Expression} | undefined;
-      for(const binding of bindings) {
-        if(binding.scope!==body)continue;
-        const from=positions.get(binding.declaration as Statement);
-        const use=binding.reads[0];
-        const to=use && positions.get(use.statement);
-        if(!use || from===undefined || to===undefined || to<=from || removed.has(from) || removed.has(to))continue;
+      for (const {binding, from, to, use} of candidates) {
+        if (removed.has(from) || removed.has(to)) continue;
         const s=current(from), target=current(to);
         if(s.kind!=="local" || s.names.length!==1 || s.values.length!==1 || s.values[0]?.kind!=="table" ||
           !(isGeneratedName(binding.name) || target.kind==="local" &&
@@ -861,21 +951,27 @@ function inlineStatements(statements: Statement[]): Statement[] {
           !stableTable(s.values[0],from,to) || binding.reads.length!==1 ||
           binding.writes.length!==0 || binding.captured || use.scope!==body ||
           target.kind==="while" || target.kind==="repeat" || target.kind==="function-decl" ||
-          tablePrefix(target,use.node)) continue;
+          isTablePrefix(to,target,use.node)) continue;
         match={from,to,node:use.node,initializer:s.values[0]};
         break;
       }
       if(!match)return finish();
       const {from,to,node,initializer}=match;
       exclusiveTree??=treeChecks-->0&&hasExclusiveNodes(body);
-      if(exclusiveTree && closedTable(initializer)) {
-        // A closed constructor creates no identifier reads. Its deleted
-        // declaration had a unique reference and no writes or captures. Keep
-        // the binding graph for all other identities, remap only the owning
-        // statement, and ignore the removed local in later shadow checks.
-        const replacement=replaceOneNode(current(to),node,initializer);
+      if(exclusiveTree && stableNonCandidateReads(initializer)) {
+        // Its deleted declaration had a unique reference and no writes or
+        // captures. Any moved reads keep their owners and cannot affect the
+        // candidate scan. Ignore the removed local in later shadow checks.
+        const target=current(to);
+        const cached=prefixChecks.get(to);
+        const path=cached ? cached.paths.get(node) : undefined;
+        const replacement=(path ? replaceIndexedNode(target,node,initializer,path) : undefined) ??
+          replaceOneNode(target,node,initializer);
         if(replacement!==undefined) {
           removed.add(from);
+          // This stable initializer has no calls or candidate owner reads,
+          // and no other node in the original target changes position. The
+          // cached operand membership and paths still describe other candidates.
           changed.set(to,replacement);
           continue;
         }
@@ -887,18 +983,42 @@ function inlineStatements(statements: Statement[]): Statement[] {
         const replaced=replaceReferences(target,replacements);
         body={kind:"block",statements:remaining.map(s=>s===target?replaced:s)};
       } else {
-        // Shared identities still require whole-tree substitution.
-        body=replaceReferences({kind:"block",statements:remaining},replacements);
-        exclusiveTree=undefined;
+        // Shared identities still require whole-tree substitution. This
+        // deep clone makes every non-replaced object unique. If the inserted
+        // initializer is itself exclusive and was inserted only once, the
+        // resulting tree is exclusive without counting its entire size again.
+        let insertions=0;
+        body=replaceReferences({kind:"block",statements:remaining},replacements,()=>{insertions++;});
+        exclusiveTree=insertions===1 && hasExclusiveNodes(initializer) ? true : undefined;
       }
       break;
     }
   }
 }
 
-function closedTable(value: Expression): boolean {
-  return value.kind==="literal" || value.kind==="table" &&
-    value.fields.every(field=> (!field.key || field.key.kind==="literal") && closedTable(field.value));
+interface ReplacementPath {
+  key:string;
+  previous?:ReplacementPath;
+}
+
+function replaceIndexedNode<T>(tree:T,node:Expression,replacement:Expression,path:ReplacementPath):T | undefined {
+  const reverse:string[]=[];
+  for(let p:ReplacementPath|undefined=path;p;p=p.previous)reverse.push(p.key);
+  const copy=(value:unknown, at:number):unknown=>{
+    if(at<0)return value===node ? replacement : undefined;
+    if(!value || typeof value!=="object")return undefined;
+    const key=reverse[at]!, record=value as Record<string,unknown>;
+    if(!Object.hasOwn(record,key))return undefined;
+    const updated=copy(record[key],at-1);
+    if(updated===undefined)return undefined;
+    if(Array.isArray(value)) {
+      const array=value.slice();
+      Object.defineProperty(array,key,{value:updated,enumerable:true,configurable:true,writable:true});
+      return array;
+    }
+    return {...record,[key]:updated};
+  };
+  return copy(tree,reverse.length-1) as T | undefined;
 }
 
 /** Copy only the ancestor path, so resolver records for other identifiers
@@ -920,7 +1040,7 @@ function replaceOneNode<T>(tree: T, node: Expression, replacement: Expression): 
   return undefined;
 }
 
-function hasExclusiveNodes(root:Block):boolean {
+function hasExclusiveNodes(root:unknown):boolean {
   const stack:unknown[]=[root], seen=new WeakSet<object>();
   let budget=250000;
   while(stack.length){

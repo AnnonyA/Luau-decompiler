@@ -1,0 +1,64 @@
+{
+  "generator": "typed-v3",
+  "cases": 6,
+  "profiles": [
+    "O2g2+x7+o4"
+  ],
+  "totals": {
+    "base": {
+      "pass": 4,
+      "mismatch": 2
+    },
+    "candidate": {
+      "pass": 6
+    }
+  },
+  "by_profile": {
+    "base": {
+      "O2g2+x7+o4": 2
+    }
+  },
+  "failures": {
+    "base": [
+      {
+        "case": "roblox_input",
+        "profile": "O2g2+x7+o4",
+        "kind": "mismatch",
+        "detail": "printed 0 lines, want 6"
+      },
+      {
+        "case": "services",
+        "profile": "O2g2+x7+o4",
+        "kind": "mismatch",
+        "detail": "printed 0 lines, want 1"
+      }
+    ]
+  },
+  "quality": {
+    "round_trips": 4,
+    "by_decompiler": {
+      "base": {
+        "round_trips": 4,
+        "similarity": 34.394123777747154,
+        "size": 3.8639268779935727,
+        "locals": 2.7147891983952936,
+        "nesting": 2.0,
+        "endless": 12,
+        "names": 18.448275862068968,
+        "cpu_ms_median": 4467.152999999999,
+        "cpu_ms_total": 16893.559999999998
+      },
+      "candidate": {
+        "round_trips": 4,
+        "similarity": 34.394123777747154,
+        "size": 3.8639268779935727,
+        "locals": 2.7147891983952936,
+        "nesting": 2.0,
+        "endless": 12,
+        "names": 18.448275862068968,
+        "cpu_ms_median": 4523.896,
+        "cpu_ms_total": 16696.274999999998
+      }
+    }
+  }
+}

@@ -1,4 +1,5 @@
 import {block, cloneAst, type Block, type Chunk, type Statement, type Expression} from '../ast/Ast.js';
+import {mapStatementBlocks,mapStatementExpressions,rewriteExpression} from '../ast/AstWalk.js';
 import {analyzeBindings, replaceReferences, type LexicalBinding} from '../analysis/Bindings.js';
 import {rewriteRegisterCount} from './RegisterBudget.js';
 import {hasNativeScalarFrame,type LifetimeSource} from './NativeScalarFrameLifetimes.js';
@@ -91,8 +92,162 @@ function closeLifetimes(body: Block, fold: boolean, parameterCount?: number,
     foldAdjacentCallees(body, pressure >= 128);
   }
   const count = body.statements.reduce((n, s) => n + (s.kind === 'local' ? s.names.length : s.kind === 'function-decl' && s.local ? 1 : 0), 0);
+  if (count + (parameterCount ?? 0) > 190) reuseConstructorStaging(body, count, parameterCount ?? 0);
   if (count < 128) return;
   closeCompletedIntervals(body);
+}
+
+/** Keep the original evaluations and allocation order in a constructor
+ * with too many staging declarations. Reassign an expired private slot
+ * only after its final resolved read, rather than moving a row or lookup
+ * past effects to reach its consumer. */
+function reuseConstructorStaging(body: Block, count: number, parameters: number): void {
+  const positions = new Map<Statement,number>();
+  for(const [at,statement] of body.statements.entries()){
+    positions.set(statement,positions.has(statement)?-1:at);
+  }
+  const {bindings, globals, globalWrites} = analyzeBindings(body);
+  // A long unrolled call chain keeps each scalar result live for only
+  // the next few calls. It needs the same slot reuse as constructor
+  // staging even though a result can have more than one resolved read.
+  const callStage=(s:Statement|Expression):boolean=>s.kind==='local' && s.names.length===1 &&
+    /^value\d+$/.test(s.names[0]!) && s.values.length===1 && s.values[0]?.kind==='call';
+  const callSeries=bindings.filter(b=>b.scope===body && callStage(b.declaration) &&
+    b.reads.filter(ref=>ref.scope===body && callStage(ref.statement)).length>=2).length>=16;
+  const occurrences = callSeries ? undefined : identifierOccurrences(body);
+  const names = new Map<string, number>();
+  // With positional substitutions only this frame's declaration spellings
+  // can collide. In an inner block an unrelated shadow is left untouched.
+  for (const b of bindings) if(occurrences || b.scope===body) names.set(b.name, (names.get(b.name) ?? 0) + 1);
+  const available = (binding:LexicalBinding):boolean => {
+    const d=binding.declaration;
+    return binding.scope===body && d.kind==='local' && d.names.length===1 &&
+      d.values.length===1 && d.types?.[0]===undefined && !d.definition?.debugName &&
+      !d.debugDeclaration && !d.slotDefinitions && !binding.captured && !binding.writes.length &&
+      names.get(binding.name)===1 && !globals.has(binding.name) && !globalWrites.has(binding.name);
+  };
+
+  const candidates = new Map<number, {binding: LexicalBinding; last: number}>();
+  for (const binding of bindings) {
+    const d = binding.declaration;
+    if(d.kind!=='local' || !available(binding))continue;
+    const value = d.values[0]!;
+    // No function initializer whose local spelling might be observable.
+    const lookup = value.kind === 'index' || value.kind === 'property';
+    const snapshot = lookup && /^field\d+$/.test(binding.name);
+    const lookupPrefix = lookup && /^(?:value|callback)\d+$/.test(binding.name);
+    const readStmt=binding.reads[0]?.statement;
+    const pack=!occurrences && value.kind==='table' && value.fields.length>16 &&
+      readStmt?.kind==='local' && readStmt.values.length===1 &&
+      readStmt.values[0]?.kind==='table';
+    // Reassigning an expired name does not move the row's allocation
+    // or its lookup. Keep anonymous positional rows in their own list.
+    const row = /^list\d+$/.test(binding.name) && value.kind === 'table' &&
+      (value.fields.length<=16 || pack) && value.fields.every(f => !f.key && !f.name &&
+        (f.value.kind==='literal' || f.value.kind==='identifier' ||
+          !occurrences && (f.value.kind==='index' || f.value.kind==='property' ||
+            pack && f.value.kind==='table')));
+    const shortCallStage=callSeries && /^value\d+$/.test(binding.name) &&
+      (lookup || value.kind==='call' || value.kind==='binary' || value.kind==='unary');
+    if (!snapshot && !lookupPrefix && !row && !shortCallStage) continue;
+    const start = positions.get(d);
+    if(start===undefined || start<0 || !binding.reads.length ||
+       (!shortCallStage && binding.reads.length!==1))continue;
+    let last=start, proved=true;
+    for(const read of binding.reads){
+      const at=positions.get(read.statement);
+      if(read.scope!==body || read.declarationRoot || at===undefined || at<=start ||
+         (occurrences && occurrences.get(read.node)!==1)){
+        proved=false;
+        break;
+      }
+      last=Math.max(last,at);
+    }
+    if(proved && (snapshot || row || last-start<=(shortCallStage?32:2)))
+      candidates.set(start,{binding,last});
+  }
+  const release = new Map<number, string[]>(), free: string[] = [];
+  if(!occurrences && candidates.size){
+    let first=Infinity;
+    for(const at of candidates.keys())first=Math.min(first,at);
+    // Bootstrap lookup locals already own slots. They can become staging
+    // storage only if every use belongs to a completed top-level statement.
+    // Map statement identities to their enclosing position, rejecting any
+    // identity shared across positions. An uncaptured local has no uses in
+    // descendant functions, so only structured blocks need to be walked.
+    const owners=new WeakMap<Statement,number>();
+    const index=(s:Statement,at:number):void=>{
+      const prior=owners.get(s);
+      if(prior===at)return;
+      owners.set(s,prior===undefined?at:-1);
+      if(s.kind!=='function-decl')mapStatementBlocks(s,b=>{
+        for(const stmt of b.statements)index(stmt,at);
+        return b;
+      });
+    };
+    body.statements.forEach(index);
+    for(const b of bindings){
+      const d=b.declaration,at=positions.get(d as Statement);
+      if(d.kind!=='local' || !available(b) || at===undefined || at<0 || at>=first)continue;
+      const value=d.values[0]!;
+      if(!['identifier','literal','index','property'].includes(value.kind) ||
+        b.reads.some(r=>r.declarationRoot || (owners.get(r.statement)??-1)<0 ||
+          (owners.get(r.statement)??first)>=first))continue;
+      free.push(b.name);
+    }
+  }
+  const reads = new Map<Expression,Expression>(), writes = new Map<Statement, Statement>();
+  const localReads=new Map<number,Map<Expression,Expression>>();
+  for (let at = 0; at < body.statements.length; at++) {
+    for (const name of release.get(at) ?? []) free.push(name);
+    const candidate = candidates.get(at);
+    if (!candidate) continue;
+    const {binding, last} = candidate;
+    const s = body.statements[at]! as Extract<Statement, {kind: 'local'}>;
+    const expired = free.pop();
+    const slot = expired ?? binding.name;
+    if (expired !== undefined) {
+      writes.set(s, {kind: 'assign', targets: [{kind: 'identifier', name: slot}], values: s.values});
+      for(const ref of binding.reads){
+        const read=ref.node, replacement:Expression={...read,name:slot};
+        if(occurrences)reads.set(read,replacement);
+        else{
+          const at=positions.get(ref.statement)!;
+          let edits=localReads.get(at);
+          if(!edits)localReads.set(at,edits=new Map());
+          if(edits.has(read))return;
+          edits.set(read,replacement);
+        }
+      }
+    }
+    const later = release.get(last + 1);
+    if (later) later.push(slot);
+    else release.set(last + 1, [slot]);
+  }
+  // Do not churn local names unless the complete frame fits our
+  // conservative lexical target, with room for transient compiler slots.
+  if (writes.size && count + parameters - writes.size <= 190) {
+    const staged=body.statements.map(s=>writes.get(s)??s);
+    if(occurrences)body.statements=replaceReferences(staged,reads);
+    else{
+      // The whole-tree identity walk was capped. Each use still has one
+      // exact lexical statement, so edit only its own expression slots.
+      // Commit nothing if any intended use fails position/identity proof.
+      for(const [at,edits] of localReads){
+        const used=new Set<Expression>();
+        let duplicate=false;
+        staged[at]=mapStatementExpressions(staged[at]!,expression=>rewriteExpression(expression,node=>{
+          const next=edits.get(node);
+          if(!next)return node;
+          if(used.has(node))duplicate=true;
+          used.add(node);
+          return next;
+        }));
+        if(duplicate||used.size!==edits.size)return;
+      }
+      body.statements=staged;
+    }
+  }
 }
 
 /** An immutable local is already live in this same lexical frame. Using
@@ -109,30 +264,70 @@ function releaseImmutableAliases(body:Block):void {
     for(const ref of binding.reads)byRead.set(ref.node,binding);
   }
   const seen=identifierOccurrences(body);
-  if(!seen)return;
-  const candidates=new Map<Statement,{node:Expression;owner:LexicalBinding}>();
+  const positions=new Map<Statement,number>();
+  for(const [i,s] of body.statements.entries())positions.set(s,positions.has(s)?-1:i);
+  const initializerOwners=new Map<Statement,LexicalBinding|null>();
+  if(!seen){
+    for(const b of bindings)for(const ref of b.reads){
+      const s=ref.statement;
+      if(ref.scope!==body || s.kind!=='local' || s.values.length!==1 || s.values[0]!==ref.node)continue;
+      initializerOwners.set(s,initializerOwners.has(s)?null:b);
+    }
+  }
+  const candidates=new Map<Statement,{node:Expression;owner:LexicalBinding;consumer:Statement}>();
   for(const alias of bindings) {
     const s=alias.declaration;
     if(alias.scope!==body || s.kind!=='local' || s.names.length!==1 ||
       s.types?.[0]!==undefined || s.values.length!==1 || s.values[0]?.kind!=='identifier' ||
       alias.captured || alias.writes.length || alias.reads.length!==1)continue;
     const ref=alias.reads[0]!, initial=s.values[0];
-    if(ref.scope!==body || ref.declarationRoot || seen.get(ref.node)!==1 || seen.get(initial)!==1)continue;
-    const owner=byRead.get(initial);
-    if(!owner || owner.scope!==body || owner.writes.length || spellings.get(owner.name)!==1 ||
+    if(ref.scope!==body || ref.declarationRoot)continue;
+    const from=positions.get(s)??-1;
+    if(seen ? seen.get(ref.node)!==1 || seen.get(initial)!==1 :
+      from<0 || positions.get(ref.statement)!==from+1)continue;
+    const owner=seen?byRead.get(initial):initializerOwners.get(s);
+    if(!owner || owner.scope!==body || spellings.get(owner.name)!==1 ||
       (owner.declaration.kind!=='local' && owner.declaration.kind!=='function-decl'))continue;
-    candidates.set(s,{node:ref.node,owner});
+    if(owner.writes.length){
+      // A forward-declared cell can be initialized by one earlier direct
+      // store. It is immutable from the alias onward, including in nested
+      // calls: no other store in this lexical activation can reach it.
+      const write=owner.writes[0]!, store=write.statement;
+      const before=positions.get(store)??-1;
+      if(owner.writes.length!==1 || write.scope!==body || before<0 || before>=from ||
+        store.kind!=='assign' || store.targets.length!==1 || store.targets[0]!==write.node ||
+        store.values.length!==1)continue;
+    }
+    candidates.set(s,{node:ref.node,owner,consumer:ref.statement});
   }
   // Retain sources in an alias chain. No replacement can name a declaration
   // that another replacement removed.
   const retained=new Set([...candidates.values()].map(p=>p.owner.declaration));
-  const replacements=new Map<Expression,Expression>(), removed=new Set<Statement>();
-  for(const [s,{node,owner}] of candidates) {
+  const replacements=new Map<Expression,Expression>(), removed=new Set<Statement>(), changed=new Map<Statement,Statement>();
+  for(const [s,{node,owner,consumer}] of candidates) {
     if(retained.has(s))continue;
-    replacements.set(node,{kind:'identifier',name:owner.name});
+    const identifier:Expression={kind:'identifier',name:owner.name};
+    if(seen)replacements.set(node,identifier);
+    else {
+      // With no global identity census, rewrite exactly one occurrence in
+      // the adjacent statement's own expressions. Shared identifier nodes
+      // in other statements or nested function scopes are not substituted.
+      let edits=0;
+      const replacement=mapStatementExpressions(consumer,e=>rewriteExpression(e,current=>{
+        if(current!==node)return current;
+        edits++;
+        return identifier;
+      }));
+      if(edits!==1)continue;
+      changed.set(consumer,replacement);
+    }
     removed.add(s);
   }
-  if(removed.size)body.statements=replaceReferences(body.statements.filter(s=>!removed.has(s)),replacements);
+  if(removed.size){
+    const retainedStatements=body.statements.filter(s=>!removed.has(s));
+    body.statements=seen?replaceReferences(retainedStatements,replacements):
+      retainedStatements.map(s=>changed.get(s)??s);
+  }
 }
 
 /** Rebuild a large list constructor without keeping its private, literal
@@ -144,11 +339,12 @@ function releasePrivateLiteralRows(body:Block):void {
     s.kind==='function-decl'&&s.local?1:0),0);
   if(pressure<=190)return;
   const {bindings}=analyzeBindings(body);
-  const occurrences=identifierOccurrences(body);
-  if(!occurrences)return;
-  const positions=new Map(body.statements.map((statement,i)=>[statement,i]));
-  const targets=new Map<Statement,Set<Expression>>();
-  const replacements=new Map<Expression,Expression>(), removed=new Set<Statement>();
+  const positions=new Map<Statement,number>();
+  for(const [at,statement] of body.statements.entries()){
+    positions.set(statement,positions.has(statement)?-1:at);
+  }
+  const targets=new Map<number,Map<Expression,number>>();
+  const replacements=new Map<number,Map<number,Expression>>(), removed=new Set<number>();
   for(const binding of bindings) {
     const s=binding.declaration;
     if(binding.scope!==body || s.kind!=='local' || s.names.length!==1 ||
@@ -158,18 +354,39 @@ function releasePrivateLiteralRows(body:Block):void {
     if(row?.kind!=='table' || row.fields.length>16 ||
       !row.fields.every(f=>f.key===undefined && f.name===undefined && f.value.kind==='literal'))continue;
     const read=binding.reads[0]!, dest=read.statement;
-    if(read.scope!==body || read.declarationRoot || occurrences.get(read.node)!==1 ||
+    const from=positions.get(s)??-1,to=positions.get(dest)??-1;
+    if(read.scope!==body || read.declarationRoot || from<0 || to<=from ||
       dest.kind!=='local' || dest.names.length!==1 || dest.values.length!==1 ||
-      dest.values[0]?.kind!=='table' || (positions.get(dest)??-1)<=(positions.get(s)??-1))continue;
-    let fields=targets.get(dest);
+      dest.values[0]?.kind!=='table')continue;
+    let fields=targets.get(to);
     if(!fields) {
-      fields=new Set(dest.values[0].fields.filter(f=>f.key===undefined && f.name===undefined).map(f=>f.value));
-      targets.set(dest,fields);
+      fields=new Map();
+      for(const [index,field] of dest.values[0].fields.entries()) {
+        if(field && field.key===undefined && field.name===undefined && field.value.kind==='identifier')
+          fields.set(field.value,fields.has(field.value)?-1:index);
+      }
+      targets.set(to,fields);
     }
-    if(!fields.has(read.node))continue;
-    removed.add(s);replacements.set(read.node,row);
+    const field=fields.get(read.node)??-1;
+    if(field<0)continue;
+    let edits=replacements.get(to);
+    if(!edits)replacements.set(to,edits=new Map());
+    edits.set(field,row);
+    removed.add(from);
   }
-  if(removed.size)body.statements=replaceReferences(body.statements.filter(s=>!removed.has(s)),replacements);
+  // Substitute at the single proved statement and field positions, not
+  // globally by object identity. Another subtree may share the identifier
+  // object under a different lexical binding; its occurrence is untouched.
+  if(removed.size)body.statements=body.statements.flatMap((s,at)=>{
+    if(removed.has(at))return [];
+    const edits=replacements.get(at);
+    if(!edits || s.kind!=='local' || s.values[0]?.kind!=='table')return [s];
+    const table=s.values[0];
+    return [{...s,values:[{...table,fields:table.fields.map((field,index)=>{
+      const value=edits.get(index);
+      return value?{...field,value}:field;
+    })}]}];
+  });
 }
 
 function identifierOccurrences(body:Block):Map<object,number>|undefined {

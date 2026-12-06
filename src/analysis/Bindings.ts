@@ -148,13 +148,17 @@ export function canIntroduceImplicitSelf(fn: {params: readonly string[]; body: B
 
 /** Substitution uses resolved node identity; it cannot capture a same-named
  * parameter or miss a newly added statement/expression container. */
-export function replaceReferences<T>(tree: T, replacements: ReadonlyMap<object, object>): T {
+export function replaceReferences<T>(tree: T, replacements: ReadonlyMap<object, object>,
+  onReplace?: () => void): T {
   if(!tree || typeof tree!=='object')return tree;
-  if(replacements.has(tree as object))return replacements.get(tree as object) as T;
-  if(Array.isArray(tree))return tree.map(value=>replaceReferences(value,replacements)) as T;
+  if(replacements.has(tree as object)) {
+    onReplace?.();
+    return replacements.get(tree as object) as T;
+  }
+  if(Array.isArray(tree))return tree.map(value=>replaceReferences(value,replacements,onReplace)) as T;
   const result: Record<string, unknown> = {};
   for (const key of Object.keys(tree)) {
-    const value = replaceReferences((tree as Record<string, unknown>)[key],replacements);
+    const value = replaceReferences((tree as Record<string, unknown>)[key],replacements,onReplace);
     // Match Object.fromEntries: a data property named __proto__ is not a
     // request to change the result's prototype.
     if (key === "__proto__") {

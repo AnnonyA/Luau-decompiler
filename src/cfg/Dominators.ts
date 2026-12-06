@@ -59,7 +59,7 @@ export function computeDominators(cfg: ControlFlowGraph): DominatorTree {
   return {
     idom,
     children,
-    dominates: (a, b) => dominates(a, b, idom),
+    dominates: indexAncestry(idom, children),
     dominanceFrontier: frontier,
   };
 }
@@ -135,7 +135,7 @@ export function computePostDominators(cfg: ControlFlowGraph): PostDominatorTree 
   return {
     ipdom,
     children,
-    postDominates: (a, b) => dominates(a, b, ipdom),
+    postDominates: indexAncestry(ipdom, children),
   };
 }
 
@@ -217,23 +217,33 @@ function intersect(b1: number, b2: number, idom: number[], indexOf: Map<number, 
   return finger1;
 }
 
-function dominates(a: number, b: number, idom: number[]): boolean {
-  if (a === b) {
-    return true;
-  }
-  let current = b;
-  const seen = new Set<number>();
-  while (current !== -1 && !seen.has(current)) {
-    seen.add(current);
-    if (current === a) {
-      return true;
+/** Number the existing forest once. A subtree occupies one contiguous
+ * interval, so repeated queries need neither a parent walk nor a Set. */
+function indexAncestry(parents: readonly number[], children: readonly number[][]): (a: number, b: number) => boolean {
+  const start = new Uint32Array(parents.length);
+  const end = new Uint32Array(parents.length);
+  const work: number[] = [];
+  let next = 1;
+  for (let root = 0; root < parents.length; root++) {
+    if (parents[root] !== -1 && parents[root] !== root) continue;
+    work.push(root);
+    while (work.length > 0) {
+      const id = work.pop()!;
+      if (id < 0) {
+        end[~id] = next;
+        continue;
+      }
+      start[id] = next++;
+      work.push(~id);
+      const child = children[id]!;
+      for (let i = child.length - 1; i >= 0; i--) work.push(child[i]!);
     }
-    if (idom[current] === current) {
-      return a === current;
-    }
-    current = idom[current]!;
   }
-  return false;
+  return (a, b) => {
+    if (a === b) return true;
+    const from = start[a], to = start[b];
+    return from !== undefined && to !== undefined && from !== 0 && from <= to && to < end[a]!;
+  };
 }
 
 function computeDominanceFrontiers(cfg: ControlFlowGraph, idom: number[]): number[][] {

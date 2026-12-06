@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {block,chunk,ident,lit,type Statement} from '../src/ast/Ast.ts';
+import {block,chunk,ident,lit,type Expression,type Statement} from '../src/ast/Ast.ts';
 import {boundLocalLifetimes} from '../src/reconstruct/LocalLifetimes.ts';
 import {analyzeBindings} from '../src/analysis/Bindings.ts';
 function many(prefix:Statement[]=[]){return chunk([...prefix,...Array.from({length:220},(_,i)=>[
@@ -129,4 +129,255 @@ it('keeps effectful rows and rows shared between list slots',()=>{
   {kind:'local',names:['rows'],values:[{kind:'table',fields:['effectful','shared','shared'].map(name=>({value:ident(name)}))}]},
  ]),{foldSingleUseTemps:false});
  expect(analyzeBindings(output.body).bindings.filter(b=>['shared','effectful'].includes(b.name)).map(b=>b.reads.length)).toEqual([1,2]);
+});
+
+it.each([false,true])('reuses only expired constructor slots without moving a lookup (captured=%s)',async captured=>{
+ const lookup=(i:number):Expression=>({kind:'index',table:ident('object'),key:lit(i)});
+ const src:Statement[]=[
+  {kind:'local',names:['field0'],values:[lookup(0)]},
+  ...(captured?[{kind:'function-decl',local:true,name:'readFirst',params:[],isVararg:false,
+   body:block([{kind:'return',values:[ident('field0')]}])} as Statement]:[]),
+ ];
+ for(let i=0;i<108;i++){
+  if(i)src.push({kind:'local',names:[`field${i}`],values:[lookup(i)]});
+  src.push(
+   {kind:'local',names:[`list${i}`],values:[{kind:'table',fields:[{value:lit(i)},{value:lit(null)},{value:ident(`field${i}`)}]}]},
+   {kind:'expression-stmt',expression:{kind:'call',callee:ident('observe'),args:[ident(`list${i}`)],open:false}},
+  );
+ }
+ if(captured)src.push({kind:'expression-stmt',expression:{kind:'call',callee:ident('print'),
+  args:[{kind:'call',callee:ident('readFirst'),args:[],open:false}],open:false}});
+ const output=boundLocalLifetimes(chunk(src),{foldSingleUseTemps:false});
+ const bindings=analyzeBindings(output.body).bindings;
+ expect(bindings.length).toBeLessThan(8);
+ if(captured) {
+  const protectedBinding=bindings.find(b=>b.name==='field0')!;
+  expect(protectedBinding.captured).toBe(true);
+  expect(protectedBinding.writes).toHaveLength(0);
+ }
+ const vm=process.env.LUVEX_NATIVE_LUAU;
+ if(vm){
+  const {printLuau}=await import('../src/print/LuauPrinter.ts');
+  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs');
+  const {execFileSync}=await import('node:child_process');
+  const dir=mkdtempSync('/tmp/luvex-reuse-staging-');
+  try {
+   const file=dir+'/staging.luau';
+   writeFileSync(file,`local object = setmetatable({}, {__index = function(_, k) print("read", k) return k * 2 end})\nlocal function observe(row) print(row[1], row[2], row[3]) end\n`+printLuau(output));
+   const expected=Array.from({length:108},(_,i)=>`read\t${i}\n${i}\tnil\t${2*i}\n`).join('')+(captured?'0\n':'');
+   expect(execFileSync(vm,[file],{encoding:'utf8'})).toBe(expected);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+ }
+});
+
+it('replaces a literal row at the proved field without editing a shared identifier under a shadow',()=>{
+ const id=ident('staged0'), row=(i:number):Expression=>({kind:'table',fields:[{value:lit(i)}]});
+ const rows=Array.from({length:215},(_,i):Statement=>({kind:'local',names:[`staged${i}`],values:[row(i)]}));
+ const shadow:Statement={kind:'function-decl',local:true,name:'observeShadow',params:['staged0'],isVararg:false,
+  body:block([{kind:'return',values:[id]}])};
+ const values:Expression={kind:'table',fields:rows.map((_,i)=>({value:i===0?id:ident(`staged${i}`)}))};
+ const output=boundLocalLifetimes(chunk([...rows,shadow,{kind:'local',names:['rows'],values:[values]},
+  {kind:'return',values:[ident('rows')]}]));
+ const bindings=analyzeBindings(output.body).bindings;
+ expect(bindings.filter(b=>b.name==='staged0').map(b=>b.reads.length)).toEqual([1]);
+ const declaration=bindings.find(b=>b.name==='rows')!.declaration;
+ expect(declaration).toMatchObject({kind:'local',values:[{kind:'table',fields:rows.map((_,i)=>({value:row(i)}))}]});
+});
+
+it('releases an adjacent immutable callee copy beyond the whole-tree occurrence census',()=>{
+ const read=ident('alias0');
+ const source:Statement={kind:'function-decl',local:true,name:'frozenCallee',params:[],isVararg:false,
+  body:block([{kind:'return',values:[lit(1)]}])};
+ const shadow:Statement={kind:'function-decl',local:true,name:'shadow',params:['alias0'],isVararg:false,
+  body:block([{kind:'return',values:[read]}])};
+ const pairs=Array.from({length:200},(_,i):Statement[]=>[
+  {kind:'local',names:[`alias${i}`],values:[ident('frozenCallee')]},
+  {kind:'local',names:[`field${i}`],values:[{kind:'index',table:ident('object'),
+   key:{kind:'call',callee:i===0?read:ident(`alias${i}`),args:[],open:false}}]},
+ ]).flat();
+ const field={value:lit(0)};
+ const pad:Statement={kind:'local',names:['padding'],values:[{kind:'table',fields:Array(250_010).fill(field)}]};
+ const output=boundLocalLifetimes(chunk([source,shadow,...pairs,pad,
+  {kind:'return',values:[ident('shadow'),ident('field0'),ident('padding')]}]));
+ const {bindings}=analyzeBindings(output.body);
+ const actual=bindings.filter(b=>b.name==='alias0');
+ expect(actual).toHaveLength(1);
+ expect(actual[0]!.declaration).toMatchObject({kind:'function-decl',name:'shadow'});
+ expect(actual[0]!.reads).toHaveLength(1);
+ expect(bindings.find(b=>b.name==='frozenCallee')?.reads).toHaveLength(200);
+},15000);
+
+it('keeps absent slots when editing a sparse constructor by position',()=>{
+ const rows=Array.from({length:215},(_,i):Statement=>({kind:'local',names:[`row${i}`],
+  values:[{kind:'table',fields:[{value:lit(i)}]}]}));
+ const fields=rows.map((_,i)=>({value:ident(`row${i}`)}));
+ fields.length++;
+ const output=boundLocalLifetimes(chunk([...rows,
+  {kind:'local',names:['rows'],values:[{kind:'table',fields}]},
+  {kind:'return',values:[ident('rows')]}]));
+ const binding=analyzeBindings(output.body).bindings.find(b=>b.name==='rows')!;
+ const definition=binding.declaration;
+ if(definition.kind!=='local'||definition.values[0]?.kind!=='table')throw Error('missing table');
+ const outputFields=definition.values[0].fields;
+ expect(outputFields).toHaveLength(216);
+ expect(215 in outputFields).toBe(false);
+ expect(outputFields[214]?.value).toMatchObject({kind:'table',fields:[{value:lit(214)}]});
+});
+
+it('frees short lookup prefixes while preserving the order of effectful table fields',async()=>{
+ const count=110;
+ const statements=Array.from({length:count},(_,i):Statement[]=>[
+  {kind:'local',names:[`value${i}`],values:[{kind:'index',table:ident('object'),key:lit(i)}]},
+  {kind:'local',names:[`callback${i}`],values:[{kind:'index',table:ident('callbacks'),key:lit(i)}]},
+  {kind:'local',names:[`field${i}`],values:[{kind:'index',table:ident(`value${i}`),
+   key:{kind:'call',callee:ident(`callback${i}`),args:[],open:false}}]},
+ ]).flat();
+ statements.push({kind:'return',values:[{kind:'table',fields:Array.from({length:count},(_,i)=>({value:ident(`field${i}`)}))}]});
+ const output=boundLocalLifetimes(chunk(statements),{foldSingleUseTemps:false});
+ expect(analyzeBindings(output.body).bindings.length).toBeLessThan(190);
+ const vm=process.env.LUVEX_NATIVE_LUAU;
+ if(vm){
+  const {printLuau}=await import('../src/print/LuauPrinter.ts');
+  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs');
+  const {execFileSync}=await import('node:child_process');
+  const dir=mkdtempSync('/tmp/luvex-lookup-prefix-');
+  try{
+   const file=dir+'/staging.luau';
+   writeFileSync(file,`local object = setmetatable({}, {__index = function(_, k)
+ print("base", k)
+ return setmetatable({}, {__index = function(_, j) print("value", k, j) return j*2 end})
+end})
+local callbacks = setmetatable({}, {__index = function(_, k)
+ print("callee", k)
+ return function() print("invoke", k) return k + 1, nil, 100 end
+end})
+local function run()
+`+printLuau(output)+`
+end
+local r=run()
+print(#r,r[1],r[${count}])
+`);
+   const expected=Array.from({length:count},(_,i)=>`base\t${i}\ncallee\t${i}\ninvoke\t${i}\nvalue\t${i}\t${i+1}\n`).join('')+`${count}\t2\t${2*count}\n`;
+   expect(execFileSync(vm,[file],{encoding:'utf8'})).toBe(expected);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+ }
+});
+
+it.each([false,true])('only drops a forward-cell copy after its single initialization (later store=%s)', later=>{
+ const store:Statement={kind:'assign',targets:[ident('owner')],values:[ident('replacement')]};
+ const initial:Statement={kind:'local',names:['owner'],values:later?[ident('initial')]:[]};
+ const alias:Statement={kind:'local',names:['saved'],values:[ident('owner')]};
+ const sink:Statement={kind:'local',names:['observed'],values:[{kind:'index',table:ident('object'),
+  key:{kind:'call',callee:ident('saved'),args:[],open:false}}]};
+ const prefix=later?[initial,alias,store,sink]:[initial,store,alias,sink];
+ const output=boundLocalLifetimes(many(prefix),{foldSingleUseTemps:false});
+ const bindings=analyzeBindings(output.body).bindings;
+ expect(bindings.some(b=>b.name==='saved')).toBe(later);
+ const observed=bindings.find(b=>b.name==='observed')?.declaration;
+ expect(observed).toMatchObject({kind:'local',values:[{kind:'index',
+  key:{kind:'call',callee:{kind:'identifier',name:later?'saved':'owner'}}}]});
+});
+
+it('uses statement-local snapshot rewrites after the global identity budget is exhausted',()=>{
+ const count=215;
+ const body=Array.from({length:count},(_,i):Statement[]=>[
+  {kind:'local',names:[`field${i}`],values:[{kind:'index',table:ident('object'),key:lit(i)}]},
+  ...(i===0?[{kind:'function-decl',local:true,name:'readFirst',params:[],isVararg:false,
+     body:block([{kind:'return',values:[ident('field0')]}])} as Statement]:[]),
+  {kind:'expression-stmt',expression:{kind:'call',callee:ident('observe'),args:[ident(`field${i}`)],open:false}},
+ ]).flat();
+ const pad={value:lit(0)};
+ body.push({kind:'return',values:[ident('readFirst'),{kind:'table',fields:Array(250_010).fill(pad)}]});
+ const output=boundLocalLifetimes(chunk(body),{foldSingleUseTemps:false});
+ const bindings=analyzeBindings(output.body).bindings;
+ expect(bindings.length).toBeLessThan(8);
+ const held=bindings.find(b=>b.name==='field0')!;
+ expect(held.captured).toBe(true);
+ expect(held.writes).toHaveLength(0);
+ const loads:unknown[]=[];
+ const collect=(statements:Statement[])=>{
+  for(const s of statements){
+   if(s.kind==='do')collect(s.body.statements);
+   if(s.kind==='assign'||s.kind==='local')
+    for(const value of s.values)if(value.kind==='index'&&value.key.kind==='literal')loads.push(value.key.value);
+  }
+ };
+ collect(output.body.statements);
+ expect(loads).toEqual(Array.from({length:count},(_,i)=>i));
+},15000);
+
+it('reuses expired enclosing slots without touching a live prefix or its nested shadows',()=>{
+ const observe=(name:string):Statement=>({kind:'expression-stmt',expression:{
+  kind:'call',callee:ident('observe'),args:[ident(name)],open:false}});
+ const count=188, prefix=Array.from({length:8},(_,i)=>`prefix${i}`);
+ const locals=(names:string[]):Statement[]=>names.map((name,i)=>({
+  kind:'local',names:[name],values:[{kind:'index',table:ident('object'),key:lit(i)}],
+ }));
+ const early:Statement={kind:'do',body:block(prefix.map(observe))};
+ const later:Statement={kind:'do',body:block([
+  {kind:'local',names:['prefix6'],values:[ident('shadowValue')]},
+  observe('prefix6'),observe('prefix7'),
+ ])};
+ const fields=Array.from({length:count},(_,i)=>`field${i}`);
+ const pad={value:lit(0)};
+ const output=boundLocalLifetimes(chunk([
+  ...locals(prefix),early,...locals(fields),later,
+  {kind:'return',values:[{kind:'table',fields:fields.map(name=>({value:ident(name)}))},
+   {kind:'table',fields:Array(250_010).fill(pad)}]},
+ ]),{foldSingleUseTemps:false});
+ const {bindings}=analyzeBindings(output.body);
+ const root=bindings.filter(b=>b.scope===output.body);
+ expect(root.length).toBeLessThanOrEqual(190);
+ expect(root.find(b=>b.name==='prefix6')?.writes.length).toBe(1);
+ expect(root.find(b=>b.name==='prefix7')?.writes.length).toBe(0);
+ const shadow=bindings.find(b=>b.scope!==output.body&&b.name==='prefix6');
+ expect(shadow?.reads.length).toBe(1);
+ expect(shadow?.writes.length).toBe(0);
+},15000);
+
+it('reuses short-lived ordered call results after every read, preserving captures and single-result arity',async()=>{
+ const count=110;
+ const src:Statement[]=[
+  {kind:'local',names:['value0'],values:[lit(0)]},
+  {kind:'local',names:['value1'],values:[lit(0)]},
+ ];
+ for(let i=0;i<count;i++){
+  const base=2*i+2;
+  src.push({kind:'local',names:[`value${base}`],values:[{kind:'index',table:ident('object'),key:lit(i)}]},
+   {kind:'local',names:[`value${base+1}`],values:[{kind:'call',callee:ident('gate'),
+    args:[ident(`value${base}`),ident(`value${base-1}`),ident(i===0?'value0':`value${base-3}`)],open:false}]});
+  if(i===0)src.push({kind:'function-decl',local:true,name:'readFirst',params:[],isVararg:false,
+   body:block([{kind:'return',values:[ident('value3')]}])});
+ }
+ src.push({kind:'return',values:[ident(`value${2*count+1}`),ident('readFirst')]});
+ const output=boundLocalLifetimes(chunk(src),{foldSingleUseTemps:false});
+ const bindings=analyzeBindings(output.body).bindings;
+ expect(bindings.length).toBeLessThan(16);
+ const held=bindings.find(b=>b.name==='value3')!;
+ expect(held.captured).toBe(true);
+ expect(held.writes).toHaveLength(0);
+ if(process.env.LUVEX_NATIVE_LUAU){
+  const {printLuau}=await import('../src/print/LuauPrinter.ts');
+  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs');
+  const {execFileSync}=await import('node:child_process');
+  const dir=mkdtempSync('/tmp/luvex-call-series-');
+  try{
+   const file=dir+'/series.luau';
+   writeFileSync(file,`local object=setmetatable({}, {__index=function(_, k) print("read", k) return k+1 end})
+local function gate(a,b,c) print("call", a,b,c) return (a+b+c)%1009, nil, 42 end
+local function run()
+`+printLuau(output)+`
+end
+local last, first = run()
+print(last, first())
+`);
+   let previous=0, older=0, expected='';
+   for(let i=0;i<count;i++){
+    expected+=`read\t${i}\ncall\t${i+1}\t${previous}\t${older}\n`;
+    [older,previous]=[previous,(i+1+previous+older)%1009];
+   }
+   expected+=`${previous}\t1\n`;
+   expect(execFileSync(process.env.LUVEX_NATIVE_LUAU,[file],{encoding:'utf8'})).toBe(expected);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+ }
 });

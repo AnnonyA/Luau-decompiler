@@ -117,3 +117,15 @@ describe("bounded native constant dispatcher", () => {
     expect(lowerClosureIdentity(input, module).resolvedKeys.size).toBe(0);
   });
 });
+
+it("skips tree rewriting when repeated AST evidence has no second native load",()=>{
+ const {module,fn}=example([0,1]);
+ const input=chunk([
+  {kind:"local",names:["first"],values:[fn(0,0)]},
+  {kind:"local",names:["second"],values:[fn(1,0)]},
+  {kind:"return",values:[ident("first"),ident("second")]},
+ ]);
+ const result=lowerClosureIdentity(input,module);
+ expect(result.ast).toBe(input);
+ expect(result.resolvedKeys.size).toBe(0);
+});

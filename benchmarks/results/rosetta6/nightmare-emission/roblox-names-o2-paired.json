@@ -1,0 +1,58 @@
+{
+  "generator": "typed-v3",
+  "cases": 7,
+  "profiles": [
+    "O2g2+x7+o4"
+  ],
+  "totals": {
+    "base": {
+      "pass": 6,
+      "mismatch": 1
+    },
+    "candidate": {
+      "pass": 7
+    }
+  },
+  "by_profile": {
+    "base": {
+      "O2g2+x7+o4": 1
+    }
+  },
+  "failures": {
+    "base": [
+      {
+        "case": "roblox_names",
+        "profile": "O2g2+x7+o4",
+        "kind": "mismatch",
+        "detail": "line 1: want `0\t2\t5\ttrue\t0\tluna joined,1.5,a,b,c,1a,2b,3c` got `0\t2\t5\ttrue\t0\tluna,1.5,a,b,c,1,2,3`"
+      }
+    ]
+  },
+  "quality": {
+    "round_trips": 6,
+    "by_decompiler": {
+      "base": {
+        "round_trips": 6,
+        "similarity": 38.434478392203644,
+        "size": 3.2615987542581557,
+        "locals": 2.369499135231035,
+        "nesting": 1.8333333333333333,
+        "endless": 15,
+        "names": 18.61271676300578,
+        "cpu_ms_median": 3519.719,
+        "cpu_ms_total": 23284.783
+      },
+      "candidate": {
+        "round_trips": 6,
+        "similarity": 38.341327756643295,
+        "size": 3.279688391894465,
+        "locals": 2.3706197314384494,
+        "nesting": 1.8333333333333333,
+        "endless": 15,
+        "names": 18.61271676300578,
+        "cpu_ms_median": 3646.735,
+        "cpu_ms_total": 23179.478
+      }
+    }
+  }
+}

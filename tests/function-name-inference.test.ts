@@ -134,3 +134,87 @@ it('starts a child from immutable reservations, independent of parent allocation
   expect(reconstruct()).toEqual(['value']);
   expect(allocator.reserve('value')).toBe('value');
 });
+
+const valueLocal = (name: string, value: Expression): Statement => ({kind: 'local', names: [name], values: [value]});
+const ownedTable = (value: Expression): Expression => ({kind: 'table', fields: [{name: 'value', value}]});
+const emitTable = (name: string): Statement => ({
+  kind: 'expression-stmt', expression: {kind: 'call', callee: ident('emit'), args: [ident(name)], open: false},
+});
+
+it('inlines several owned tables that read the same stable scalar local', () => {
+  const output = printLuau(inferHumanNames(chunk([
+    valueLocal('stableScalar', lit(11)),
+    valueLocal('tmp', ownedTable(ident('stableScalar'))),
+    valueLocal('tmp2', ownedTable(ident('stableScalar'))),
+    emitTable('tmp'), emitTable('tmp2'),
+  ])));
+  expect(output.match(/emit\(\{ value = stableScalar \}\)/g)).toHaveLength(2);
+});
+
+it('does not move an owned-table read past a same-name local', () => {
+  const output = inferHumanNames(chunk([
+    valueLocal('stableScalar', lit(11)),
+    valueLocal('tmp', ownedTable(ident('stableScalar'))),
+    valueLocal('stableScalar', lit(22)),
+    emitTable('tmp'), returns(ident('stableScalar')),
+  ]));
+  const bindings = analyzeBindings(output.body).bindings;
+  const scalars = bindings.filter(({declaration:d}) => d.kind === 'local' &&
+    d.values[0]?.kind === 'literal' && (d.values[0].value === 11 || d.values[0].value === 22));
+  expect(scalars).toHaveLength(2);
+  expect(scalars[0]!.reads[0]!.statement.kind).toBe('local');
+  expect(scalars[1]!.reads[0]!.statement.kind).toBe('return');
+});
+
+it('indexes only the next overwrite before a read or side-effect barrier in a wide block', () => {
+  const local = (name: string, value: number): Statement => ({kind: 'local', names: [name], values: [lit(value)]});
+  const assign = (name: string, value: Expression): Statement => ({kind: 'assign', targets: [ident(name)], values: [value]});
+  const call = (name: string, ...args: Expression[]): Expression => ({kind: 'call', callee: ident(name), args, open: false});
+  const barrier: Statement = {kind: 'expression-stmt', expression: call('observe', ident('tmp2'))};
+  const output = printLuau(inferHumanNames(chunk([
+    local('tmp1', 91234), local('tmp2', 91235), local('tmp3', 91236),
+    ...Array.from({length: 136}, (_, index) => local(`bridge${index}`, index)),
+    assign('tmp1', call('writeValue')),
+    barrier,
+    assign('tmp2', lit(221)),
+    assign('tmp3', call('readValue', ident('tmp3'))),
+    returns(ident('tmp1'), ident('tmp2'), ident('tmp3')),
+  ])));
+  expect(output).not.toContain('91234');
+  expect(output).toContain('91235');
+  expect(output).toContain('91236');
+  expect(output.indexOf('writeValue()')).toBeLessThan(output.indexOf('observe('));
+  expect(output.indexOf('observe(')).toBeLessThan(output.indexOf('readValue('));
+});
+
+it('keeps table receivers and nested callee operands while inlining neighboring arguments', () => {
+  const call = (callee: Expression, args: Expression[]): Expression => ({kind: 'call', callee, args, open: false});
+  const method: Expression = {kind: 'method-call', object: ident('tmp2'), name: 'read', args: [], open: false};
+  const selected: Expression = {kind: 'property', object: ident('tmp3'), name: 'read'};
+  const ast = inferHumanNames(chunk([
+    valueLocal('tmp1', ownedTable(lit(991))),
+    valueLocal('tmp2', ownedTable(lit(992))),
+    valueLocal('tmp3', ownedTable(lit(993))),
+    valueLocal('tmp4', ownedTable(lit(994))),
+    {kind: 'expression-stmt', expression: call(ident('emit'), [
+      ident('tmp1'), method, call(selected, []), ident('tmp4'),
+    ])},
+  ]));
+  const source = printLuau(ast);
+  expect(source).not.toMatch(/local .*value = 99[14]/);
+  expect(source).toMatch(/local .*value = 992/);
+  expect(source).toMatch(/local .*value = 993/);
+  expect(source).toMatch(/emit\(\{ value = 991 \}, .*:read\(\), .*\.read\(\), \{ value = 994 \}\)/);
+});
+
+it('does not inline owned tables into cached assignment targets',()=> {
+ const property=(name:string):Expression=>({kind:'property',object:ident(name),name:'value'});
+ const output=printLuau(inferHumanNames(chunk([
+  valueLocal('tmp1',ownedTable(lit(971))),
+  valueLocal('tmp2',ownedTable(lit(972))),
+  valueLocal('tmp3',ownedTable(lit(973))),
+  {kind:'assign',targets:[property('tmp1'),property('tmp2'),property('tmp3')],values:[lit(1),lit(2),lit(3)]},
+ ])));
+ expect(output.match(/local .*value = 97[123]/g)).toHaveLength(3);
+ expect(output).toMatch(/\w+\.value, \w+\.value, \w+\.value = 1, 2, 3/);
+});

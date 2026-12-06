@@ -3,7 +3,7 @@ import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {decompile} from "../src/decompile.ts";
 import {computeLiveness} from "../src/dataflow/Liveness.ts";
-import {analyzePrototype, findIterationContinuation} from "../src/reconstruct/Reconstructor.ts";
+import {analyzePrototype, findIterationContinuation, keepsEarlierLocalJoin} from "../src/reconstruct/Reconstructor.ts";
 import {abc, ad, decode, Opcode, proto} from "./helpers.ts";
 
 // The only function exit follows the three guards. Global post-dominance
@@ -132,3 +132,56 @@ for (const entry of manifest.entries) {
     if (entry.name === "shared-closure-tail") expect(result.source.match(/"shared-cell"/g)).toHaveLength(1);
   });
 }
+
+function inLoopDiamond() {
+  const p = decode(proto({numParams: 2, maxStackSize: 3, instructions: [
+    ad(Opcode.JUMPIFNOT, 0, 6),
+    ad(Opcode.JUMPIFNOT, 1, 2),
+    ad(Opcode.LOADN, 2, 7),
+    ad(Opcode.JUMP, 0, 1),
+    ad(Opcode.LOADN, 2, 9),
+    abc(Opcode.NOP, 0, 0, 0),
+    ad(Opcode.JUMPBACK, 0, -7),
+    abc(Opcode.RETURN, 2, 2, 0),
+  ]})).module.prototypes[0]!;
+  const ir = analyzePrototype(p);
+  const at = (pc: number) => ir.cfg.blocks[ir.cfg.blockOfPc.get(pc)!]!;
+  const split = at(1), join = at(5).id, stop = at(7).id, loop = ir.loops[0]!;
+  return {at, stop, preserves: (visited = new Set<number>(), emitted = new Set<number>(), boundary = stop) =>
+    keepsEarlierLocalJoin(ir, split, loop, join, boundary, visited, emitted)};
+}
+
+it("can retain a postdominating join inside the iteration despite an outer boundary", () => {
+  const r = inLoopDiamond();
+  expect(r.preserves()).toBe(true);
+  expect(r.preserves(new Set(), new Set([r.at(5).id]))).toBe(false);
+  expect(r.preserves(new Set([r.at(2).id]))).toBe(false);
+  expect(r.preserves(new Set(), new Set(), r.at(4).id)).toBe(false);
+});
+
+it("does not retain the internal join if a prefix escapes or cycles", () => {
+  const r = inLoopDiamond();
+  r.at(4).successors.push(r.stop);
+  expect(r.preserves()).toBe(false);
+  const cycle = inLoopDiamond();
+  cycle.at(4).successors.push(cycle.at(4).id);
+  expect(cycle.preserves()).toBe(false);
+});
+
+it("proves the earlier shared continuation outside loops without crossing the boundary", () => {
+  const p = decode(proto({numParams: 1, maxStackSize: 2, instructions: [
+    ad(Opcode.JUMPIFNOT, 0, 2),
+    ad(Opcode.LOADN, 1, 7),
+    ad(Opcode.JUMP, 0, 1),
+    ad(Opcode.LOADN, 1, 9),
+    abc(Opcode.RETURN, 1, 2, 0),
+    abc(Opcode.RETURN, 0, 1, 0),
+  ]})).module.prototypes[0]!;
+  const ir = analyzePrototype(p);
+  const at = (pc: number) => ir.cfg.blocks[ir.cfg.blockOfPc.get(pc)!]!;
+  const split = at(0), join = at(4).id, outer = at(5).id;
+  expect(keepsEarlierLocalJoin(ir, split, undefined, join, outer, new Set(), new Set())).toBe(true);
+  expect(keepsEarlierLocalJoin(ir, split, undefined, join, at(3).id, new Set(), new Set())).toBe(false);
+  at(3).successors.push(outer);
+  expect(keepsEarlierLocalJoin(ir, split, undefined, join, outer, new Set(), new Set())).toBe(false);
+});

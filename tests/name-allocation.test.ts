@@ -66,3 +66,28 @@ it('replays suffixes skipped by a capture in a different function', () => {
   second.restore(checkpoint);
   expect(second.reserve('value')).toBe(next);
 });
+
+it("rewinds nested probes, shared suffixes and declaration ownership independently", () => {
+  const outer = new NameAllocator([], [], new NameAllocator());
+  const child = new NameAllocator(outer);
+  expect(outer.reserve("value")).toBe("value");
+  outer.markDeclared("value");
+  const before = outer.checkpoint();
+  expect(outer.reserve("value")).toBe("value2");
+  outer.markDeclared("value2");
+  const nested = child.checkpoint();
+  expect(child.reserve("value")).toBe("value3");
+  child.markDeclared("value3");
+  child.protectCapture("reserved");
+  child.restoreCheckpoint(nested);
+  expect(child.declaredLocals.size).toBe(0);
+  expect(child.isUsed("reserved")).toBe(true);
+  expect(child.reserve("value")).toBe("value3");
+  child.restoreCheckpoint(nested);
+  outer.restoreCheckpoint(before);
+  expect([...outer.declaredLocals]).toEqual(["value"]);
+  expect(outer.stems.has("value2")).toBe(false);
+  expect(outer.reserve("value")).toBe("value2");
+  outer.restoreCheckpoint(before);
+  expect(outer.reserve("value")).toBe("value2");
+});

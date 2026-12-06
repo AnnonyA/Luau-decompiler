@@ -33,7 +33,9 @@ it("replaces only exact AST identities and retains own __proto__ data",()=>{
   const replacement={kind:"identifier",name:"shadow"};
   const tree={values:[target,,lookalike,target]};
   ownProto(tree,lookalike);
-  const copy=replaceReferences(tree,new Map([[target,replacement]]));
+  let replacements=0;
+  const copy=replaceReferences(tree,new Map([[target,replacement]]),()=>{replacements++;});
+  expect(replacements).toBe(2);
   expect(copy.values[0]).toBe(replacement);
   expect(copy.values[3]).toBe(replacement);
   expect(copy.values[2]).toEqual(lookalike);

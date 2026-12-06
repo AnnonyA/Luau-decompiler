@@ -152,3 +152,34 @@ describe("ssa", () => {
     expect(live.liveIn[0]?.has(0)).toBe(true);
   });
 });
+
+it("matches parent walks across separate exits, dead code, and a backedge", () => {
+  const splitExits = buildControlFlowGraph(decode(proto({
+    numParams: 1, instructions: [ad(Opcode.JUMPIFNOT, 0, 2), ret(), ret(), ret()],
+  })).module.prototypes[0]!);
+  const looping = buildControlFlowGraph(decode(proto({
+    numParams: 1,
+    instructions: [ad(Opcode.JUMPIFNOT, 0, 1), ad(Opcode.JUMPBACK, 0, -2), ret()],
+  })).module.prototypes[0]!);
+  expect(splitExits.exits.length).toBe(2);
+  expect(splitExits.blocks.some(block => block.unreachable)).toBe(true);
+  function parentWalk(a: number, b: number, parents: number[]) {
+    for (let current = b; current >= 0;) {
+      if (a === current) return true;
+      if (parents[current] === current) return false;
+      current = parents[current]!;
+    }
+    return false;
+  }
+  for (const cfg of [buildControlFlowGraph(diamond()), splitExits, looping]) {
+    const dom = computeDominators(cfg), post = computePostDominators(cfg);
+    for (const { id: a } of cfg.blocks) for (const { id: b } of cfg.blocks) {
+      expect(dom.dominates(a, b)).toBe(parentWalk(a, b, dom.idom));
+      expect(post.postDominates(a, b)).toBe(parentWalk(a, b, post.ipdom));
+    }
+  }
+  const noExit = buildControlFlowGraph(decode(proto({
+    instructions: [ad(Opcode.JUMPBACK, 0, -1)],
+  })).module.prototypes[0]!);
+  expect(computePostDominators(noExit).postDominates(noExit.entry, noExit.entry)).toBe(false);
+});

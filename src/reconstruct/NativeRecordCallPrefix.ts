@@ -3,7 +3,7 @@ import type {Chunk,Expression,Statement} from "../ast/Ast.js";
 import {rewriteBlocks,rewriteExpression} from "../ast/AstWalk.js";
 import {Opcode} from "../decode/Opcode.js";
 import {isValidIdentifier} from "./Naming.js";
-import {lineAt,type BytecodeModule} from "../decode/Prototype.js";
+import {lineAt,type BytecodeModule,type Prototype} from "../decode/Prototype.js";
 
 const plain=(e:Expression):Expression=>{while(e.kind==="paren")e=e.expression;return e;};
 const literalOp=(op:Opcode)=>op===Opcode.LOADK||op===Opcode.LOADKX;
@@ -21,6 +21,18 @@ export function recoverNativeRecordCallPrefix(ast:Chunk,normalized:BytecodeModul
     }
     if(!b.captured&&!b.writes.length&&b.reads.length===1)singleRead.set(b.reads[0]!.node,b);
   }
+  // Repeated constructor sites share the same prototypes. Index the first
+  // instruction for each PC, exactly as the former find/findIndex scans.
+  const indices=new WeakMap<Prototype,Map<number,number>>();
+  const atPc=(p:Prototype,pc:number):number=>{
+    let byPc=indices.get(p);
+    if(!byPc){
+      byPc=new Map();
+      for(const [i,op] of p.instructions.entries())if(!byPc.has(op.pc))byPc.set(op.pc,i);
+      indices.set(p,byPc);
+    }
+    return byPc.get(pc)??-1;
+  };
   const body=rewriteBlocks(ast.body,b=>{
     const out:Statement[]=[];
     for(const stmt of b.statements){
@@ -33,8 +45,8 @@ export function recoverNativeRecordCallPrefix(ast:Chunk,normalized:BytecodeModul
         if(table.kind!=="table"||table.fields.length<2||table.fields.length>24||!table.nativeTableSite)return;
         const site=table.nativeTableSite,p=raw.prototypes[site.ownerProtoId],n=normalized.prototypes[site.ownerProtoId];
         if(!p?.lineInfo||!n)return;
-        const origin=(pc:number)=>{const i=n.instructions.find(x=>x.pc===pc);return i?.originalPc??i?.pc;};
-        const at=p.instructions.findIndex(x=>x.pc===site.pc),allocate=p.instructions[at];
+        const origin=(pc:number)=>{const i=n.instructions[atPc(n,pc)];return i?.originalPc??i?.pc;};
+        const at=atPc(p,site.pc),allocate=p.instructions[at];
         if(allocate?.opcode!==Opcode.DUPTABLE||allocate.a!==site.register)return;
         const templ=p.constants[allocate.d];
         const entries=templ?.kind==="table"?templ.keys.map(key=>({key,value:-1})):
@@ -90,7 +102,7 @@ export function recoverNativeRecordCallPrefix(ast:Chunk,normalized:BytecodeModul
           // __index, global/import evaluation or open argument can move.
           const own=readOwners.get(outer.callee),mv=p.instructions[at-1];
           const callPc=outer.evaluation&&origin(outer.evaluation.pc);
-          const invoke=p.instructions.find(i=>i.pc===callPc);
+          const invoke=callPc===undefined?undefined:p.instructions[atPc(p,callPc)];
           if(!own||own.writes.length||outer.evaluation?.ownerProtoId!==p.id||
             mv?.opcode!==Opcode.MOVE||mv.a!==reg-1||mv.b>=mv.a||
             !invoke||invoke.a!==mv.a||!callOp(invoke.opcode)||

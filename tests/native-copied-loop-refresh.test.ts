@@ -1,6 +1,10 @@
+import {execFileSync} from "node:child_process";
+import {mkdtempSync,rmSync,writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import {expect,it} from "vitest";
 import {shareCopyOfLoopRefresh} from "../src/decode/NormalizeControlFlow.ts";
-import {abc,ad,decode,Opcode,proto} from "./helpers.ts";
+import {abc,ad,decode,Opcode,proto,sourceOf} from "./helpers.ts";
 
 it.each(["same refresh","different lookup","different move"] as const)(
   "shares a native backedge refresh without moving its state write (%s)", variant => {
@@ -55,5 +59,107 @@ it.each(["same fields","different member","different fetch"] as const)(
     if(variant!=="same fields"){expect(after).toBe(before);return;}
     expect(after.instructions.find(op=>op.pc===16)).toMatchObject({opcode:Opcode.JUMP,jumpTarget:9});
     expect([...before.code].flatMap((word,pc)=>word===after.code[pc]?[]:[pc])).toEqual([16]);
+  },
+);
+
+it.each(["both members match","different first member","different second member"] as const)(
+  "redirects a real poll only when both record members match (%s)", variant=>{
+    const fixture=proto({numParams:3,maxStackSize:6,constants:[
+      {kind:"string",value:"flag"}, {kind:"string",value:"tag"},
+      {kind:"string",value:"position"}, {kind:"number",value:1},
+    ],instructions:[
+      abc(Opcode.GETTABLE,3,1,2),
+      abc(Opcode.GETTABLEKS,4,3),0,
+      abc(Opcode.GETTABLEKS,5,3),1,
+      ad(Opcode.JUMPIFNOT,4,14),abc(Opcode.NOP),                  // 5 -> 20
+      abc(Opcode.ADDK,2,2,3),
+      ad(Opcode.JUMPIF,5,3),                                    // 8 -> 12
+      abc(Opcode.SETTABLEKS,2,0),2,
+      ad(Opcode.JUMPBACK,0,-12),                                 // 11 -> 0
+      abc(Opcode.SETTABLEKS,2,0),2,
+      abc(Opcode.GETTABLE,3,1,2),
+      abc(Opcode.GETTABLEKS,4,3),variant==="different first member"?1:0,
+      abc(Opcode.GETTABLEKS,5,3),variant==="different second member"?0:1,
+      ad(Opcode.JUMP,0,-15),                                    // 19 -> 5
+      abc(Opcode.RETURN,2,2),
+    ]});
+    const before=decode(fixture).module.prototypes[0]!;
+    const after=shareCopyOfLoopRefresh(before);
+    if(variant!=="both members match"){expect(after).toBe(before);return;}
+    expect(after.instructions.find(i=>i.pc===11)).toMatchObject({opcode:Opcode.JUMPBACK,jumpTarget:14});
+    expect([...before.code].flatMap((word,pc)=>word===after.code[pc]?[]:[pc])).toEqual([11]);
+  });
+
+it.each(["same index","different index"] as const)(
+  "retains the poll while redirecting a copied single record lookup (%s)", variant=>{
+    const fixture=proto({numParams:3,maxStackSize:5,constants:[
+      {kind:"string",value:"position"},{kind:"number",value:1},
+    ],instructions:[
+      abc(Opcode.GETTABLE,3,1,2),
+      ad(Opcode.JUMPXEQKNIL,3,10),0,                         // 1 -> 12
+      abc(Opcode.ADDK,2,2,1),
+      ad(Opcode.JUMPIF,3,3),                                // 4 -> 8
+      abc(Opcode.SETTABLEKS,2,0),0,
+      ad(Opcode.JUMPBACK,0,-8),                             // 7 -> 0
+      abc(Opcode.SETTABLEKS,2,0),0,
+      abc(Opcode.GETTABLE,3,1,variant==="different index"?4:2),
+      ad(Opcode.JUMP,0,-11),                                // 11 -> 1
+      abc(Opcode.RETURN,2,2),
+    ]});
+    const before=decode(fixture).module.prototypes[0]!;
+    const after=shareCopyOfLoopRefresh(before);
+    if(variant!=="same index"){expect(after).toBe(before);return;}
+    expect(after.instructions.find(i=>i.pc===7)).toMatchObject({opcode:Opcode.JUMPBACK,jumpTarget:10});
+  },
+);
+
+it.each(["same shared refresh","different incoming write","different lookup"] as const)(
+  "redirects a poll after the same state write on multiple predecessors (%s)", variant=>{
+    const fixture=proto({numParams:4,maxStackSize:6,constants:[
+      {kind:"string",value:"position"},{kind:"number",value:1},{kind:"string",value:"other"},
+    ],instructions:[
+      abc(Opcode.GETTABLE,4,1,2),
+      ad(Opcode.JUMPXEQKNIL,4,15),0,                   // 1 -> 17
+      abc(Opcode.ADDK,2,2,1),
+      ad(Opcode.JUMPIF,4,4),                         // 4 -> 9
+      ad(Opcode.JUMPIF,3,6),                         // 5 -> 12
+      abc(Opcode.SETTABLEKS,2,0),0,
+      ad(Opcode.JUMPBACK,0,-9),                      // 8 -> 0
+      abc(Opcode.SETTABLEKS,2,0),0,
+      ad(Opcode.JUMP,0,3),                           // 11 -> 15
+      abc(Opcode.SETTABLEKS,2,0),variant==="different incoming write"?2:0,
+      ad(Opcode.JUMP,0,0),                           // 14 -> 15
+      abc(Opcode.GETTABLE,4,1,variant==="different lookup"?3:2),
+      ad(Opcode.JUMP,0,-16),                         // 16 -> 1
+      abc(Opcode.RETURN,2,2),
+    ]});
+    const before=decode(fixture).module.prototypes[0]!;
+    const after=shareCopyOfLoopRefresh(before);
+    if(variant!=="same shared refresh"){expect(after).toBe(before);return;}
+    expect(after.instructions.find(i=>i.pc===8)).toMatchObject({opcode:Opcode.JUMPBACK,jumpTarget:15});
+    expect([...before.code].flatMap((word,pc)=>word===after.code[pc]?[]:[pc])).toEqual([8]);
+    const vm=process.env.LUVEX_NATIVE_LUAU;
+    if(!vm)return;
+    const src=sourceOf(proto({children:[fixture],instructions:[
+      ad(Opcode.NEWCLOSURE,0,0),abc(Opcode.RETURN,0,2),
+    ]}));
+    const dir=mkdtempSync(join(tmpdir(),"luvex-shared-ip-refresh-"));
+    try{
+      const path=join(dir,"dispatcher.luau");
+      writeFileSync(path,`local run=assert(loadstring(${JSON.stringify(src)}))()
+for _, flag in ipairs({false,true}) do
+  local current=1
+  local state=setmetatable({}, {__newindex=function(_,key,value) print(key,value);current=value end})
+  local entries=setmetatable({}, {__index=function(_,index)
+    print("read",index,current)
+    if index<3 then return index==1 end
+  end})
+  print(run(state,entries,1,flag))
+end
+`);
+      expect(execFileSync(vm,[path],{encoding:"utf8",timeout:5000})).toBe(
+        "read\t1\t1\nposition\t2\nread\t2\t2\nposition\t3\nread\t3\t3\n3\n".repeat(2),
+      );
+    }finally{rmSync(dir,{recursive:true,force:true});}
   },
 );

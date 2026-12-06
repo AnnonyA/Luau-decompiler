@@ -117,3 +117,26 @@ it.each(["same exit","different exit callback","different exit arity"] as const)
     expect(after.instructions.find(i=>i.pc===labels.get("exit"))).toMatchObject({
       opcode:Opcode.JUMP,jumpTarget:labels.get("exit")!+1});
   });
+
+it.each(["same","different field","scratch returned"] as const)(
+  "shares a two-word lookup before a continuing native step (%s)", variant=>{
+    const before=decode(proto({numParams:3,maxStackSize:9,constants:[
+      ...strings("field","other"),{kind:"number",value:1}],
+      instructions:[
+        ad(Opcode.LOADN,3,3),ad(Opcode.LOADN,5,1),ad(Opcode.LOADN,4,1),
+        ad(Opcode.FORNPREP,3,10),                    // 3 -> 14
+        abc(Opcode.GETTABLEKS,8,1),variant==="different field"?1:0,
+        abc(Opcode.MOVE,6,8),abc(Opcode.SUBK,7,5,2),
+        ad(Opcode.JUMP,0,3),                         // 8 -> 12
+        abc(Opcode.GETTABLEKS,6,1),0,
+        abc(Opcode.SUBK,7,5,2),
+        abc(Opcode.SETTABLE,6,2,7),
+        ad(Opcode.FORNLOOP,3,-5),                     // 13 -> 9
+        abc(Opcode.RETURN,variant==="scratch returned"?8:2,2),
+      ]})).module.prototypes[0]!;
+    const after=shareNumericFirstEntryPackets(before);
+    if(variant!=="same"){expect(after).toBe(before);return;}
+    expect(after.instructions.find(i=>i.pc===4)).toMatchObject({opcode:Opcode.JUMP,jumpTarget:9});
+    expect(after.instructions.find(i=>i.pc===5)?.opcode).toBe(Opcode.NOP);
+    expect(after.instructions.find(i=>i.pc===6)?.originalPc).toBe(6);
+  });

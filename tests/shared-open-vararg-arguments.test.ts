@@ -1,7 +1,11 @@
+import {execFileSync} from "node:child_process";
+import {mkdtempSync, rmSync, writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import {expect, it} from "vitest";
 import {buildControlFlowGraph} from "../src/cfg/ControlFlowGraph.ts";
-import {factorCompleteOpenArgumentEntries, normalizeControlFlow} from "../src/decode/NormalizeControlFlow.ts";
-import {abc, ad, CaptureType, decode, importConst, Opcode, proto, ret, strings} from "./helpers.ts";
+import {factorCompleteOpenArgumentEntries, factorOpenArgumentEntries, normalizeControlFlow} from "../src/decode/NormalizeControlFlow.ts";
+import {abc, ad, CaptureType, decode, importConst, Opcode, proto, ret, sourceOf, strings} from "./helpers.ts";
 
 it.each(["same", "different callee", "different first argument", "fixed pack", "poll"] as const)(
  "shares only the exact looked-up callee and open argument packet (%s)", variant=>{
@@ -97,5 +101,45 @@ it.each(["same lookup", "different lookup"] as const)(
     expect(result.instructions.find(i => i.pc === 2)?.jumpTarget).toBe(shared ? 16 : undefined);
     expect(result.instructions.find(i => i.pc === 9)?.jumpTarget).toBe(16);
     expect(result.instructions.find(i => i.pc === 16)?.opcode).toBe(Opcode.GETGLOBAL);
+  },
+);
+
+it.each(["same producer","fixed results","interrupted edge"] as const)(
+  "keeps two nested call result lists open through distinct argument setup (%s)", variant => {
+    const fixture=proto({numParams:3, maxStackSize:7,instructions:[
+      abc(Opcode.MOVE,3,1),                                         // producer
+      ad(Opcode.JUMPIFNOT,0,3),                                     // 1 -> 5
+      ad(Opcode.LOADN,4,0),                                         // producer may return nothing
+      abc(Opcode.CALL,3,2,0),
+      ad(variant==="interrupted edge"?Opcode.JUMPBACK:Opcode.JUMP,0,2), // 4 -> 7
+      ad(Opcode.LOADN,4,2),                                         // producer may return nil, 2
+      abc(Opcode.CALL,3,2,variant==="fixed results"?2:0),
+      abc(Opcode.CALL,2,0,0),
+      abc(Opcode.RETURN,2,0),
+    ]});
+    const {module}=decode(fixture);
+    const before=module.prototypes[module.mainProtoId]!;
+    const after=factorOpenArgumentEntries(before);
+    if(variant!=="same producer"){expect(after).toBe(before);return;}
+    expect(after.instructions.find(i=>i.pc===3)).toMatchObject({opcode:Opcode.JUMP,jumpTarget:6});
+    const vm=process.env.LUVEX_NATIVE_LUAU;
+    if(!vm)return;
+    const src=sourceOf(proto({children:[fixture],instructions:[
+      ad(Opcode.NEWCLOSURE,0,0),abc(Opcode.RETURN,0,2),
+    ]}));
+    const dir=mkdtempSync(join(tmpdir(),"luvex-paired-open-"));
+    try{
+      const file=join(dir,"open.luau");
+      writeFileSync(file,`local run=assert(loadstring(${JSON.stringify(src)}))()
+local function producer(n)
+  print("prods",n)
+  if n>0 then return nil,n end
+end
+local function consumer(...) return select("#",...),... end
+print(run(true,producer,consumer))
+print(run(false,producer,consumer))
+`);
+      expect(execFileSync(vm,[file],{encoding:"utf8",timeout:5000})).toBe("prods\t0\n0\nprods\t2\n2\tnil\t2\n");
+    }finally{rmSync(dir,{recursive:true,force:true});}
   },
 );

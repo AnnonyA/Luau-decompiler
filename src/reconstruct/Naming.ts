@@ -34,15 +34,27 @@ export function isReservedKeyword(name: string): boolean {
 
 const GENERIC_FALLBACKS = ["value", "result", "item", "entry", "state", "data", "count", "index", "key"];
 
+type NameChange =
+  | { name: string; suffix?: { base: string; previous: number | undefined } }
+  | { declaration: string };
+
 export class NameAllocator {
   private readonly used = new Set<string>();
+  private readonly changes: NameChange[] = [];
   private readonly reserved: ReadonlySet<string>;
   private readonly symbols?: NameAllocator;
   private readonly captures = new Set<string>();
   private readonly nextSuffix = new Map<string, number>();
   private readonly preferredNames: ReadonlySet<string>;
   /** Generated names of bindings whose register use proves a declared local. */
-  readonly declaredLocals = new Set<string>();
+  private readonly declarations = new Set<string>();
+  get declaredLocals(): ReadonlySet<string> { return this.declarations; }
+
+  markDeclared(name: string): void {
+    if (this.declarations.has(name)) return;
+    this.declarations.add(name);
+    this.changes.push({ declaration: name });
+  }
   /** Suffixed name -> the name that was asked for. */
   readonly stems = new Map<string, string>();
 
@@ -74,6 +86,7 @@ export class NameAllocator {
     if (!this.symbols) return this.take(name);
     const symbol = this.symbols.take(name, candidate => !this.isUsed(candidate) && !this.preferredNames.has(candidate));
     this.used.add(symbol);
+    this.changes.push({ name: symbol });
     const stem = this.symbols.stems.get(symbol);
     if (stem) this.stems.set(symbol, stem);
     return symbol;
@@ -89,6 +102,7 @@ export class NameAllocator {
     const base = sanitizeIdentifier(preferred);
     if (!this.isUsed(base) && accept(base)) {
       this.used.add(base);
+      this.changes.push({ name: base });
       return base;
     }
     let suffix = this.nextSuffix.get(base) ?? 2;
@@ -96,6 +110,7 @@ export class NameAllocator {
       suffix += 1;
     }
     const next = `${base}${suffix}`;
+    this.changes.push({ name: next, suffix: { base, previous: this.nextSuffix.get(base) } });
     this.nextSuffix.set(base, suffix + 1);
     this.used.add(next);
     this.stems.set(next, base);
@@ -130,6 +145,7 @@ export class NameAllocator {
 
   restore(snapshot: ReturnType<NameAllocator["snapshot"]>): void {
     if (this.symbols && snapshot.symbols) {
+      this.symbols.changes.length = 0;
       this.symbols.used.clear();
       this.symbols.stems.clear();
       this.symbols.nextSuffix.clear();
@@ -137,6 +153,7 @@ export class NameAllocator {
       for (const [name, stem] of snapshot.symbols.stems) this.symbols.stems.set(name, stem);
       for (const [name, suffix] of snapshot.symbols.nextSuffix) this.symbols.nextSuffix.set(name, suffix);
     }
+    this.changes.length = 0;
     this.used.clear();
     // A rollback can release earlier suffixes; a cached cursor is no longer
     // valid. Capture reservations and module names outlive every speculation.
@@ -145,8 +162,36 @@ export class NameAllocator {
     for (const name of snapshot.used) this.used.add(name);
     this.stems.clear();
     for (const [name, stem] of snapshot.stems) this.stems.set(name, stem);
-    this.declaredLocals.clear();
-    for (const name of snapshot.declaredLocals) this.declaredLocals.add(name);
+    this.declarations.clear();
+    for (const name of snapshot.declaredLocals) this.declarations.add(name);
+  }
+
+  /** Reconstruction probes rewind to an ancestor checkpoint, sometimes
+   * repeatedly. Capture reservations outlive speculation as before. */
+  checkpoint() {
+    return { local: this.changes.length, shared: this.symbols?.changes.length };
+  }
+
+  restoreCheckpoint(snapshot: ReturnType<NameAllocator["checkpoint"]>): void {
+    if (snapshot.shared !== undefined) this.symbols?.rewind(snapshot.shared);
+    this.rewind(snapshot.local);
+  }
+
+  private rewind(cursor: number): void {
+    while (this.changes.length > cursor) {
+      const change = this.changes.pop()!;
+      if ("declaration" in change) {
+        this.declarations.delete(change.declaration);
+        continue;
+      }
+      this.used.delete(change.name);
+      this.stems.delete(change.name);
+      if (change.suffix) {
+        const { base, previous } = change.suffix;
+        if (previous === undefined) this.nextSuffix.delete(base);
+        else this.nextSuffix.set(base, previous);
+      }
+    }
   }
 }
 

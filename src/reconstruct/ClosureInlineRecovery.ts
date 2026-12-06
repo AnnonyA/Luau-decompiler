@@ -34,18 +34,18 @@ interface Site { fn: FunctionExpression; captures: LexicalBinding[] }
  * 9d7748a4f324213a18cb8283fa2a77c330225fa0. Independently implemented.
  */
 export function recoverClosureFactories(input: Chunk, module: BytecodeModule): ClosureFactoryRecovery {
-  const ast = cloneAst(input);
   const diagnostics: Diagnostic[] = [];
+  // Forcing O2 cannot preserve a capture-free NEW. This bytecode-only
+  // rejection emits no diagnostics, so don't clone or resolve the AST first.
+  if (module.prototypes.some(p => p.instructions.some(i => i.opcode === Opcode.NEWCLOSURE &&
+    module.prototypes[p.childProtoIds[i.d] ?? -1]?.numUpvalues === 0))) {
+    return {ast: input, requiresOptimization2: false, diagnostics};
+  }
+  const ast = cloneAst(input);
   const analysis = analyzeBindings(ast.body);
   // Direct uses of these globals disable inlining throughout the module.
   // An aliased _G field is deliberately not treated as the direct builtin.
   if (analysis.globals.has('getfenv') || analysis.globals.has('setfenv'))
-    return {ast, requiresOptimization2: false, diagnostics};
-  // Forcing O2 must not turn an original capture-free NEW into DUP. Ordinary
-  // official optimized input does not mix this with the lineage accepted here;
-  // hand-written bytecode and constant-pool overflow can, so refuse it.
-  if (module.prototypes.some(p => p.instructions.some(i => i.opcode === Opcode.NEWCLOSURE &&
-    module.prototypes[p.childProtoIds[i.d] ?? -1]?.numUpvalues === 0)))
     return {ast, requiresOptimization2: false, diagnostics};
 
   const byRead = new Map<object, LexicalBinding>();

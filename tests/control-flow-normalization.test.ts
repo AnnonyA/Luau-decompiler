@@ -332,3 +332,19 @@ it.each(["same primitive values", "unknown operand"] as const)(
     expect(p.instructions.some(i => i.opcode === Opcode.DIV)).toBe(true);
   },
 );
+
+it("does not cache an earlier graph across normalization calls",()=>{
+ const words=(branch:number)=>[ad(Opcode.JUMPIF,0,branch),ad(Opcode.LOADN,1,5),
+  abc(Opcode.RETURN,1,2,0),ad(Opcode.LOADN,1,11),abc(Opcode.RETURN,1,2,0)];
+ const decoded=(branch:number)=>decode(proto({numParams:1,instructions:words(branch)})).module;
+ const original=decoded(2), replacement=decoded(1);
+ const source=original.prototypes[original.mainProtoId]!, fresh=replacement.prototypes[replacement.mainProtoId]!;
+ const before=normalizeControlFlow(original).prototypes[original.mainProtoId]!.code.slice();
+ source.code=fresh.code;
+ source.instructions=fresh.instructions;
+ const after=normalizeControlFlow(original).prototypes[original.mainProtoId]!;
+ const reference=normalizeControlFlow(replacement).prototypes[replacement.mainProtoId]!;
+ expect(after.code).toEqual(reference.code);
+ expect(after.instructions).toEqual(reference.instructions);
+ expect(before).not.toEqual(after.code);
+});

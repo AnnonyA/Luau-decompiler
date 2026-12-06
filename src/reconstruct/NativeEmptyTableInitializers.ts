@@ -22,6 +22,7 @@ function primitive(p:Prototype,i:DecodedInstruction):unknown {
  * reserved record template or same-line syntax is not this source shape. */
 export function recoverNativeEmptyTableInitializers(ast:Chunk,raw:BytecodeModule,protectedInitializers?:ReadonlySet<Statement>):Chunk {
   const {bindings}=analyzeBindings(ast.body);
+  const indices=new WeakMap<Prototype,Map<number,number>>();
   for(const b of bindings){
     const decl=b.declaration;
     if(decl.kind!=="local"||protectedInitializers?.has(decl)||decl.names.length!==1||decl.values.length!==1||b.declarationIndex!==0||
@@ -30,7 +31,14 @@ export function recoverNativeEmptyTableInitializers(ast:Chunk,raw:BytecodeModule
     if(t?.kind!=="table"||!t.nativeTableSite||!t.fields.length||t.fields.length>8||t.templateKeys)continue;
     const site=t.nativeTableSite,p=raw.prototypes[site.ownerProtoId];
     if(!p?.lineInfo)continue;
-    const code=p.instructions,at=code.findIndex(i=>i.pc===site.pc),alloc=code[at];
+    const code=p.instructions;
+    let byPc=indices.get(p);
+    if(!byPc){
+      byPc=new Map();
+      for(const [index,op] of code.entries())if(!byPc.has(op.pc))byPc.set(op.pc,index);
+      indices.set(p,byPc);
+    }
+    const at=byPc.get(site.pc)??-1,alloc=code[at];
     if(alloc?.opcode!==Opcode.NEWTABLE||alloc.a!==site.register||alloc.b!==0||alloc.aux!==0)continue;
     const block=b.scope.statements,offset=block.indexOf(decl);
     if(offset<0)continue;
