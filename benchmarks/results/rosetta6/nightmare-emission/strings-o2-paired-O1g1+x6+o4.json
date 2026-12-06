@@ -1,0 +1,42 @@
+{
+  "generator": "typed-v3",
+  "cases": 5,
+  "profiles": [
+    "O1g1+x6+o4"
+  ],
+  "totals": {
+    "base": {
+      "pass": 5
+    },
+    "candidate": {
+      "pass": 5
+    }
+  },
+  "by_profile": {},
+  "failures": {},
+  "quality": {
+    "round_trips": 5,
+    "by_decompiler": {
+      "base": {
+        "round_trips": 5,
+        "similarity": 67.28967666625977,
+        "size": 1.2776072493598885,
+        "locals": 1.287402866148542,
+        "nesting": -1.8,
+        "endless": 9,
+        "cpu_ms_median": 1835.7839999999999,
+        "cpu_ms_total": 9508.481
+      },
+      "candidate": {
+        "round_trips": 5,
+        "similarity": 67.28967666625977,
+        "size": 1.2776072493598885,
+        "locals": 1.287402866148542,
+        "nesting": -1.8,
+        "endless": 9,
+        "cpu_ms_median": 1834.185,
+        "cpu_ms_total": 9361.505
+      }
+    }
+  }
+}

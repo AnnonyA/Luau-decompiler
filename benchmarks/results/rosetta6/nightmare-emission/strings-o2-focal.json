@@ -1,0 +1,30 @@
+{
+  "generator": "typed-v3",
+  "cases": 1,
+  "profiles": [
+    "O2g2+x7+o4"
+  ],
+  "totals": {
+    "base": {
+      "mismatch": 1
+    },
+    "candidate": {
+      "pass": 1
+    }
+  },
+  "by_profile": {
+    "base": {
+      "O2g2+x7+o4": 1
+    }
+  },
+  "failures": {
+    "base": [
+      {
+        "case": "strings",
+        "profile": "O2g2+x7+o4",
+        "kind": "mismatch",
+        "detail": "line 8: want `x1-12-23-3\t3\t9\t0\t1\t2` got `x\t3\t9\t0\t1\t2`"
+      }
+    ]
+  }
+}

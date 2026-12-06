@@ -1,0 +1,58 @@
+{
+  "generator": "typed-v3",
+  "cases": 10,
+  "profiles": [
+    "O2g2+x7+o4"
+  ],
+  "totals": {
+    "base": {
+      "pass": 9,
+      "mismatch": 1
+    },
+    "candidate": {
+      "pass": 10
+    }
+  },
+  "by_profile": {
+    "base": {
+      "O2g2+x7+o4": 1
+    }
+  },
+  "failures": {
+    "base": [
+      {
+        "case": "strings",
+        "profile": "O2g2+x7+o4",
+        "kind": "mismatch",
+        "detail": "line 8: want `x1-12-23-3\t3\t9\t0\t1\t2` got `x\t3\t9\t0\t1\t2`"
+      }
+    ]
+  },
+  "quality": {
+    "round_trips": 9,
+    "by_decompiler": {
+      "base": {
+        "round_trips": 9,
+        "similarity": 40.34688125054042,
+        "size": 3.015783061228956,
+        "locals": 2.1209284341131016,
+        "nesting": 1.2222222222222223,
+        "endless": 18,
+        "names": 18.663594470046082,
+        "cpu_ms_median": 3289.516,
+        "cpu_ms_total": 33008.416
+      },
+      "candidate": {
+        "round_trips": 9,
+        "similarity": 40.34688125054042,
+        "size": 3.015783061228956,
+        "locals": 2.1209284341131016,
+        "nesting": 1.2222222222222223,
+        "endless": 18,
+        "names": 18.663594470046082,
+        "cpu_ms_median": 3227.3469999999998,
+        "cpu_ms_total": 32161.015000000003
+      }
+    }
+  }
+}
