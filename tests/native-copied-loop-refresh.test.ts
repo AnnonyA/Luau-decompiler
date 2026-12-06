@@ -163,3 +163,60 @@ end
     }finally{rmSync(dir,{recursive:true,force:true});}
   },
 );
+
+it.each(["same member", "different member"] as const)(
+  "shares a record refresh with one exact member read and preserves effect order (%s)", variant => {
+    const fixture = proto({numParams: 4, maxStackSize: 6, constants: [
+      {kind: "string", value: "active"}, {kind: "string", value: "other"},
+      {kind: "string", value: "position"}, {kind: "number", value: 1},
+    ], instructions: [
+      abc(Opcode.GETTABLE, 4, 1, 2),                     // 0
+      abc(Opcode.GETTABLEKS, 5, 4), 0,                   // 1
+      ad(Opcode.JUMPIFNOT, 5, 12),                       // 3 -> 16
+      abc(Opcode.ADDK, 2, 2, 3),                        // 4
+      ad(Opcode.JUMPIFNOT, 3, 3),                        // 5 -> 9
+      abc(Opcode.SETTABLEKS, 2, 0), 2,                   // 6
+      ad(Opcode.JUMPBACK, 0, -9),                        // 8 -> 0
+      abc(Opcode.SETTABLEKS, 2, 0), 2,                   // 9
+      abc(Opcode.GETTABLE, 4, 1, 2),                     // 11
+      abc(Opcode.GETTABLEKS, 5, 4), variant === "different member" ? 1 : 0,
+      ad(Opcode.JUMP, 0, -12),                           // 14 -> 3
+      abc(Opcode.NOP),
+      abc(Opcode.RETURN, 2, 2),
+    ]});
+    const before = decode(fixture).module.prototypes[0]!;
+    const after = shareCopyOfLoopRefresh(before);
+    if (variant === "different member") { expect(after).toBe(before); return; }
+    expect(after.instructions.find(i => i.pc === 8))
+      .toMatchObject({opcode: Opcode.JUMPBACK, jumpTarget: 11});
+    expect([...before.code].flatMap((word, pc) => word === after.code[pc] ? [] : [pc]))
+      .toEqual([8]);
+    const vm = process.env.LUVEX_NATIVE_LUAU;
+    if (!vm) return;
+    const src = sourceOf(proto({children: [fixture], instructions: [
+      ad(Opcode.NEWCLOSURE, 0, 0), abc(Opcode.RETURN, 0, 2),
+    ]}));
+    const dir = mkdtempSync(join(tmpdir(), "luvex-single-field-refresh-"));
+    try {
+      const path = join(dir, "refresh.luau");
+      writeFileSync(path, `local run=assert(loadstring(${JSON.stringify(src)}))()
+for _, poll in ipairs({false, true}) do
+  local position = 1
+  local state = setmetatable({}, {__newindex = function(_, k, value)
+    print(k, value); position = value
+  end})
+  local entries = setmetatable({}, {__index = function(_, index)
+    print("read", index, position)
+    return setmetatable({}, {__index = function(_, key) print(key, index); return index < 3 end})
+  end})
+  print(run(state, entries, 1, poll))
+end
+`);
+      expect(execFileSync(vm, [path], {encoding: "utf8", timeout: 5000})).toBe(
+        "read\t1\t1\nactive\t1\nposition\t2\nread\t2\t2\nactive\t2\nposition\t3\nread\t3\t3\nactive\t3\n3\n".repeat(2),
+      );
+    } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
+  },
+);
