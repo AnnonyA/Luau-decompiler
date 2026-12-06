@@ -80,7 +80,7 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
   };
   // Copied exits can lead through a large constructor. Keep only the most
   // recent branch fact there instead of enumerating all prior guard choices.
-  const noRead=(from:number,slot:number,correlate:boolean,keepLast=false)=>{
+  const noRead=(from:number,slot:number,correlate:boolean,keepLast=false,trackScalar=false)=>{
     const budget=keepLast ? Math.min(8192,ops.length*4) : 180;
     const todo:Array<[number,Map<number,boolean>]>=[[from,new Map()]],seen=new Set<string>();
     for(let k=0;k<todo.length;k++){
@@ -111,6 +111,14 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
       }
       const stable=new Map(known);
       for(const r of i.defs)stable.delete(r);
+      if (trackScalar && !refs.has(i.a)) {
+        // An unreachable scratch read can sit behind a constant guard
+        // copied through MOVE. Follow the value, not the register name.
+        const k = i.opcode === Opcode.LOADK ? proto.constants[i.constantIndex ?? -1] : undefined;
+        const truth = i.opcode === Opcode.MOVE && !refs.has(i.b) ? known.get(i.b) :
+          i.opcode === Opcode.LOADNIL || k?.kind === "nil" ? false : undefined;
+        if (truth !== undefined) stable.set(i.a, truth);
+      }
       if(keepLast&&(i.call||i.opcode===Opcode.GETVARARGS||isFastCall(i.opcode)))stable.clear();
       else if(i.call?.resultCount==="multret"||i.opcode===Opcode.GETVARARGS&&i.b===0){
         for(const r of stable.keys())if(r>=i.a)stable.delete(r);
@@ -243,7 +251,7 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
     const dead=new Map<string,boolean>();
     const isDead=(pc:number,reg:number)=>{
       const key=pc+":"+reg;
-      if(!dead.has(key))dead.set(key,noRead(pc,reg,true,true));
+      if(!dead.has(key))dead.set(key,noRead(pc,reg,true,true,copiedContinuation&&nativeTruthySlot!==undefined));
       return dead.get(key);
     };
     for(let k=0;k<work.length;k++){
@@ -588,7 +596,9 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
     let copiedCall=nativeControlGuard || exactFill || sharedMethod || nativeMethodEntry;
     if(!copiedCall&&signed===undefined){
       if(copiedExit||prepBlock===undefined||pinned.has(prep.pc)||!dom.dominates(prepBlock,latchBlock)||
-        !proveCopiedEntry(cold,hot)&&!proveCopiedEntry(cold,hot,"calls")&&!proveCopiedEntry(cold,hot,"copied-continuation"))continue;
+        !proveCopiedEntry(cold,hot)&&!proveCopiedEntry(cold,hot,"calls")&&
+        !proveCopiedEntry(cold,hot,"copied-continuation",prep.a+2)&&
+        !proveCopiedEntry(cold,hot,"copied-type-frontier",prep.a+2))continue;
       copiedCall=true;
     }else if(!copiedCall&&signed!==undefined&&signed>0&&!copiedExit){
       const close=ops[index.get(latch.pc)!-1];

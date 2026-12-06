@@ -527,7 +527,7 @@ end
   },
 );
 
-it.each(["same type frontier","different comparison","different fallback","same copied exit","different copied exit"] as const)(
+it.each(["same type frontier","different comparison","different fallback","same copied exit","different copied exit","runtime step","runtime step different comparison"] as const)(
   "rejoins a copied typed input without dropping the concatenation loop (%s)", variant=>{
     const words:number[]=[];
     const labels=new Map<string,number>(), patches:Array<[number,Opcode,number,string]>=[];
@@ -536,20 +536,21 @@ it.each(["same type frontier","different comparison","different fallback","same 
       patches.push([words.length,opcode,a,to]);words.push(0);
       if(aux!==undefined)words.push(aux);
     };
+    const dynamicStep=variant==="runtime step"||variant==="runtime step different comparison";
     const copiedExit=variant==="same copied exit"||variant==="different copied exit";
     const packet=(hot:boolean)=>{
       const other=hot&&variant==="different fallback";
       words.push(abc(Opcode.GETTABLE,7,1,5),abc(Opcode.FASTCALL1,40,7,3),
         abc(Opcode.MOVE,9,7),ad(Opcode.GETIMPORT,8,other?3:2),other?0x40100000:0x40000000,
         abc(Opcode.CALL,8,2,2));
-      jump(Opcode.JUMPXEQKS,8,"concat",0x80000000|(hot&&variant==="different comparison"?5:4));
+      jump(Opcode.JUMPXEQKS,8,"concat",0x80000000|(hot&&(variant==="different comparison"||variant==="runtime step different comparison")?5:4));
       words.push(ad(Opcode.LOADN,9,1),abc(Opcode.MOD,8,7,9),ad(Opcode.LOADN,9,0));
       if(copiedExit) {
         jump(Opcode.JUMPIFNOTEQ,8,"step",9);
         jump(Opcode.JUMP,0,"concat");
       } else jump(Opcode.JUMP,0,"test");
     };
-    words.push(abc(Opcode.MOVE,3,2),ad(Opcode.LOADN,5,1),ad(Opcode.LOADN,4,1));
+    words.push(abc(Opcode.MOVE,3,2),ad(Opcode.LOADN,5,1),dynamicStep?abc(Opcode.MOVE,4,4):ad(Opcode.LOADN,4,1));
     jump(Opcode.FORNPREP,3,"exit");
     label("cold");jump(Opcode.JUMPIF,0,"hot");packet(false);
     label("hot");packet(true);
@@ -568,7 +569,7 @@ it.each(["same type frontier","different comparison","different fallback","same 
     ],instructions:words});
     const before=decode(body).module.prototypes[0]!;
     const after=shareNumericFirstEntryPackets(before);
-    if(variant!=="same type frontier"&&variant!=="same copied exit"){expect(after).toBe(before);return;}
+    if(variant!=="same type frontier"&&variant!=="same copied exit"&&variant!=="runtime step"){expect(after).toBe(before);return;}
     expect(after.instructions.find(i=>i.pc===labels.get("cold")))
       .toMatchObject({opcode:Opcode.JUMP,jumpTarget:labels.get("hot")});
     const vm=process.env.LUVEX_NATIVE_LUAU;
@@ -582,8 +583,8 @@ it.each(["same type frontier","different comparison","different fallback","same 
       writeFileSync(file,`local run=assert(loadstring(${JSON.stringify(src)}))()
 for _, gate in ipairs({true,false}) do
   local values=setmetatable({}, {__index=function(_, i) print("read",i);if i==1 then return "a" elseif i==2 then return 2 else return 3.5 end end})
-  print(run(gate,values,0,nil,nil,nil,"prefix"))
-  print(run(gate,values,3,nil,nil,nil,"prefix"))
+  print(run(gate,values,0,nil,1,nil,"prefix"))
+  print(run(gate,values,3,nil,1,nil,"prefix"))
 end
 `);
       expect(execFileSync(vm,[file],{encoding:"utf8",timeout:5000})).toBe(
@@ -789,7 +790,7 @@ end
   },
 );
 
-it.each(["same member", "different member", "different exit"] as const)(
+it.each(["same member", "different member", "different exit", "nil guard", "live scratch"] as const)(
   "shares a copied capture-fill entry without moving reads or combining distinct exits (%s)", variant => {
     const words: number[] = [], labels = new Map<string, number>();
     const patches: Array<[number, Opcode, number, string]> = [];
@@ -819,15 +820,21 @@ it.each(["same member", "different member", "different exit"] as const)(
     label("empty");
     words.push(abc(Opcode.ADD, 8, 6, variant === "different exit" ? 0 : 6));
     label("exhausted");
+    if (variant === "nil guard" || variant === "live scratch") {
+      words.push(ad(Opcode.LOADK, 8, variant === "nil guard" ? 3 : 4), abc(Opcode.MOVE, 7, 8));
+      jump(Opcode.JUMPIFNOT, 7, "return");
+      words.push(abc(Opcode.SETTABLEN, 11, 2, 3));
+    }
+    label("return");
     words.push(abc(Opcode.RETURN, 2, 2));
     for (const [pc, o, a, to] of patches) words[pc] = ad(o, a, labels.get(to)! - pc - 1);
     const fixture = proto({numParams: 3, maxStackSize: 12, constants: [
       {kind: "number", value: 1}, {kind: "string", value: "read"},
-      {kind: "string", value: "other"},
+      {kind: "string", value: "other"}, {kind: "nil"}, {kind: "boolean", value: true},
     ], instructions: words});
     const before = decode(fixture).module.prototypes[0]!;
     const after = shareNumericFirstEntryPackets(before);
-    if (variant !== "same member") { expect(after).toBe(before); return; }
+    if (variant !== "same member" && variant !== "nil guard") { expect(after).toBe(before); return; }
     expect(after.instructions.find(i => i.pc === labels.get("cold")))
       .toMatchObject({opcode: Opcode.JUMP, jumpTarget: labels.get("hot")});
     const vm = process.env.LUVEX_NATIVE_LUAU;
