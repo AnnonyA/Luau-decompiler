@@ -527,7 +527,7 @@ end
   },
 );
 
-it.each(["same type frontier","different comparison","different fallback"] as const)(
+it.each(["same type frontier","different comparison","different fallback","same copied exit","different copied exit"] as const)(
   "rejoins a copied typed input without dropping the concatenation loop (%s)", variant=>{
     const words:number[]=[];
     const labels=new Map<string,number>(), patches:Array<[number,Opcode,number,string]>=[];
@@ -536,6 +536,7 @@ it.each(["same type frontier","different comparison","different fallback"] as co
       patches.push([words.length,opcode,a,to]);words.push(0);
       if(aux!==undefined)words.push(aux);
     };
+    const copiedExit=variant==="same copied exit"||variant==="different copied exit";
     const packet=(hot:boolean)=>{
       const other=hot&&variant==="different fallback";
       words.push(abc(Opcode.GETTABLE,7,1,5),abc(Opcode.FASTCALL1,40,7,3),
@@ -543,16 +544,22 @@ it.each(["same type frontier","different comparison","different fallback"] as co
         abc(Opcode.CALL,8,2,2));
       jump(Opcode.JUMPXEQKS,8,"concat",0x80000000|(hot&&variant==="different comparison"?5:4));
       words.push(ad(Opcode.LOADN,9,1),abc(Opcode.MOD,8,7,9),ad(Opcode.LOADN,9,0));
-      jump(Opcode.JUMP,0,"test");
+      if(copiedExit) {
+        jump(Opcode.JUMPIFNOTEQ,8,"step",9);
+        jump(Opcode.JUMP,0,"concat");
+      } else jump(Opcode.JUMP,0,"test");
     };
     words.push(abc(Opcode.MOVE,3,2),ad(Opcode.LOADN,5,1),ad(Opcode.LOADN,4,1));
     jump(Opcode.FORNPREP,3,"exit");
     label("cold");jump(Opcode.JUMPIF,0,"hot");packet(false);
     label("hot");packet(true);
-    label("test");jump(Opcode.JUMPIFNOTEQ,8,"step",9);
+    if(!copiedExit){label("test");jump(Opcode.JUMPIFNOTEQ,8,"step",9);}
     label("concat");words.push(abc(Opcode.MOVE,9,6),abc(Opcode.MOVE,10,7),abc(Opcode.CONCAT,6,9,10));
     label("step");jump(Opcode.FORNLOOP,3,"hot");
-    label("exit");words.push(abc(Opcode.RETURN,6,2));
+    if(copiedExit){words.push(ad(Opcode.LOADN,7,4));jump(Opcode.JUMP,0,"done");}
+    label("exit");
+    if(copiedExit)words.push(ad(Opcode.LOADN,7,variant==="different copied exit"?9:4));
+    label("done");words.push(abc(Opcode.RETURN,6,copiedExit?3:2));
     for(const [pc,op,a,to] of patches)words[pc]=ad(op,a,labels.get(to)!-pc-1);
     const body=proto({numParams:7,maxStackSize:11,constants:[
       {kind:"string",value:"type"},{kind:"string",value:"typeof"},
@@ -561,7 +568,7 @@ it.each(["same type frontier","different comparison","different fallback"] as co
     ],instructions:words});
     const before=decode(body).module.prototypes[0]!;
     const after=shareNumericFirstEntryPackets(before);
-    if(variant!=="same type frontier"){expect(after).toBe(before);return;}
+    if(variant!=="same type frontier"&&variant!=="same copied exit"){expect(after).toBe(before);return;}
     expect(after.instructions.find(i=>i.pc===labels.get("cold")))
       .toMatchObject({opcode:Opcode.JUMP,jumpTarget:labels.get("hot")});
     const vm=process.env.LUVEX_NATIVE_LUAU;
@@ -580,7 +587,8 @@ for _, gate in ipairs({true,false}) do
 end
 `);
       expect(execFileSync(vm,[file],{encoding:"utf8",timeout:5000})).toBe(
-        "prefix\nread\t1\nread\t2\nread\t3\nprefixa2\n".repeat(2),
+        (copiedExit?"prefix\t4\nread\t1\nread\t2\nread\t3\nprefixa2\t4\n":
+          "prefix\nread\t1\nread\t2\nread\t3\nprefixa2\n").repeat(2),
       );
     }finally{rmSync(dir,{recursive:true,force:true});}
   },

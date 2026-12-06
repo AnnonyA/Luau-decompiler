@@ -335,7 +335,7 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
           x.uses.some(reg=>a[reg]?.startsWith("n")&&a[reg]!=="nil"||
             a[reg]?.startsWith("k")&&proto.constants[Number(a[reg]!.slice(1))]?.kind==="number");
         if(copiedContinuation&&(x.opcode===Opcode.JUMPIFEQ||x.opcode===Opcode.JUMPIFNOTEQ)&&
-          (x.uses.some(reg=>a[reg]?.startsWith("fast-result:")||a[reg]?.startsWith("call-result:"))||memberTest)){
+          (x.uses.some(reg=>a[reg]?.startsWith("fast-result:")||a[reg]?.startsWith("call-result:")||typeFrontier&&a[reg]?.startsWith("same-remainder:"))||memberTest)){
           if(memberTest)pair.comparedMember=true;
           if(!enqueue(x.jumpTarget,y.jumpTarget)||!enqueue(next(x),next(y)))return false;
           continue;
@@ -601,6 +601,7 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
     if(!copiedCall&&!prove(cold,hot,captured,copiedExit)&&
       !(signed===1&&copiedExit&&(sameTruthExit(next(latch),exit)&&proveCopiedEntry(cold,hot,"pretest")||
         (sameExit(next(latch),exit)||sameReaderExit(latch,exit))&&proveCopiedEntry(cold,hot,"copied-continuation")||
+        sameExit(next(latch),exit)&&proveCopiedEntry(cold,hot,"copied-type-frontier")||
         sameCopiedTruthSetup(next(latch),exit)&&proveCopiedEntry(cold,hot,"paired-native-exit"))))continue;
     const delta=hot-cold-1;
     if(delta<-32768||delta>32767)continue;
