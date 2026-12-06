@@ -17,7 +17,7 @@ import { findNaturalLoops, followPureJumps, type NaturalLoop } from "../cfg/Natu
 import { structureControlFlow, type StructureInfo } from "../cfg/Structure.js";
 import type { LuauConstant } from "../decode/Constant.js";
 import type { DecodedInstruction } from "../decode/DecodedInstruction.js";
-import { CaptureType, Opcode, isFastCall } from "../decode/Opcode.js";
+import { BuiltinFunction, CaptureType, Opcode, isFastCall } from "../decode/Opcode.js";
 import {lineAt, type BytecodeModule, type Prototype} from "../decode/Prototype.js";
 import type { Diagnostic } from "../diagnostics.js";
 import { buildSsa, type SsaFunction } from "../ssa/SsaBuilder.js";
@@ -3636,7 +3636,8 @@ class SourceBuilder {
 
   /** A copied table may survive as scratch for JUMPIF/JUMPIFNOT only.
    * Prove every path stops reading it before it can observe table identity. */
-  private openListTruthCopy(copy: DecodedInstruction, home: number): boolean {
+  private openListTruthCopy(copy: DecodedInstruction, home: number,
+    permitsFastCall: (i: DecodedInstruction) => boolean = () => false): boolean {
     const cfg=this.ir.cfg, reg=copy.a;
     if(this.referenceCaptureCanReach(reg,copy.pc)&&!this.noOpenCellsAtPrep(home,copy.pc,reg))return false;
     const todo:Array<[number,number]>=[[home,copy.pc+copy.width]], seen=new Set<string>();
@@ -3649,7 +3650,7 @@ class SourceBuilder {
       let killed=false;
       for(const i of block.instructions){
         if(i.pc<from)continue;
-        if(--budget<0||isFastCall(i.opcode)||i.opcode===Opcode.FINCONSTRUCT||
+        if(--budget<0||isFastCall(i.opcode)&&!permitsFastCall(i)||i.opcode===Opcode.FINCONSTRUCT||
           i.opcode===Opcode.NATIVECALL||i.opcode===Opcode.BREAK||
           i.opcode===Opcode.CLOSEUPVALS&&i.a<=reg)return false;
         if(i.uses.includes(reg)&&i.opcode!==Opcode.JUMPIF&&i.opcode!==Opcode.JUMPIFNOT)return false;
@@ -3689,6 +3690,18 @@ class SourceBuilder {
       (i.call?.resultCount==="multret" && i.a<=sink.a) ||
       (i.opcode===Opcode.GETVARARGS && i.b===0 && i.a<=sink.a) ||
       (i.opcode===Opcode.SETLIST && i.c===0 && i.b<=sink.a);
+    // A select-vararg fast path accesses the original varargs and the
+    // explicit index, not the fresh table below its call frame. Require
+    // its exact fallback and the same keyed consumer on either path.
+    const privateSelectPacket=(i:DecodedInstruction):boolean=>{
+      if(keyed?.opcode!==Opcode.SETTABLEKS||i.opcode!==Opcode.FASTCALL1||
+        i.a!==BuiltinFunction.SELECT_VARARG||i.jumpTarget!==keyed.pc)return false;
+      const at=this.proto.instructions.indexOf(i);
+      const [callee,args,call,consumer]=this.proto.instructions.slice(at+1,at+5);
+      return callee?.opcode===Opcode.GETUPVAL&&args?.opcode===Opcode.GETVARARGS&&args.b===0&&
+        call?.opcode===Opcode.CALL&&call.b===0&&call.c===2&&callee.a===call.a&&call.a===keyed.a&&
+        call.a>sink.a&&i.b===call.a+1&&args.a===call.a+2&&consumer===keyed;
+    };
     // Scratch guards can split the two fills into more than a diamond.
     // Replacing the source local here is safe only when *every* incoming
     // path to this fill still holds the same, empty and unseen allocation.
@@ -3706,7 +3719,8 @@ class SourceBuilder {
         for(const i of b.instructions){
           if(id===guard.id&&i.pc<=alloc.pc)continue;
           if(id===home&&i.pc>=sink.pc)break;
-          if(++instructions>(prefix?180:100)||isFastCall(i.opcode)||i.opcode===Opcode.CLOSEUPVALS&&i.a<=sink.a)return false;
+          if(++instructions>(prefix?180:100)||isFastCall(i.opcode)&&!privateSelectPacket(i)||
+            i.opcode===Opcode.CLOSEUPVALS&&i.a<=sink.a)return false;
           if(i===keyed)continue;
           if(prefix&&i.opcode===Opcode.SETLIST&&i.a===sink.a&&i.b>sink.a&&i.aux===1&&i.c===prefix+1&&
             this.ir.dominators.dominates(id,home)){
@@ -3714,7 +3728,7 @@ class SourceBuilder {
             prefixOwner=i;
             continue;
           }
-          if(observes(i)&&!(i.opcode===Opcode.MOVE&&i.b===sink.a&&i.a!==sink.a&&this.openListTruthCopy(i,id)))
+          if(observes(i)&&!(i.opcode===Opcode.MOVE&&i.b===sink.a&&i.a!==sink.a&&this.openListTruthCopy(i,id,privateSelectPacket)))
             return false;
         }
         if(id!==guard.id){
@@ -4207,21 +4221,22 @@ class SourceBuilder {
   private privateVarargRecordSuffix(basic:BasicBlock,index:number):Statement[]|undefined {
     const [store,producer,sink]=basic.instructions.slice(index,index+3);
     const keyedProducer=basic.instructions[index-1], keyedArgs=basic.instructions[index-2];
-    // The keyed value reads the same varargs. Require its own pack to be
-    // adjacent too: a join may otherwise have materialized it as a scalar.
-    if(!store||store.opcode!==Opcode.SETTABLE||keyedProducer?.call?.argumentCount!=="multret"||
-      keyedProducer.call.resultCount!==1||keyedProducer.a!==store.a||
+    if(!store||store.opcode!==Opcode.SETTABLE&&store.opcode!==Opcode.SETTABLEKS)return;
+    const name=store.opcode===Opcode.SETTABLEKS?this.stringConstant(store.constantIndex??-1):undefined;
+    if(store.opcode===Opcode.SETTABLEKS?name===undefined:
+      keyedProducer?.call?.argumentCount!=="multret"||keyedProducer.call.resultCount!==1||keyedProducer.a!==store.a||
       keyedArgs?.opcode!==Opcode.GETVARARGS||keyedArgs.b!==0||keyedArgs.a<=keyedProducer.a||
-      this.consumed.has(keyedArgs.pc)||this.consumed.has(keyedProducer.pc)||
-      producer?.opcode!==Opcode.GETVARARGS||
+      this.consumed.has(keyedArgs.pc)||this.consumed.has(keyedProducer.pc))return;
+    if(producer?.opcode!==Opcode.GETVARARGS||
       producer.b!==0||sink?.opcode!==Opcode.SETLIST||sink.c!==0||sink.aux!==1||
-      sink.a!==store.b||producer.a!==sink.b||store.a===sink.a||store.c===sink.a||
+      sink.a!==store.b||producer.a!==sink.b||store.a===sink.a||store.opcode===Opcode.SETTABLE&&store.c===sink.a||
       this.pendingStack.length||this.openPacks.size||this.consumed.has(producer.pc)||
       this.consumed.has(sink.pc)||this.terminalVarargProducers.has(producer.pc)||
       !this.isPackForwarded(producer.a,producer.pc))return;
     const owner=this.privateOpenListOwner(sink,store);
     if(!owner)return;
-    const key=this.readRegister(store.c,store),value=singleValue(this.readRegister(store.a,store));
+    const key=name===undefined?this.readRegister(store.c,store):lit(name);
+    const value=singleValue(this.readRegister(store.a,store));
     const produced=this.interpret(producer);
     const fields:TableField[]=[{key,value},{list:true,value:this.readRegister(sink.b,sink)}];
     return [...produced.statements,{kind:"assign",targets:[ident(owner)],values:[{kind:"table",fields}]}];
@@ -4237,7 +4252,7 @@ class SourceBuilder {
       if (this.consumed.has(insn.pc) || isControlOnly(insn.opcode)) {
         continue;
       }
-      if(insn.opcode===Opcode.SETTABLE){
+      if(insn.opcode===Opcode.SETTABLE||insn.opcode===Opcode.SETTABLEKS){
         const suffix=this.privateVarargRecordSuffix(basic,index);
         if(suffix){statements.push(...suffix);index+=2;continue;}
       }

@@ -143,3 +143,44 @@ print(run(false,producer,consumer))
     }finally{rmSync(dir,{recursive:true,force:true});}
   },
 );
+
+it.each(["open suffix","fixed suffix"] as const)(
+  "retains static keys and select side effects around a %s", variant=>{
+    const open=variant==="open suffix";
+    const body=proto({numParams:1,numUpvalues:1,isVararg:true,maxStackSize:10,
+      constants:strings("#","n"),instructions:[
+        abc(Opcode.PREPVARARGS,1),abc(Opcode.NEWTABLE,2,1),0,
+        abc(Opcode.MOVE,9,2),ad(Opcode.JUMPIFNOT,9,1),ad(Opcode.LOADK,8,0),
+        ad(Opcode.JUMPIFNOT,9,2),abc(Opcode.MOVE,5,8),ad(Opcode.JUMP,0,1),ad(Opcode.LOADK,5,0),
+        abc(Opcode.FASTCALL1,57,5,2),abc(Opcode.GETUPVAL,4,0),
+        abc(Opcode.GETVARARGS,6,0),abc(Opcode.CALL,4,0,2),
+        abc(Opcode.SETTABLEKS,4,2),1,
+        abc(Opcode.GETVARARGS,3,open?0:2),abc(Opcode.SETLIST,2,3,open?0:2),1,
+        abc(Opcode.RETURN,2,2),
+      ]});
+    const factory=proto({numParams:1,children:[body],instructions:[
+      ad(Opcode.NEWCLOSURE,1,0),abc(Opcode.CAPTURE,CaptureType.VAL,0),abc(Opcode.RETURN,1,2),
+    ]});
+    const source=sourceOf(proto({children:[factory],instructions:[
+      ad(Opcode.NEWCLOSURE,0,0),abc(Opcode.RETURN,0,2),
+    ]}));
+    if(open)expect(source).toMatch(/(?:\[["']n["']\]|n) = .*\.\.\.\s*\}/);
+    const vm=process.env.LUVEX_NATIVE_LUAU;
+    if(!vm)return;
+    const dir=mkdtempSync(join(tmpdir(),"luvex-static-open-record-"));
+    try {
+      const file=join(dir,"probe.luau");
+      writeFileSync(file,`local make=assert(loadstring(${JSON.stringify(source)}))()
+local calls=0
+local run=make(function(k,...) calls+=1; print("count",k);return select(k,...) end)
+for _, flag in {true,false} do
+  local a=run(flag, false,nil,7,nil)
+  print(a.n,a[1],a[2],a[3],a[4],calls)
+end`);
+      const tail=open?"7":"nil";
+      expect(execFileSync(vm,[file],{encoding:"utf8",timeout:6000})).toBe(
+        `count\t#\n4\tfalse\tnil\t${tail}\tnil\t1\ncount\t#\n4\tfalse\tnil\t${tail}\tnil\t2\n`,
+      );
+    } finally {rmSync(dir,{recursive:true,force:true});}
+  },
+);
