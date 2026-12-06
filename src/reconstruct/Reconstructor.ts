@@ -38,6 +38,7 @@ import { analyzeClosureCachePriming, closureCacheKey, type CaptureIdentity } fro
 import { groupDebugDeclarations, parallelLocalDefinitions } from "./DebugDeclarations.js";
 import { sharedGuardShape, sharedGuardRegion, twoSidedGuardRegion } from "./SharedGuards.js";
 import { nativeUpvalueTypes } from "./NativeFormalTypes.js";
+import { provesPrivateOpenListSuffix } from "./PrivateOpenListSuffix.js";
 import { restoreTemplateFieldOrder } from "./TemplateFieldOrder.js";
 
 export interface FunctionIr {
@@ -3928,6 +3929,47 @@ class SourceBuilder {
     return true;
   }
 
+  private completePrivateOpenList(
+    sink: DecodedInstruction, fields: TableField[], pending: PendingTable | undefined, statements: Statement[],
+  ): boolean {
+    const start = sink.aux ?? 1;
+    if (sink.c !== 0 || start <= 24) return false;
+    // The regular pending constructor already keeps an ordinary contiguous
+    // prefix and its open tail in one literal.
+    if (pending?.register === sink.a && pending.fields.length === start - 1 &&
+        pending.fields.every((field, index) => field.list && field.key?.kind === "literal" &&
+          field.key.value === index + 1)) return false;
+    const {cfg, ssa, dominators} = this.ir;
+    const home = cfg.blockOfPc.get(sink.pc);
+    if (home === undefined) return false;
+    const value = ssa.useAt.get(`${home}:${sink.pc}:${sink.a}`);
+    const allocation = value === undefined ? undefined : ssa.values[value]?.instruction;
+    const origin = allocation && cfg.blockOfPc.get(allocation.pc);
+    if (!allocation || origin === undefined ||
+        !provesPrivateOpenListSuffix(sink, allocation, start + fields.length - 1, cfg, dominators) ||
+        (this.referenceCaptureCanReach(sink.a, allocation.pc) && !this.noOpenCellsAtPrep(origin, allocation.pc, sink.a, true)) ||
+        (this.referenceCaptureCanReach(sink.a, sink.pc) && !this.noOpenCellsAtPrep(home, sink.pc, sink.a, true))) return false;
+    if (pending?.register === sink.a && !pending.flushed && pending.startPc === allocation.pc) {
+      statements.push(...this.flushPending(pending));
+    }
+    const owner = this.env.get(sink.a);
+    if (!owner?.name || !owner.pinned || owner.alias || owner.forwardRef || !this.isDeclaredInScope(owner.name)) return false;
+    // Retain all prefix slots, including holes, and give the tail its true list
+    // context rather than a keyed field's single-result context. A contiguous
+    // constructor also preserves the original array sizing for sparse length.
+    const table = ident(owner.name);
+    const prefix = Array.from({length: start - 1}, (_, index): TableField => {
+      const key = lit(index + 1);
+      return {list: true, key, value: {kind: "index", table, key}};
+    });
+    const values = fields.map((field, i) => i === fields.length - 1 ? field :
+      {...field, value: singleValue(field.value)});
+    statements.push({kind: "assign", targets: [table], values: [
+      {kind: "table", fields: normalizeArrayFields([...prefix, ...values])},
+    ]});
+    return true;
+  }
+
   /** An already materialized empty table in a simple diamond can be
    * replaced by the arm's completed list only when no operation has
    * observed the original identity, on either path. */
@@ -4943,6 +4985,7 @@ class SourceBuilder {
           }
           fields.push({ list: true, key: lit(startIndex + fixed), value: this.readRegister(insn.b + fixed, insn) });
         }
+        if (this.completePrivateOpenList(insn, fields, pendingTable, statements)) return {statements};
         if (pendingTable && pendingTable.register === insn.a) {
           const fixed = insn.c !== 0 ? fields.length : fields.length - 1;
           let snapshotThrough = -1;
