@@ -220,3 +220,61 @@ end
     }
   },
 );
+
+it.each(["matching move", "different move", "different store"] as const)(
+  "shares a refresh with a copied scalar only after exact incoming state writes (%s)", variant => {
+    const fixture = proto({numParams: 4, maxStackSize: 6, constants: [
+      {kind: "string", value: "position"}, {kind: "number", value: 1},
+      {kind: "string", value: "other"},
+    ], instructions: [
+      abc(Opcode.GETTABLE, 4, 1, 2),                          // 0
+      abc(Opcode.MOVE, 5, 2),                                 // 1
+      ad(Opcode.JUMPXEQKNIL, 4, 16), 0,                       // 2 -> 19
+      abc(Opcode.ADDK, 2, 2, 1),                              // 4
+      ad(Opcode.JUMPIF, 4, 4),                                // 5 -> 10
+      ad(Opcode.JUMPIF, 3, 6),                                // 6 -> 13
+      abc(Opcode.SETTABLEKS, 2, 0), 0,                         // 7
+      ad(Opcode.JUMPBACK, 0, -10),                            // 9 -> 0
+      abc(Opcode.SETTABLEKS, 2, 0), 0,                         // 10
+      ad(Opcode.JUMP, 0, 3),                                  // 12 -> 16
+      abc(Opcode.SETTABLEKS, 2, 0), variant === "different store" ? 2 : 0,
+      ad(Opcode.JUMP, 0, 0),                                  // 15 -> 16
+      abc(Opcode.GETTABLE, 4, 1, 2),                          // 16
+      abc(Opcode.MOVE, 5, variant === "different move" ? 3 : 2),
+      ad(Opcode.JUMP, 0, -17),                                // 18 -> 2
+      abc(Opcode.RETURN, 5, 2),
+    ]});
+    const before = decode(fixture).module.prototypes[0]!;
+    const after = shareCopyOfLoopRefresh(before);
+    if (variant !== "matching move") { expect(after).toBe(before); return; }
+    expect(after.instructions.find(i => i.pc === 9))
+      .toMatchObject({opcode: Opcode.JUMPBACK, jumpTarget: 16});
+    expect([...before.code].flatMap((word, pc) => word === after.code[pc] ? [] : [pc]))
+      .toEqual([9]);
+    const vm = process.env.LUVEX_NATIVE_LUAU;
+    if (!vm) return;
+    const src = sourceOf(proto({children: [fixture], instructions: [
+      ad(Opcode.NEWCLOSURE, 0, 0), abc(Opcode.RETURN, 0, 2),
+    ]}));
+    const dir = mkdtempSync(join(tmpdir(), "luvex-refresh-copied-register-"));
+    try {
+      const file = join(dir, "refresh.luau");
+      writeFileSync(file, `local run=assert(loadstring(${JSON.stringify(src)}))()
+for _, flag in ipairs({false, true}) do
+  local position = 1
+  local state = setmetatable({}, {__newindex = function(_, k, v) print(k,v); position = v end})
+  local entries = setmetatable({}, {__index = function(_, idx)
+    print("read",idx,position)
+    if idx < 3 then return idx == 1 end
+  end})
+  print(run(state, entries, 1, flag))
+end
+`);
+      expect(execFileSync(vm, [file], {encoding: "utf8", timeout: 5000})).toBe(
+        "read\t1\t1\nposition\t2\nread\t2\t2\nposition\t3\nread\t3\t3\n3\n".repeat(2),
+      );
+    } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
+  },
+);

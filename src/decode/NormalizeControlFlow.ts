@@ -584,7 +584,7 @@ export function shareCopyOfLoopRefresh(proto: Prototype): Prototype {
       if (hasStore) return [{refresh:fetch.pc, incomingStore:undefined}];
       // The state writes may already join before the copied lookup. In
       // that shape every incoming edge must commit the same state field.
-      if (suffix.length !== 0) return [];
+      if (suffix.length !== 0 && !shortMove) return [];
       const writes = copy.predecessors.filter(p => !cfg.blocks[p]!.unreachable).map(p => {
         const pred = cfg.blocks[p]!;
         if (pred.successors.length !== 1) return undefined;
