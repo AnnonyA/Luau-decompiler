@@ -1,4 +1,5 @@
 import {separateCycleEntry} from "./SeparateCycleEntry.js";
+import {shareCopiedNumericPretests} from "./ShareCopiedNumericPretests.js";
 import {linkDualLaneNumericPrep} from "./DualLaneNumericPrep.js";
 import { rejoinRepeatedFirstTrip } from "./RepeatedFirstTrip.js";
 import {rejoinCopiedTableLatch} from "./CopiedTableLatch.js";
@@ -93,7 +94,7 @@ function normalizeModule(module: BytecodeModule): BytecodeModule {
     const lookupLayout = entry === refresh ? entry : layoutControlFlow(entry);
     const joined = normalizeCopiedShortCircuit(lookupLayout, module.prototypes);
     const pretest = shareCopiedCycleComparison(joined);
-    const normalized = pretest === joined ? pretest : normalizePrototype(layoutControlFlow(pretest), module.prototypes);
+    const normalized = shareCopiedNumericPretests(pretest === joined ? pretest : normalizePrototype(layoutControlFlow(pretest), module.prototypes));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
