@@ -1,3 +1,4 @@
+import {shareOrderedCycleEntry} from "./ShareOrderedCycleEntry.js";
 import {separateCycleEntry} from "./SeparateCycleEntry.js";
 import {linkDualLaneNumericPrep} from "./DualLaneNumericPrep.js";
 import { rejoinRepeatedFirstTrip } from "./RepeatedFirstTrip.js";
@@ -64,7 +65,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const entry = separateCycleEntry(shareCopiedCycleEntryLookup(refresh));
     const lookupLayout = entry === refresh ? entry : layoutControlFlow(entry);
     const joined = normalizeCopiedShortCircuit(lookupLayout, module.prototypes);
-    const pretest = shareCopiedCycleComparison(joined);
+    const pretest = shareOrderedCycleEntry(shareCopiedCycleComparison(joined));
     const normalized = pretest === joined ? pretest : normalizePrototype(layoutControlFlow(pretest), module.prototypes);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
