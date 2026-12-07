@@ -222,3 +222,45 @@ it("keeps the old boundary for a detached arm with a new exit or capture", () =>
   arm.instructions[0] = {...arm.instructions[0]!, opcode: Opcode.CLOSEUPVALS};
   expect(capture.preserves(() => false)).toBe(false);
 });
+
+it.each([false, true])("keeps a proven local join before a detached outer stop (%s bypass)", bypass => {
+  const p = decode(proto({numParams: 2, maxStackSize: 4, instructions: [
+    ad(Opcode.JUMPIFNOT, 0, 2),
+    abc(Opcode.NOP, 0, 0, 0),
+    ad(Opcode.JUMPBACK, 0, -3),
+    ad(Opcode.JUMPIFNOT, 1, 2),
+    ad(Opcode.LOADN, 2, 7),
+    ad(Opcode.JUMP, 0, bypass ? 3 : 1),
+    ad(Opcode.LOADN, 2, 9),
+    abc(Opcode.MOVE, 3, 2),
+    ad(Opcode.JUMP, 0, 0),
+    abc(Opcode.RETURN, 3, 2),
+  ]})).module.prototypes[0]!;
+  const ir = analyzePrototype(p), at = (pc: number) => ir.cfg.blockOfPc.get(pc)!;
+  const loop = ir.loops[0]!, split = ir.cfg.blocks[at(3)]!;
+  const join = at(7), stop = at(9);
+  expect(loop.blocks).not.toContain(stop);
+  expect(keepsEarlierLocalJoin(ir, split, loop, join, stop,
+    new Set(), new Set(), id => id === stop)).toBe(!bypass);
+});
+
+it.each([false, true])("keeps a proven prefix join before a boundary within the same iteration (%s bypass)", bypass => {
+  const p = decode(proto({numParams: 2, maxStackSize: 4, instructions: [
+    ad(Opcode.JUMPIFNOT, 0, 8),
+    ad(Opcode.JUMPIFNOT, 1, 2),
+    ad(Opcode.LOADN, 2, 7),
+    ad(Opcode.JUMP, 0, bypass ? 3 : 1),
+    ad(Opcode.LOADN, 2, 9),
+    abc(Opcode.MOVE, 3, 2),
+    ad(Opcode.JUMP, 0, 0),
+    abc(Opcode.NOP, 0),
+    ad(Opcode.JUMPBACK, 0, -9),
+    abc(Opcode.RETURN, 3, 2),
+  ]})).module.prototypes[0]!;
+  const ir = analyzePrototype(p), at = (pc: number) => ir.cfg.blockOfPc.get(pc)!;
+  const loop = ir.loops[0]!, split = ir.cfg.blocks[at(1)]!;
+  const join = at(5), stop = at(7);
+  expect(loop.blocks).toContain(stop);
+  expect(keepsEarlierLocalJoin(ir, split, loop, join, stop, new Set(), new Set())).toBe(false);
+  expect(keepsEarlierLocalJoin(ir, split, loop, join, stop, new Set(), new Set(), undefined, true)).toBe(!bypass);
+});

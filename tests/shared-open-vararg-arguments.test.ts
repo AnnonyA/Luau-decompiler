@@ -184,3 +184,48 @@ end`);
     } finally {rmSync(dir,{recursive:true,force:true});}
   },
 );
+
+it.each(["open dispatch","fixed dispatch"] as const)(
+  "keeps a keyed record after two distinct select packets join by jump (%s)",variant=>{
+    const open=variant==="open dispatch";
+    const body=proto({numParams:1,numUpvalues:1,isVararg:true,maxStackSize:9,
+      constants:strings("yes","no","n"),instructions:[
+        abc(Opcode.PREPVARARGS,1),abc(Opcode.NEWTABLE,2,1),0,
+        ad(Opcode.JUMPIFNOT,0,7), // 3 -> 11
+        ad(Opcode.LOADK,5,0),
+        abc(Opcode.FASTCALL1,57,5,2),abc(Opcode.GETUPVAL,4,0),
+        abc(Opcode.GETVARARGS,6,0),abc(Opcode.CALL,4,0,2),
+        abc(Opcode.NOP),ad(Opcode.JUMP,0,6), // 10 -> 17
+        ad(Opcode.LOADK,5,1),
+        abc(Opcode.FASTCALL1,57,5,2),abc(Opcode.GETUPVAL,4,0),
+        abc(Opcode.GETVARARGS,6,0),abc(Opcode.CALL,4,0,2),abc(Opcode.NOP),
+        abc(Opcode.SETTABLEKS,4,2),2,
+        abc(Opcode.GETVARARGS,3,open?0:2),abc(Opcode.SETLIST,2,3,open?0:2),1,
+        abc(Opcode.RETURN,2,2),
+      ]});
+    const factory=proto({numParams:1,children:[body],instructions:[
+      ad(Opcode.NEWCLOSURE,1,0),abc(Opcode.CAPTURE,CaptureType.VAL,0),abc(Opcode.RETURN,1,2),
+    ]});
+    const source=sourceOf(proto({children:[factory],instructions:[
+      ad(Opcode.NEWCLOSURE,0,0),abc(Opcode.RETURN,0,2),
+    ]}));
+    if(open)expect(source).toMatch(/(?:\[["']n["']\]|n) = .*\.\.\.\s*\}/);
+    const vm=process.env.LUVEX_NATIVE_LUAU;
+    if(!vm)return;
+    const dir=mkdtempSync(join(tmpdir(),"luvex-dispatched-record-"));
+    try{
+      const file=join(dir,"probe.luau");
+      writeFileSync(file,`local make=assert(loadstring(${JSON.stringify(source)}))()
+local calls=0
+local run=make(function(k,...) calls+=1; print(k); return select("#",...) end)
+for _, flag in {true,false} do
+  local a=run(flag, false,nil,7,nil)
+  print(a.n,a[1],a[2],a[3],a[4],calls)
+end`);
+      const tail=open?"7":"nil";
+      expect(execFileSync(vm,[file],{encoding:"utf8",timeout:6000})).toBe(
+        `yes\n4\tfalse\tnil\t${tail}\tnil\t1\nno\n4\tfalse\tnil\t${tail}\tnil\t2\n`,
+      );
+    } finally {rmSync(dir,{recursive:true,force:true});}
+  },
+);

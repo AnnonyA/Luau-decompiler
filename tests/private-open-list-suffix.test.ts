@@ -59,3 +59,68 @@ it.each(["alias", "overwrite", "array capacity"] as const)(
     expect(provesPrivateOpenListSuffix(sink, raw.instructions[0], start, cfg, dominators)).toBe(false);
   },
 );
+
+it.each([false, true])("checks all paths through a wide prefix, without overlooking a late alias (%s)", aliases => {
+  const offset = 98;
+  const ops = [
+    abc(Opcode.NEWTABLE, 3), offset,
+    ad(Opcode.LOADN, 4, 41), abc(Opcode.SETLIST, 3, 4, 2), 1,
+    ...Array.from({ length: 145 }, () => ad(Opcode.JUMP, 0, 0)),
+    ...(aliases ? [abc(Opcode.MOVE, 2, 3)] : []),
+    abc(Opcode.MOVE, 4, 1), abc(Opcode.CALL, 4, 1, 0),
+    abc(Opcode.SETLIST, 3, 4, 0), offset, abc(Opcode.RETURN, 3, 2),
+  ];
+  const raw = decode(proto({ numParams: 3, maxStackSize: 8, instructions: ops })).module.prototypes[0]!;
+  const { cfg, dominators } = analyzePrototype(raw);
+  expect(cfg.blocks.length).toBeGreaterThan(128);
+  const sink = raw.instructions.find(i => i.opcode === Opcode.SETLIST && i.c === 0)!;
+  expect(provesPrivateOpenListSuffix(sink, raw.instructions[0], offset, cfg, dominators)).toBe(!aliases);
+});
+
+it.each(["private entries", "left alias", "different capacity"] as const)(
+  "checks both allocation entries before replacing the joined private array (%s)", variant => {
+    const start = 97;
+    const ops = [
+      ad(Opcode.JUMPIFNOT, 0, 4),
+      abc(Opcode.NEWTABLE, 3), start,
+      variant === "left alias" ? abc(Opcode.MOVE, 2, 3) : abc(Opcode.NOP, 0),
+      ad(Opcode.JUMP, 0, 2),
+      abc(Opcode.NEWTABLE, 3), variant === "different capacity" ? start + 1 : start,
+      ad(Opcode.LOADN, 4, 41),
+      abc(Opcode.SETLIST, 3, 4, 2), 1,
+      abc(Opcode.MOVE, 4, 1), abc(Opcode.CALL, 4, 1, 0),
+      abc(Opcode.SETLIST, 3, 4, 0), start, abc(Opcode.RETURN, 3, 2),
+    ];
+    const raw = decode(proto({numParams: 3, maxStackSize: 8, instructions: ops})).module.prototypes[0]!;
+    const {cfg, dominators} = analyzePrototype(raw);
+    const sink = raw.instructions.find(i => i.opcode === Opcode.SETLIST && i.c === 0)!;
+    const join = cfg.blockOfPc.get(sink.pc)!;
+    const arms = raw.instructions.filter(i => i.opcode === Opcode.NEWTABLE)
+      .map(allocation => ({predecessor: cfg.blockOfPc.get(allocation.pc)!, allocation}));
+    expect(provesPrivateOpenListSuffix(sink, undefined, start, cfg, dominators, {join, arms}))
+      .toBe(variant === "private entries");
+  },
+);
+
+it.each([false, true])("allows fixed prefix batches before the private join but rejects suffix overlap (%s)", overlap => {
+  const start = 97;
+  const ops = [
+    ad(Opcode.JUMPIFNOT, 0, 6),
+    abc(Opcode.NEWTABLE, 3), start,
+    ad(Opcode.LOADN, 4, 41),
+    abc(Opcode.SETLIST, 3, 4, 2), overlap ? start : 1,
+    ad(Opcode.JUMP, 0, 5),
+    abc(Opcode.NEWTABLE, 3), start,
+    ad(Opcode.LOADN, 4, 42),
+    abc(Opcode.SETLIST, 3, 4, 2), 1,
+    abc(Opcode.MOVE, 4, 1), abc(Opcode.CALL, 4, 1, 0),
+    abc(Opcode.SETLIST, 3, 4, 0), start, abc(Opcode.RETURN, 3, 2),
+  ];
+  const raw = decode(proto({numParams: 3, maxStackSize: 8, instructions: ops})).module.prototypes[0]!;
+  const {cfg, dominators} = analyzePrototype(raw);
+  const sink = raw.instructions.find(i => i.opcode === Opcode.SETLIST && i.c === 0)!;
+  const join = cfg.blockOfPc.get(sink.pc)!;
+  const arms = raw.instructions.filter(i => i.opcode === Opcode.NEWTABLE)
+    .map(allocation => ({predecessor: cfg.blockOfPc.get(allocation.pc)!, allocation}));
+  expect(provesPrivateOpenListSuffix(sink, undefined, start, cfg, dominators, {join, arms})).toBe(!overlap);
+});

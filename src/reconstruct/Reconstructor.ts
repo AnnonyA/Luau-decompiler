@@ -38,7 +38,7 @@ import { analyzeClosureCachePriming, closureCacheKey, type CaptureIdentity } fro
 import { groupDebugDeclarations, parallelLocalDefinitions } from "./DebugDeclarations.js";
 import { sharedGuardShape, sharedGuardRegion, twoSidedGuardRegion } from "./SharedGuards.js";
 import { nativeUpvalueTypes } from "./NativeFormalTypes.js";
-import { provesPrivateOpenListSuffix } from "./PrivateOpenListSuffix.js";
+import { provesPrivateOpenListSuffix, type PrivateListEntry } from "./PrivateOpenListSuffix.js";
 import { restoreTemplateFieldOrder } from "./TemplateFieldOrder.js";
 
 export interface FunctionIr {
@@ -110,6 +110,7 @@ function detachedArmChangesOwnership(insn: DecodedInstruction): boolean {
 export function keepsEarlierLocalJoin(
   ir: FunctionIr, split: BasicBlock, loop: NaturalLoop | undefined, join: number, stop: number,
   visited: ReadonlySet<number>, emitted: ReadonlySet<number>, isRoutedBoundary?: (id: number) => boolean,
+  canRejoinInside = false,
 ): boolean {
   if (join === stop || join === split.id || join === loop?.header || emitted.has(join) || visited.has(join) ||
       !ir.postDominators.postDominates(join, split.id) ||
@@ -121,9 +122,16 @@ export function keepsEarlierLocalJoin(
   // none of its blocks can reach the loop latch. Keep a private linear
   // diamond in that suffix, but never use this to cross an iteration or
   // to replace an exit target with a plain branch join.
+  // Another guard in the exit suffix may set an outer stop that is itself
+  // detached. The path proof below still rejects every edge reaching it
+  // before the local join, as well as every loop boundary or transfer.
   const detached = isRoutedBoundary !== undefined && inside !== undefined &&
-    !inside.has(split.id) && !inside.has(join) && inside.has(stop);
-  if (loop && (!inside || (!detached && (!inside.has(join) || inside.has(stop))))) return false;
+    !inside.has(split.id) && !inside.has(join);
+  if (loop && (!inside || (!detached && (!inside.has(split.id) || !inside.has(join))))) return false;
+  // An inner boundary is not necessarily an iteration transfer. Permit
+  // only local prefixes that neither change ownership nor touch the latch.
+  const innerStop = !detached && inside?.has(stop);
+  if (innerStop && (!canRejoinInside || join === loop?.latch || split.instructions.some(detachedArmChangesOwnership))) return false;
   const splitOwners = detached ? topology.owners.get(split.id) ?? [] : [];
   const staysDetached = (id: number): boolean => {
     const owners = topology.owners.get(id) ?? [];
@@ -148,6 +156,7 @@ export function keepsEarlierLocalJoin(
     if (state.size >= 32) return false;
     const block = ir.cfg.blocks[id];
     if (!block || block.unreachable || block.successors.length === 0 ||
+        (innerStop && block.instructions.some(detachedArmChangesOwnership)) ||
         (detached && (block.successors.length !== 1 || !ir.dominators.dominates(split.id, id) ||
           block.instructions.some(detachedArmChangesOwnership)))) return false;
     state.set(id, 1);
@@ -2587,7 +2596,8 @@ class SourceBuilder {
           this.isPureLoopLatch(id, activeLoop);
       } : undefined;
     const join = separateReturn ? undefined : stop !== undefined && candidateJoin !== undefined &&
-      !keepsEarlierLocalJoin(this.ir, basic, activeLoop, candidateJoin, stop, visited, this.emitted, detachedBoundary) &&
+      !keepsEarlierLocalJoin(this.ir, basic, activeLoop, candidateJoin, stop, visited, this.emitted, detachedBoundary,
+        this.openPacks.size === 0 && this.pendingStack.every(pending => pending.flushed)) &&
       !this.ir.dominators.dominates(stop, basic.id) &&
       (this.reachesWithoutBackedge(stop, candidateJoin) ||
         (activeLoop?.blocks.includes(stop) &&
@@ -3983,13 +3993,29 @@ class SourceBuilder {
     const home = cfg.blockOfPc.get(sink.pc);
     if (home === undefined) return false;
     const value = ssa.useAt.get(`${home}:${sink.pc}:${sink.a}`);
-    const allocation = value === undefined ? undefined : ssa.values[value]?.instruction;
-    const origin = allocation && cfg.blockOfPc.get(allocation.pc);
-    if (!allocation || origin === undefined ||
-        !provesPrivateOpenListSuffix(sink, allocation, start + fields.length - 1, cfg, dominators) ||
-        (this.referenceCaptureCanReach(sink.a, allocation.pc) && !this.noOpenCellsAtPrep(origin, allocation.pc, sink.a, true)) ||
-        (this.referenceCaptureCanReach(sink.a, sink.pc) && !this.noOpenCellsAtPrep(home, sink.pc, sink.a, true))) return false;
-    if (pending?.register === sink.a && !pending.flushed && pending.startPc === allocation.pc) {
+    const reaching = value === undefined ? undefined : ssa.values[value];
+    const allocation = reaching?.instruction;
+    const cellsClosedAt = (reg: number, block: number, pc: number) =>
+      !this.referenceCaptureCanReach(reg, pc) || this.noOpenCellsAtPrep(block, pc, reg, true);
+    if (!cellsClosedAt(sink.a, home, sink.pc)) return false;
+    let entry: PrivateListEntry | undefined;
+    if (allocation) {
+      const origin = cfg.blockOfPc.get(allocation.pc);
+      if (origin === undefined || !cellsClosedAt(sink.a, origin, allocation.pc)) return false;
+    } else if (reaching?.op.kind === "phi" && pending?.register !== sink.a) {
+      const phi = ssa.phis.get(reaching.block)?.find(p => p.value === value && p.register === sink.a);
+      if (phi?.operands.length !== 2) return false;
+      const arms: PrivateListEntry["arms"][number][] = [];
+      for (const arm of phi.operands) {
+        const origin = ssa.values[arm.value];
+        if (!origin?.instruction || origin.block !== arm.pred ||
+            !cellsClosedAt(sink.a, arm.pred, origin.instruction.pc)) return false;
+        arms.push({predecessor: arm.pred, allocation: origin.instruction});
+      }
+      entry = {join: reaching.block, arms};
+    } else return false;
+    if (!provesPrivateOpenListSuffix(sink, allocation, start + fields.length - 1, cfg, dominators, entry)) return false;
+    if (allocation && pending?.register === sink.a && !pending.flushed && pending.startPc === allocation.pc) {
       statements.push(...this.flushPending(pending));
     }
     const owner = this.env.get(sink.a);
@@ -4040,12 +4066,24 @@ class SourceBuilder {
     // its exact fallback and the same keyed consumer on either path.
     const privateSelectPacket=(i:DecodedInstruction):boolean=>{
       if(keyed?.opcode!==Opcode.SETTABLEKS||i.opcode!==Opcode.FASTCALL1||
-        i.a!==BuiltinFunction.SELECT_VARARG||i.jumpTarget!==keyed.pc)return false;
+        i.a!==BuiltinFunction.SELECT_VARARG||i.jumpTarget===undefined)return false;
       const at=this.proto.instructions.indexOf(i);
-      const [callee,args,call,consumer]=this.proto.instructions.slice(at+1,at+5);
-      return callee?.opcode===Opcode.GETUPVAL&&args?.opcode===Opcode.GETVARARGS&&args.b===0&&
-        call?.opcode===Opcode.CALL&&call.b===0&&call.c===2&&callee.a===call.a&&call.a===keyed.a&&
-        call.a>sink.a&&i.b===call.a+1&&args.a===call.a+2&&consumer===keyed;
+      const [callee,args,call]=this.proto.instructions.slice(at+1,at+4);
+      if(callee?.opcode!==Opcode.GETUPVAL||args?.opcode!==Opcode.GETVARARGS||args.b!==0||
+        call?.opcode!==Opcode.CALL||call.b!==0||call.c!==2||callee.a!==call.a||call.a!==keyed.a||
+        call.a<=sink.a||i.b!==call.a+1||args.a!==call.a+2||
+        i.jumpTarget!==call.pc+call.width)return false;
+      // The fast path and the fallback arrive at the same continuation.
+      // Layout can leave an inert jump adapter between it and the store.
+      let pc=i.jumpTarget;
+      for(let n=0;n<8;n++){
+        if(pc===keyed.pc)return true;
+        const step=this.proto.instructions.find(op=>op.pc===pc);
+        if(step?.opcode===Opcode.JUMP&&step.jumpTarget!==undefined)pc=step.jumpTarget;
+        else if(step?.opcode===Opcode.NOP)pc+=step.width;
+        else return false; // may read the table or modify/consume the call frame
+      }
+      return false;
     };
     // Scratch guards can split the two fills into more than a diamond.
     // Replacing the source local here is safe only when *every* incoming

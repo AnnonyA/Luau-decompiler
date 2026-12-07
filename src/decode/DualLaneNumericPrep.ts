@@ -1,4 +1,4 @@
-import {buildControlFlowGraph} from "../cfg/ControlFlowGraph.js";
+import {buildControlFlowGraph,type BasicBlock} from "../cfg/ControlFlowGraph.js";
 import {computeDominators} from "../cfg/Dominators.js";
 import {decodeCodeStream} from "./DecodedInstruction.js";
 import {encodeAbc,encodeAd,encodeE,isFastCall,Opcode} from "./Opcode.js";
@@ -7,16 +7,36 @@ import {lineAt,type Prototype} from "./Prototype.js";
 /** Recover a numeric loop whose prep and step enter separate guarded
  * frontiers of the same closed body. Preserve both frontiers; don't assume
  * their saved conditions or scratch slots agree. */
-export function linkDualLaneNumericPrep(p:Prototype):Prototype {
+export function linkDualLaneNumericPrep(p:Prototype, guardedRegion=false, sharedExitPrep?:number):Prototype {
   const ops=p.instructions;
-  if(p.locals.length||p.feedback.length||ops.length>1024||p.maxStackSize>=254)return p;
+  if(p.locals.length||p.feedback.length||ops.length>(guardedRegion?4096:1024)||p.maxStackSize>=254)return p;
+  if (guardedRegion && !ops.some(i=>i.opcode===Opcode.FORNPREP)) return p;
   const cfg=buildControlFlowGraph(p);
-  const dom=computeDominators(cfg);
   const preps=cfg.blocks.filter(b=>!b.unreachable&&b.instructions.at(-1)?.opcode===Opcode.FORNPREP);
   const latches=cfg.blocks.filter(b=>!b.unreachable&&b.instructions.at(-1)?.opcode===Opcode.FORNLOOP);
-  if(preps.length!==1||latches.length!==1)return p;
-  const [prepBlock]=preps, [latchBlock]=latches;
-  const prep=prepBlock!.instructions.at(-1)!, latch=latchBlock!.instructions.at(-1)!;
+  if(!guardedRegion&&(preps.length!==1||latches.length!==1))return p;
+  const dom=computeDominators(cfg);
+  let pairs:[BasicBlock,BasicBlock][];
+  if(!guardedRegion) pairs=[[preps[0]!,latches[0]!]];
+  else {
+    // A later numeric loop can coexist with a split outer loop. Pair only
+    // a unique latch on the same register window when the first-trip
+    // selector itself has the hot entry as one of its two direct edges.
+    pairs=preps.flatMap(b=>{
+      const gate=cfg.blocks[b.fallthrough??-1], test=gate?.instructions[0];
+      const exitProved = sharedExitPrep !== undefined && b.instructions.at(-1)!.pc===sharedExitPrep;
+      if(sharedExitPrep!==undefined&&!exitProved)return [];
+      if(!gate||gate.predecessors.length!==1||gate.predecessors[0]!==b.id)return [];
+      if(!exitProved&&(!test||gate.instructions.length!==1||gate.successors.length!==2||
+        (test.opcode!==Opcode.JUMPIF&&test.opcode!==Opcode.JUMPIFNOT)))return [];
+      const candidates=latches.filter(l=>l.instructions.at(-1)!.a===b.instructions.at(-1)!.a&&
+        l.branch!==undefined&&(exitProved||gate.successors.includes(l.branch))&&!dom.dominates(l.branch,l.id));
+      return candidates.length===1?[[b,candidates[0]!] as [BasicBlock,BasicBlock]]:[];
+    });
+    if(pairs.length!==1)return p;
+  }
+  const [prepBlock,latchBlock]=pairs[0]!;
+  const prep=prepBlock.instructions.at(-1)!, latch=latchBlock.instructions.at(-1)!;
   if(prep.pc>=latch.pc)return p;
   // Model possible dynamic VM tops at every actual input edge. A
   // fixed-result CALL closes its produced top; arbitrary branches merge
@@ -50,8 +70,13 @@ export function linkDualLaneNumericPrep(p:Prototype):Prototype {
   const ordinaryExit=latchBlock!.fallthrough;
   const regions=new Set<number>(), active=new Set<number>();
   function walk(id:number):boolean{
-    if(id===follow||id===ordinaryExit||id===prepBlock!.id||active.has(id)||regions.size>=64)return false;
+    if(id===follow||id===ordinaryExit||id===prepBlock.id)return false;
+    // In guarded mode, revisiting a verified in-progress block simply
+    // retains that cycle. Edges, polls and inner iterator packets stay in
+    // place; each block still gets the same register/top/entry checks.
+    if(active.has(id))return guardedRegion;
     if(regions.has(id))return true;
+    if(regions.size+active.size>=(guardedRegion?512:64))return false;
     const b=cfg.blocks[id];
     if(!b||b.unreachable)return false;
     const last=b.instructions.at(-1);

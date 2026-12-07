@@ -26,6 +26,10 @@ it.each(["invariant", "written", "unknown"] as const)(
     const step = cfg.blocks.find(b => b.instructions.at(-1)?.opcode === Opcode.FORNLOOP)!;
     if (variant !== "unknown") {
       expect(step.branch === prep.fallthrough).toBe(variant === "invariant");
+      if (variant === "written") {
+        const stdout = nativeChildOutput(input, "print(run(true))");
+        if (stdout !== undefined) expect(stdout).toBe("99\n");
+      }
       return;
     }
     // A common dominating header does not prove the original guard true.

@@ -1,3 +1,8 @@
+import {shareIdenticalVarargLanes} from "./ShareIdenticalVarargLanes.js";
+import {shareEquivalentNumericExit, shareTypedNumericFrontiers} from "./ShareTypedNumericFrontiers.js";
+import {shareCopiedNumericJoin} from "./ShareCopiedNumericJoin.js";
+import {shareCopiedMoveCycleEntry} from "./ShareCopiedMoveCycleEntry.js";
+import {shareEquivalentNumericEntry} from "./ShareEquivalentNumericEntry.js";
 import {sharePeeledOrderedEntry} from "./SharePeeledOrderedEntry.js";
 import {shareCopiedRepeatUpdate} from "./ShareCopiedRepeatUpdate.js";
 import {shareOpenCallListJoin} from "./ShareOpenCallListJoin.js";
@@ -68,7 +73,15 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
   }
 }
 
+// The wider dual-lane pass is optional. Save only its predecessors so
+// an expansion guard can retry reconstruction without undoing other passes.
+const guardedNumericFallbacks = new WeakMap<BytecodeModule, BytecodeModule>();
+export function guardedNumericFallback(module: BytecodeModule): BytecodeModule | undefined {
+  return guardedNumericFallbacks.get(module);
+}
+
 function normalizeModule(module: BytecodeModule): BytecodeModule {
+  const unlinked = new Map<number, Prototype>();
   const prototypes = module.prototypes.map(prototype => {
     const source = hasUnusableLocalDebugInfo(prototype) ? { ...prototype, locals: [] } : prototype;
     const compact = normalizePrototype(source, module.prototypes);
@@ -107,12 +120,37 @@ function normalizeModule(module: BytecodeModule): BytecodeModule {
     const withNumericLookup = shareCopiedNumericLookupEntry(shareCopiedNumericPretests(sharedPack === repeatedTail ? repeatedTail : normalizePrototype(layoutControlFlow(sharedPack), module.prototypes)));
     const repeated = shareCopiedRepeatUpdate(shareOpenCallListJoin(withNumericLookup));
     const ordered = sharePeeledOrderedEntry(repeated);
-    const normalized = ordered === repeated ? repeated : layoutControlFlow(ordered);
+    const positioned = ordered === repeated ? repeated : layoutControlFlow(ordered);
+    const numericEntry = shareEquivalentNumericEntry(positioned);
+    const positionedNumeric = numericEntry === positioned ? positioned : layoutControlFlow(numericEntry);
+    const fixedConsumerPack = factorOpenArgumentEntries(positionedNumeric, false, true);
+    const withFixedConsumerPack = fixedConsumerPack === positionedNumeric ? positionedNumeric :
+      normalizePrototype(layoutControlFlow(fixedConsumerPack), module.prototypes);
+    const copied = shareTypedNumericFrontiers(shareIdenticalVarargLanes(shareCopiedNumericJoin(shareCopiedMoveCycleEntry(withFixedConsumerPack))));
+    const copiedLayout = copied === withFixedConsumerPack ? copied : normalizePrototype(layoutControlFlow(copied), module.prototypes);
+    let dualLane = linkDualLaneNumericPrep(copiedLayout, true);
+    if (dualLane === copiedLayout) {
+      let sharedExitPrep: number | undefined;
+      const sharedExit = shareEquivalentNumericExit(copiedLayout, pc => { sharedExitPrep = pc; });
+      if (sharedExitPrep !== undefined) {
+        const linkedExit = linkDualLaneNumericPrep(sharedExit, true, sharedExitPrep);
+        if (linkedExit !== sharedExit) dualLane = linkedExit;
+      }
+    }
+    const normalized = dualLane === copiedLayout ? copiedLayout : layoutControlFlow(dualLane);
+    if (dualLane !== copiedLayout) {
+      unlinked.set(prototype.id, copiedLayout);
+      if (copiedLayout !== prototype) normalizationSources.set(copiedLayout, normalizationSource(source));
+    }
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
-  return prototypes.some((prototype, index) => prototype !== module.prototypes[index])
-    ? { ...module, prototypes } : module;
+  if (!prototypes.some((prototype, index) => prototype !== module.prototypes[index])) return module;
+  const normalized = { ...module, prototypes };
+  if (unlinked.size) guardedNumericFallbacks.set(normalized, {
+    ...module, prototypes: prototypes.map(prototype => unlinked.get(prototype.id) ?? prototype),
+  });
+  return normalized;
 }
 
 /** Share two identical update-and-test packets when their continuing
@@ -4448,7 +4486,7 @@ function factorClosedRepeatGate(proto:Prototype, prototypes:readonly Prototype[]
 /** Share identical open CALLs immediately before an open consumer. Keep
  * divergent argument setup on its original arm and fold a matching callee
  * move only when both sides already execute it. */
-export function factorOpenArgumentEntries(proto: Prototype, prefixOnly=false): Prototype {
+export function factorOpenArgumentEntries(proto: Prototype, prefixOnly=false, fixedConsumerOnly=false): Prototype {
   if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i =>
       i.opcode === Opcode.CALL && i.b === 0)) return proto;
   const cfg = buildControlFlowGraph(proto);
@@ -4463,7 +4501,8 @@ export function factorOpenArgumentEntries(proto: Prototype, prefixOnly=false): P
   }
   for (const join of cfg.blocks) {
     const consumer = join.instructions[0];
-    if (join.unreachable || consumer?.opcode !== Opcode.CALL || consumer.b !== 0 || pinned.has(consumer.pc)) continue;
+    if (join.unreachable || consumer?.opcode !== Opcode.CALL || consumer.b !== 0 || pinned.has(consumer.pc) ||
+        (fixedConsumerOnly && consumer.c === 0)) continue;
     const preds = join.predecessors.map(n => cfg.blocks[n]!).filter(b => !b.unreachable);
     if (preds.length !== 2 || preds.some(b => b.successors.length !== 1)) continue;
     const readSuffix = (b: typeof preds[number]) => {
@@ -4492,9 +4531,16 @@ export function factorOpenArgumentEntries(proto: Prototype, prefixOnly=false): P
     // If both arms explicitly stage their one argument, jump only to the
     // common CALL, not either MOVE. The consumer keeps its prefix and arity.
     const prefixed = clone.call.a>consumer.a+1&&clone.finalArgument&&shared.finalArgument;
-    if(prefixOnly ? !prefixed || shareMove : !shareMove&&(clone.call.a!==consumer.a+1||consumer.c!==0))continue;
-    const source = shareMove ? clone.sameMove! : clone.call;
-    const destination = shareMove ? shared.sameMove! : shared.call;
+    // Fixed return arity is independent of open argument arity. Never
+    // turn the inner producer into a scalar phi just because its consumer
+    // returns fixed results. Keep both argument setups and use the common
+    // producer immediately before the consumer. A fixed prefix is handled
+    // by the existing, separately proved case.
+    if(fixedConsumerOnly ? clone.call.a!==consumer.a+1 :
+      prefixOnly ? !prefixed || shareMove : !shareMove&&(clone.call.a!==consumer.a+1||consumer.c!==0))continue;
+    const shareSetup = !fixedConsumerOnly && shareMove;
+    const source = shareSetup ? clone.sameMove! : clone.call;
+    const destination = shareSetup ? shared.sameMove! : shared.call;
     const offset = destination.pc - source.pc - 1;
     if (offset < -32768 || offset > 32767) continue;
     const code = proto.code.slice();

@@ -113,7 +113,7 @@ import { recoverCollectionCallbackNames } from "./reconstruct/CollectionCallback
 import { recoverScalarDefaultValues } from "./reconstruct/ScalarDefaultValues.js";
 import { recoverComparisonScratch } from "./reconstruct/ComparisonScratch.js";
 import { recoverCommonTerminalTails } from "./reconstruct/CommonTerminalTails.js";
-import { normalizeControlFlow } from "./decode/NormalizeControlFlow.js";
+import { guardedNumericFallback, normalizeControlFlow } from "./decode/NormalizeControlFlow.js";
 import { applyOptionalRewrites } from "./reconstruct/OptionalRewrites.js";
 import { releaseWeakResultScopes } from "./reconstruct/WeakResultLifetimes.js";
 import { recoverNativeRootLifetimes } from "./reconstruct/NativeRootLifetimes.js";
@@ -204,6 +204,26 @@ export function defaultCleanupOptions(options: DecompileOptions = {}): CleanupOp
   };
 }
 
+// Late source cleanup assumes structured regions. Cap the size of a
+// speculative reconstruction before passing it to the costlier cleanup
+// walks; ordinary reconstruction is unaffected. Count occurrences even
+// when a source expression is shared in memory but printed several times.
+function exceedsGuardedNumericBudget(root: unknown): boolean {
+  const work = [root];
+  let budget = 1 << 17;
+  while (work.length) {
+    const value = work.pop();
+    if (!value || typeof value !== "object") continue;
+    if (Array.isArray(value)) {
+      for (const element of value) work.push(element);
+      continue;
+    }
+    if ("kind" in value && typeof value.kind === "string" && --budget < 0) return true;
+    for (const child of Object.values(value)) if (child && typeof child === "object") work.push(child);
+  }
+  return false;
+}
+
 export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOptions = {}): DecompileResult {
   const diagnostics = new DiagnosticBag();
   let decoded: DecodeResult;
@@ -258,8 +278,13 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
   }
 
   try {
-    const reconstructionModule = normalizeControlFlow(decoded.module);
-    const reconstructed = reconstructFunction(reconstructionModule, reconstructionModule.prototypes[main.id]!);
+    let reconstructionModule = normalizeControlFlow(decoded.module);
+    let reconstructed = reconstructFunction(reconstructionModule, reconstructionModule.prototypes[main.id]!);
+    const fallback = guardedNumericFallback(reconstructionModule);
+    if (fallback && exceedsGuardedNumericBudget(reconstructed.body)) {
+      reconstructionModule = fallback;
+      reconstructed = reconstructFunction(reconstructionModule, reconstructionModule.prototypes[main.id]!);
+    }
     const factories = recoverClosureFactories(chunk(reconstructed.body.statements), reconstructionModule);
     const lowered = lowerClosureIdentity(factories.ast, reconstructionModule);
     const resolvedKeys = new Set(lowered.resolvedKeys);
