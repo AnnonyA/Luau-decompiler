@@ -1,3 +1,4 @@
+import {shareIdenticalVarargLanes} from "./ShareIdenticalVarargLanes.js";
 import {shareCopiedNumericJoin} from "./ShareCopiedNumericJoin.js";
 import {shareCopiedMoveCycleEntry} from "./ShareCopiedMoveCycleEntry.js";
 import {shareTypedNumericFrontiers} from "./ShareTypedNumericFrontiers.js";
@@ -128,7 +129,7 @@ function normalizeModule(module: BytecodeModule): BytecodeModule {
     const fixedConsumerPack = factorOpenArgumentEntries(positionedNumeric, false, true);
     const withFixedConsumerPack = fixedConsumerPack === positionedNumeric ? positionedNumeric :
       normalizePrototype(layoutControlFlow(fixedConsumerPack), module.prototypes);
-    const typed = shareTypedNumericFrontiers(shareCopiedNumericJoin(shareCopiedMoveCycleEntry(withFixedConsumerPack)));
+    const typed = shareTypedNumericFrontiers(shareIdenticalVarargLanes(shareCopiedNumericJoin(shareCopiedMoveCycleEntry(withFixedConsumerPack))));
     const typedLayout = typed === withFixedConsumerPack ? typed : normalizePrototype(layoutControlFlow(typed), module.prototypes);
     const dualLane = linkDualLaneNumericPrep(typedLayout, true);
     const normalized = dualLane === typedLayout ? typedLayout : layoutControlFlow(dualLane);
