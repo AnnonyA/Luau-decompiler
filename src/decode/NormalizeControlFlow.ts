@@ -1,3 +1,4 @@
+import {shareTypedNumericFrontiers} from "./ShareTypedNumericFrontiers.js";
 import {shareEquivalentNumericEntry} from "./ShareEquivalentNumericEntry.js";
 import {splitExternalDispatchEntries} from "./SplitExternalDispatchEntries.js";
 import {sharePeeledOrderedEntry} from "./SharePeeledOrderedEntry.js";
@@ -125,11 +126,13 @@ function normalizeModule(module: BytecodeModule): BytecodeModule {
     const fixedConsumerPack = factorOpenArgumentEntries(positionedNumeric, false, true);
     const withFixedConsumerPack = fixedConsumerPack === positionedNumeric ? positionedNumeric :
       normalizePrototype(layoutControlFlow(fixedConsumerPack), module.prototypes);
-    const dualLane = linkDualLaneNumericPrep(withFixedConsumerPack, true);
-    const normalized = dualLane === withFixedConsumerPack ? withFixedConsumerPack : layoutControlFlow(dualLane);
-    if (dualLane !== withFixedConsumerPack) {
-      unlinked.set(prototype.id, withFixedConsumerPack);
-      if (withFixedConsumerPack !== prototype) normalizationSources.set(withFixedConsumerPack, normalizationSource(source));
+    const typed = shareTypedNumericFrontiers(withFixedConsumerPack);
+    const typedLayout = typed === withFixedConsumerPack ? typed : normalizePrototype(layoutControlFlow(typed), module.prototypes);
+    const dualLane = linkDualLaneNumericPrep(typedLayout, true);
+    const normalized = dualLane === typedLayout ? typedLayout : layoutControlFlow(dualLane);
+    if (dualLane !== typedLayout) {
+      unlinked.set(prototype.id, typedLayout);
+      if (typedLayout !== prototype) normalizationSources.set(typedLayout, normalizationSource(source));
     }
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
