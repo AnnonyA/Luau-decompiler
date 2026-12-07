@@ -122,11 +122,14 @@ function normalizeModule(module: BytecodeModule): BytecodeModule {
     const dispatched = split === positioned ? positioned : layoutControlFlow(split);
     const numericEntry = shareEquivalentNumericEntry(dispatched);
     const positionedNumeric = numericEntry === dispatched ? dispatched : layoutControlFlow(numericEntry);
-    const dualLane = linkDualLaneNumericPrep(positionedNumeric, true);
-    const normalized = dualLane === positionedNumeric ? positionedNumeric : layoutControlFlow(dualLane);
-    if (dualLane !== positionedNumeric) {
-      unlinked.set(prototype.id, positionedNumeric);
-      if (positionedNumeric !== prototype) normalizationSources.set(positionedNumeric, normalizationSource(source));
+    const fixedConsumerPack = factorOpenArgumentEntries(positionedNumeric, false, true);
+    const withFixedConsumerPack = fixedConsumerPack === positionedNumeric ? positionedNumeric :
+      normalizePrototype(layoutControlFlow(fixedConsumerPack), module.prototypes);
+    const dualLane = linkDualLaneNumericPrep(withFixedConsumerPack, true);
+    const normalized = dualLane === withFixedConsumerPack ? withFixedConsumerPack : layoutControlFlow(dualLane);
+    if (dualLane !== withFixedConsumerPack) {
+      unlinked.set(prototype.id, withFixedConsumerPack);
+      if (withFixedConsumerPack !== prototype) normalizationSources.set(withFixedConsumerPack, normalizationSource(source));
     }
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
@@ -4472,7 +4475,7 @@ function factorClosedRepeatGate(proto:Prototype, prototypes:readonly Prototype[]
 /** Share identical open CALLs immediately before an open consumer. Keep
  * divergent argument setup on its original arm and fold a matching callee
  * move only when both sides already execute it. */
-export function factorOpenArgumentEntries(proto: Prototype, prefixOnly=false): Prototype {
+export function factorOpenArgumentEntries(proto: Prototype, prefixOnly=false, fixedConsumerOnly=false): Prototype {
   if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i =>
       i.opcode === Opcode.CALL && i.b === 0)) return proto;
   const cfg = buildControlFlowGraph(proto);
@@ -4487,7 +4490,8 @@ export function factorOpenArgumentEntries(proto: Prototype, prefixOnly=false): P
   }
   for (const join of cfg.blocks) {
     const consumer = join.instructions[0];
-    if (join.unreachable || consumer?.opcode !== Opcode.CALL || consumer.b !== 0 || pinned.has(consumer.pc)) continue;
+    if (join.unreachable || consumer?.opcode !== Opcode.CALL || consumer.b !== 0 || pinned.has(consumer.pc) ||
+        (fixedConsumerOnly && consumer.c === 0)) continue;
     const preds = join.predecessors.map(n => cfg.blocks[n]!).filter(b => !b.unreachable);
     if (preds.length !== 2 || preds.some(b => b.successors.length !== 1)) continue;
     const readSuffix = (b: typeof preds[number]) => {
@@ -4516,9 +4520,16 @@ export function factorOpenArgumentEntries(proto: Prototype, prefixOnly=false): P
     // If both arms explicitly stage their one argument, jump only to the
     // common CALL, not either MOVE. The consumer keeps its prefix and arity.
     const prefixed = clone.call.a>consumer.a+1&&clone.finalArgument&&shared.finalArgument;
-    if(prefixOnly ? !prefixed || shareMove : !shareMove&&(clone.call.a!==consumer.a+1||consumer.c!==0))continue;
-    const source = shareMove ? clone.sameMove! : clone.call;
-    const destination = shareMove ? shared.sameMove! : shared.call;
+    // Fixed return arity is independent of open argument arity. Never
+    // turn the inner producer into a scalar phi just because its consumer
+    // returns fixed results. Keep both argument setups and use the common
+    // producer immediately before the consumer. A fixed prefix is handled
+    // by the existing, separately proved case.
+    if(fixedConsumerOnly ? clone.call.a!==consumer.a+1 :
+      prefixOnly ? !prefixed || shareMove : !shareMove&&(clone.call.a!==consumer.a+1||consumer.c!==0))continue;
+    const shareSetup = !fixedConsumerOnly && shareMove;
+    const source = shareSetup ? clone.sameMove! : clone.call;
+    const destination = shareSetup ? shared.sameMove! : shared.call;
     const offset = destination.pc - source.pc - 1;
     if (offset < -32768 || offset > 32767) continue;
     const code = proto.code.slice();
