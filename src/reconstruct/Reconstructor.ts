@@ -4040,12 +4040,24 @@ class SourceBuilder {
     // its exact fallback and the same keyed consumer on either path.
     const privateSelectPacket=(i:DecodedInstruction):boolean=>{
       if(keyed?.opcode!==Opcode.SETTABLEKS||i.opcode!==Opcode.FASTCALL1||
-        i.a!==BuiltinFunction.SELECT_VARARG||i.jumpTarget!==keyed.pc)return false;
+        i.a!==BuiltinFunction.SELECT_VARARG||i.jumpTarget===undefined)return false;
       const at=this.proto.instructions.indexOf(i);
-      const [callee,args,call,consumer]=this.proto.instructions.slice(at+1,at+5);
-      return callee?.opcode===Opcode.GETUPVAL&&args?.opcode===Opcode.GETVARARGS&&args.b===0&&
-        call?.opcode===Opcode.CALL&&call.b===0&&call.c===2&&callee.a===call.a&&call.a===keyed.a&&
-        call.a>sink.a&&i.b===call.a+1&&args.a===call.a+2&&consumer===keyed;
+      const [callee,args,call]=this.proto.instructions.slice(at+1,at+4);
+      if(callee?.opcode!==Opcode.GETUPVAL||args?.opcode!==Opcode.GETVARARGS||args.b!==0||
+        call?.opcode!==Opcode.CALL||call.b!==0||call.c!==2||callee.a!==call.a||call.a!==keyed.a||
+        call.a<=sink.a||i.b!==call.a+1||args.a!==call.a+2||
+        i.jumpTarget!==call.pc+call.width)return false;
+      // The fast path and the fallback arrive at the same continuation.
+      // Layout can leave an inert jump adapter between it and the store.
+      let pc=i.jumpTarget;
+      for(let n=0;n<8;n++){
+        if(pc===keyed.pc)return true;
+        const step=this.proto.instructions.find(op=>op.pc===pc);
+        if(step?.opcode===Opcode.JUMP&&step.jumpTarget!==undefined)pc=step.jumpTarget;
+        else if(step?.opcode===Opcode.NOP)pc+=step.width;
+        else return false; // may read the table or modify/consume the call frame
+      }
+      return false;
     };
     // Scratch guards can split the two fills into more than a diamond.
     // Replacing the source local here is safe only when *every* incoming
