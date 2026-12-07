@@ -1,3 +1,4 @@
+import {shareEquivalentNumericEntry} from "./ShareEquivalentNumericEntry.js";
 import {splitExternalDispatchEntries} from "./SplitExternalDispatchEntries.js";
 import {sharePeeledOrderedEntry} from "./SharePeeledOrderedEntry.js";
 import {shareCopiedRepeatUpdate} from "./ShareCopiedRepeatUpdate.js";
@@ -110,7 +111,9 @@ function normalizeModule(module: BytecodeModule): BytecodeModule {
     const ordered = sharePeeledOrderedEntry(repeated);
     const positioned = ordered === repeated ? repeated : layoutControlFlow(ordered);
     const split = splitExternalDispatchEntries(positioned);
-    const normalized = split === positioned ? positioned : layoutControlFlow(split);
+    const dispatched = split === positioned ? positioned : layoutControlFlow(split);
+    const numericEntry = shareEquivalentNumericEntry(dispatched);
+    const normalized = numericEntry === dispatched ? dispatched : layoutControlFlow(numericEntry);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
