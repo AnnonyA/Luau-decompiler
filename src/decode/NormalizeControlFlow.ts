@@ -1,3 +1,4 @@
+import {shareOpenCallListJoin} from "./ShareOpenCallListJoin.js";
 import {separateCycleEntry} from "./SeparateCycleEntry.js";
 import {shareCopiedNumericLookupEntry} from "./ShareCopiedNumericLookupEntry.js";
 import {shareCopiedNumericPretests} from "./ShareCopiedNumericPretests.js";
@@ -95,7 +96,8 @@ function normalizeModule(module: BytecodeModule): BytecodeModule {
     const lookupLayout = entry === refresh ? entry : layoutControlFlow(entry);
     const joined = normalizeCopiedShortCircuit(lookupLayout, module.prototypes);
     const pretest = shareCopiedCycleComparison(joined);
-    const normalized = shareCopiedNumericLookupEntry(shareCopiedNumericPretests(pretest === joined ? pretest : normalizePrototype(layoutControlFlow(pretest), module.prototypes)));
+    const withNumericLookup = shareCopiedNumericLookupEntry(shareCopiedNumericPretests(pretest === joined ? pretest : normalizePrototype(layoutControlFlow(pretest), module.prototypes)));
+    const normalized = shareOpenCallListJoin(withNumericLookup);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
