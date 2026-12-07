@@ -194,16 +194,17 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
   // Prove the entry copies together: align each observable instruction
   // and ensure continuations cannot read differing scratch slots. The
   // supported packets are a lookup and its scalar call or an ordered pretest.
-  const proveCopiedEntry = (cold:number, hot:number, mode:"lookup"|"compare"|"pretest"|"reader"|"calls"|"copied-continuation"|"paired-native-exit"|"duplicated-upvalue-reader"|"copied-type-frontier"|"native-method-entry"="lookup", nativeTruthySlot?:number):boolean => {
+  const proveCopiedEntry = (cold:number, hot:number, mode:"lookup"|"compare"|"pretest"|"reader"|"calls"|"copied-continuation"|"paired-native-exit"|"duplicated-upvalue-reader"|"copied-type-frontier"|"native-method-entry"|"fixed-fill"="lookup", nativeTruthySlot?:number):boolean => {
     // FORNPREP has validated the incoming control value. The fact
     // follows that value through moves, not later writes to its slot.
     const nativeMethod=mode==="native-method-entry";
     const duplicatedReader=mode==="duplicated-upvalue-reader";
     const typeFrontier=mode==="copied-type-frontier";
     const copiedContinuation=mode==="copied-continuation"||mode==="paired-native-exit"||duplicatedReader||typeFrontier;
-    const callPackets=mode==="calls"||copiedContinuation||nativeMethod;
+    const fixedFill=mode==="fixed-fill";
+    const callPackets=mode==="calls"||copiedContinuation||nativeMethod||fixedFill;
     const compare=mode==="compare", orderedPretest=mode==="pretest", upvalueTest=mode==="reader";
-    if(refs.size&&mode!=="lookup"&&!nativeMethod)return false;
+    if(refs.size&&mode!=="lookup"&&!nativeMethod&&!fixedFill)return false;
     type Lane = {pc:number; state:string[]};
     type Pair = {left:Lane; right:Lane; facts:ReadonlyMap<string,boolean>; effects:number;
       renamedWrite?:boolean; comparedMember?:boolean};
@@ -235,7 +236,7 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
       }
       return {trace};
     };
-    const numericSlots=nativeTruthySlot===undefined?[]:nativeMethod
+    const numericSlots=nativeTruthySlot===undefined?[]:nativeMethod||fixedFill
       ?[nativeTruthySlot,nativeTruthySlot+1,nativeTruthySlot+2]:[nativeTruthySlot];
     const work:Pair[]=[{left:{pc:cold,state:base},right:{pc:hot,state:base},
       facts:new Map(numericSlots.map(r=>[base[r]!,true])),effects:0}];
@@ -280,6 +281,36 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
       };
       if(callPackets){
         if(pair.effects>=(copiedContinuation?10:6))return false;
+        if(fixedFill) {
+          // Compare lookup/arithmetic/store as effects rather than assuming
+          // numeric operands or plain tables. A lookup can invoke __index,
+          // the store can invoke __newindex, and the call may mutate cells.
+          const invalidateCells=()=>{
+            for(const slot of refs)a[slot]=b[slot]=`fill-cell:${pair.effects}:${slot}`;
+          };
+          if(x.opcode===Opcode.GETUPVAL&&x.b===y.b) {
+            a[x.a]=b[y.a]=`fill-upvalue:${pair.effects}`;
+          } else if((x.opcode===Opcode.GETTABLEKS||x.opcode===Opcode.SUBK)&&x.constantIndex===y.constantIndex||
+                    x.opcode===Opcode.SUB) {
+            invalidateCells();
+            a[x.a]=b[y.a]=`fill-value:${pair.effects}`;
+            matchedEffect=true;
+          } else if(x.opcode===Opcode.CALL&&x.rawWord===y.rawWord&&x.b>0&&x.c===2&&
+                    ![...refs].some(slot=>slot>=x.a)) {
+            for(let r=x.a+1;r<base.length;r++){
+              a[r]=`fill-call-scratch:${pair.effects}:${r}:${a[r]}`;
+              b[r]=`fill-call-scratch:${pair.effects}:${r}:${b[r]}`;
+            }
+            invalidateCells();
+            a[x.a]=b[y.a]=`fill-call-result:${pair.effects}`;
+            matchedEffect=true;
+          } else if(x.opcode===Opcode.SETTABLE&&x.rawWord===y.rawWord) {
+            invalidateCells();
+            matchedEffect=true;
+          } else return false;
+          if(!enqueue(next(x),next(y)))return false;
+          continue;
+        }
         // NAMECALL can perform a lookup with effects. Align it together
         // with its fixed-arity CALL; do not drop or duplicate either.
         if(nativeMethod&&x.opcode===Opcode.NAMECALL&&x.rawWord===y.rawWord&&x.aux===y.aux){
@@ -552,7 +583,8 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
     if(!block||block.startPc!==cold||block.predecessors.length!==1||block.predecessors[0]!==cfg.blockOfPc.get(prep.pc))continue;
     const methodOpener=opener.opcode===Opcode.JUMPIF||opener.opcode===Opcode.JUMPIFNOT;
     const methodExit=(i:DecodedInstruction)=>signed===1&&methodOpener&&opener.jumpTarget===i.jumpTarget&&sameExit(next(i),exit,true);
-    const matching=latches.filter(i=>i.a===prep.a&&(through(next(i))===exit||methodExit(i)||signed===1&&(sameExit(next(i),exit)||sameTruthExit(next(i),exit)||sameReaderExit(i,exit)||sameValueClosureExit(next(i),exit)||sameCopiedTruthSetup(next(i),exit))));
+    const copiedFillExit=(i:DecodedInstruction)=>methodOpener&&opener.jumpTarget===i.jumpTarget&&sameExit(next(i),exit);
+    const matching=latches.filter(i=>i.a===prep.a&&(through(next(i))===exit||methodExit(i)||copiedFillExit(i)||signed===1&&(sameExit(next(i),exit)||sameTruthExit(next(i),exit)||sameReaderExit(i,exit)||sameValueClosureExit(next(i),exit)||sameCopiedTruthSetup(next(i),exit))));
     if(matching.length!==1)continue;
     const latch=matching[0]!, hot=latch.jumpTarget;
     if(hot===undefined||hot===cold||hot===exit||!get(hot)||pinned.has(hot))continue;
@@ -578,7 +610,11 @@ function shareEntry(proto:Prototype, prototypes:readonly Prototype[]):Prototype 
     const nativeMethodEntry = (!copiedExit||methodExit(latch)) && methodOpener && opener.jumpTarget===hot &&
       prepBlock!==undefined && !pinned.has(prep.pc) && dom.dominates(prepBlock,latchBlock) &&
       proveCopiedEntry(cold,hot,"native-method-entry",prep.a);
-    let copiedCall=nativeControlGuard || exactFill || sharedMethod || nativeMethodEntry;
+    const fixedFill=methodOpener&&opener.jumpTarget===hot&&
+      (!copiedExit||copiedFillExit(latch))&&prepBlock!==undefined&&
+      !pinned.has(prep.pc)&&dom.dominates(prepBlock,latchBlock)&&
+      proveCopiedEntry(cold,hot,"fixed-fill",prep.a);
+    let copiedCall=nativeControlGuard || exactFill || sharedMethod || nativeMethodEntry || fixedFill;
     if(!copiedCall&&signed===undefined){
       if(copiedExit||prepBlock===undefined||pinned.has(prep.pc)||!dom.dominates(prepBlock,latchBlock)||
         !proveCopiedEntry(cold,hot)&&!proveCopiedEntry(cold,hot,"calls")&&!proveCopiedEntry(cold,hot,"copied-continuation"))continue;
