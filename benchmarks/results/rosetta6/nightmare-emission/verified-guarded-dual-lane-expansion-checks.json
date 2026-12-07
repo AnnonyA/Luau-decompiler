@@ -1,0 +1,394 @@
+{
+  "base": [
+    {
+      "generator": "typed-v3",
+      "cases": 1,
+      "profiles": [
+        "O0g1+x7+o1"
+      ],
+      "totals": {
+        "base": {
+          "mismatch": 1
+        }
+      },
+      "by_profile": {
+        "base": {
+          "O0g1+x7+o1": 1
+        }
+      },
+      "failures": {
+        "base": [
+          {
+            "case": "error_paths",
+            "profile": "O0g1+x7+o1",
+            "kind": "mismatch",
+            "detail": "printed 0 lines, want 36"
+          }
+        ]
+      }
+    },
+    {
+      "generator": "typed-v3",
+      "cases": 1,
+      "profiles": [
+        "O0g1+x7+o1"
+      ],
+      "totals": {
+        "base": {
+          "mismatch": 1
+        }
+      },
+      "by_profile": {
+        "base": {
+          "O0g1+x7+o1": 1
+        }
+      },
+      "failures": {
+        "base": [
+          {
+            "case": "inventory",
+            "profile": "O0g1+x7+o1",
+            "kind": "mismatch",
+            "detail": "printed 0 lines, want 7"
+          }
+        ]
+      }
+    },
+    {
+      "generator": "typed-v3",
+      "cases": 1,
+      "profiles": [
+        "O0g1+x7+o1"
+      ],
+      "totals": {
+        "base": {
+          "mismatch": 1
+        }
+      },
+      "by_profile": {
+        "base": {
+          "O0g1+x7+o1": 1
+        }
+      },
+      "failures": {
+        "base": [
+          {
+            "case": "loop_closures",
+            "profile": "O0g1+x7+o1",
+            "kind": "mismatch",
+            "detail": "printed 0 lines, want 12"
+          }
+        ]
+      }
+    },
+    {
+      "generator": "typed-v3",
+      "cases": 1,
+      "profiles": [
+        "O0g1+x7+o1"
+      ],
+      "totals": {
+        "base": {
+          "mismatch": 1
+        }
+      },
+      "by_profile": {
+        "base": {
+          "O0g1+x7+o1": 1
+        }
+      },
+      "failures": {
+        "base": [
+          {
+            "case": "operators",
+            "profile": "O0g1+x7+o1",
+            "kind": "mismatch",
+            "detail": "printed 0 lines, want 35"
+          }
+        ]
+      }
+    },
+    {
+      "generator": "typed-v3",
+      "cases": 1,
+      "profiles": [
+        "O0g1+x7+o1"
+      ],
+      "totals": {
+        "base": {
+          "mismatch": 1
+        }
+      },
+      "by_profile": {
+        "base": {
+          "O0g1+x7+o1": 1
+        }
+      },
+      "failures": {
+        "base": [
+          {
+            "case": "readability",
+            "profile": "O0g1+x7+o1",
+            "kind": "mismatch",
+            "detail": "printed 0 lines, want 7"
+          }
+        ]
+      }
+    },
+    {
+      "generator": "typed-v3",
+      "cases": 1,
+      "profiles": [
+        "O0g1+x7+o1"
+      ],
+      "totals": {
+        "base": {
+          "mismatch": 1
+        }
+      },
+      "by_profile": {
+        "base": {
+          "O0g1+x7+o1": 1
+        }
+      },
+      "failures": {
+        "base": [
+          {
+            "case": "roblox_inventory",
+            "profile": "O0g1+x7+o1",
+            "kind": "mismatch",
+            "detail": "printed 0 lines, want 15"
+          }
+        ]
+      }
+    }
+  ],
+  "candidate": [
+    {
+      "generator": "typed-v3",
+      "cases": 1,
+      "profiles": [
+        "O0g1+x7+o1"
+      ],
+      "totals": {
+        "candidate": {
+          "mismatch": 1
+        }
+      },
+      "by_profile": {
+        "candidate": {
+          "O0g1+x7+o1": 1
+        }
+      },
+      "failures": {
+        "candidate": [
+          {
+            "case": "error_paths",
+            "profile": "O0g1+x7+o1",
+            "kind": "mismatch",
+            "detail": "printed 0 lines, want 36"
+          }
+        ]
+      }
+    },
+    {
+      "generator": "typed-v3",
+      "cases": 1,
+      "profiles": [
+        "O0g1+x7+o1"
+      ],
+      "totals": {
+        "candidate": {
+          "pass": 1
+        }
+      },
+      "by_profile": {},
+      "failures": {},
+      "quality": {
+        "round_trips": 1,
+        "by_decompiler": {
+          "candidate": {
+            "round_trips": 1,
+            "similarity": 42.85496771335602,
+            "size": 2.7897347174163785,
+            "locals": 5.879518072289157,
+            "nesting": 5.0,
+            "endless": 0,
+            "cpu_ms_median": 8768.633,
+            "cpu_ms_total": 8768.633
+          }
+        }
+      }
+    },
+    {
+      "generator": "typed-v3",
+      "cases": 1,
+      "profiles": [
+        "O0g1+x7+o1"
+      ],
+      "totals": {
+        "candidate": {
+          "mismatch": 1
+        }
+      },
+      "by_profile": {
+        "candidate": {
+          "O0g1+x7+o1": 1
+        }
+      },
+      "failures": {
+        "candidate": [
+          {
+            "case": "loop_closures",
+            "profile": "O0g1+x7+o1",
+            "kind": "mismatch",
+            "detail": "printed 0 lines, want 12"
+          }
+        ]
+      }
+    },
+    {
+      "generator": "typed-v3",
+      "cases": 1,
+      "profiles": [
+        "O0g1+x7+o1"
+      ],
+      "totals": {
+        "candidate": {
+          "pass": 1
+        }
+      },
+      "by_profile": {},
+      "failures": {},
+      "quality": {
+        "round_trips": 1,
+        "by_decompiler": {
+          "candidate": {
+            "round_trips": 1,
+            "similarity": 39.173927903175354,
+            "size": 3.0718843843843846,
+            "locals": 5.712121212121212,
+            "nesting": 6.0,
+            "endless": 0,
+            "cpu_ms_median": 6050.803,
+            "cpu_ms_total": 6050.803
+          }
+        }
+      }
+    },
+    {
+      "generator": "typed-v3",
+      "cases": 1,
+      "profiles": [
+        "O0g1+x7+o1"
+      ],
+      "totals": {
+        "candidate": {
+          "mismatch": 1
+        }
+      },
+      "by_profile": {
+        "candidate": {
+          "O0g1+x7+o1": 1
+        }
+      },
+      "failures": {
+        "candidate": [
+          {
+            "case": "readability",
+            "profile": "O0g1+x7+o1",
+            "kind": "mismatch",
+            "detail": "printed 0 lines, want 7"
+          }
+        ]
+      }
+    },
+    {
+      "generator": "typed-v3",
+      "cases": 1,
+      "profiles": [
+        "O0g1+x7+o1"
+      ],
+      "totals": {
+        "candidate": {
+          "mismatch": 1
+        }
+      },
+      "by_profile": {
+        "candidate": {
+          "O0g1+x7+o1": 1
+        }
+      },
+      "failures": {
+        "candidate": [
+          {
+            "case": "roblox_inventory",
+            "profile": "O0g1+x7+o1",
+            "kind": "mismatch",
+            "detail": "printed 0 lines, want 15"
+          }
+        ]
+      }
+    }
+  ],
+  "repeat": [
+    {
+      "generator": "typed-v3",
+      "cases": 1,
+      "profiles": [
+        "O0g1+x7+o1"
+      ],
+      "totals": {
+        "candidate": {
+          "pass": 1
+        }
+      },
+      "by_profile": {},
+      "failures": {},
+      "quality": {
+        "round_trips": 1,
+        "by_decompiler": {
+          "candidate": {
+            "round_trips": 1,
+            "similarity": 42.85496771335602,
+            "size": 2.7897347174163785,
+            "locals": 5.879518072289157,
+            "nesting": 5.0,
+            "endless": 0,
+            "cpu_ms_median": 9922.788,
+            "cpu_ms_total": 9922.788
+          }
+        }
+      }
+    },
+    {
+      "generator": "typed-v3",
+      "cases": 1,
+      "profiles": [
+        "O0g1+x7+o1"
+      ],
+      "totals": {
+        "candidate": {
+          "pass": 1
+        }
+      },
+      "by_profile": {},
+      "failures": {},
+      "quality": {
+        "round_trips": 1,
+        "by_decompiler": {
+          "candidate": {
+            "round_trips": 1,
+            "similarity": 39.173927903175354,
+            "size": 3.0718843843843846,
+            "locals": 5.712121212121212,
+            "nesting": 6.0,
+            "endless": 0,
+            "cpu_ms_median": 5455.261,
+            "cpu_ms_total": 5455.261
+          }
+        }
+      }
+    }
+  ]
+}
