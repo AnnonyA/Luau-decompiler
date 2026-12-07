@@ -70,7 +70,15 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
   }
 }
 
+// The wider dual-lane pass is optional. Save only its predecessors so
+// an expansion guard can retry reconstruction without undoing other passes.
+const guardedNumericFallbacks = new WeakMap<BytecodeModule, BytecodeModule>();
+export function guardedNumericFallback(module: BytecodeModule): BytecodeModule | undefined {
+  return guardedNumericFallbacks.get(module);
+}
+
 function normalizeModule(module: BytecodeModule): BytecodeModule {
+  const unlinked = new Map<number, Prototype>();
   const prototypes = module.prototypes.map(prototype => {
     const source = hasUnusableLocalDebugInfo(prototype) ? { ...prototype, locals: [] } : prototype;
     const compact = normalizePrototype(source, module.prototypes);
@@ -113,12 +121,22 @@ function normalizeModule(module: BytecodeModule): BytecodeModule {
     const split = splitExternalDispatchEntries(positioned);
     const dispatched = split === positioned ? positioned : layoutControlFlow(split);
     const numericEntry = shareEquivalentNumericEntry(dispatched);
-    const normalized = numericEntry === dispatched ? dispatched : layoutControlFlow(numericEntry);
+    const positionedNumeric = numericEntry === dispatched ? dispatched : layoutControlFlow(numericEntry);
+    const dualLane = linkDualLaneNumericPrep(positionedNumeric, true);
+    const normalized = dualLane === positionedNumeric ? positionedNumeric : layoutControlFlow(dualLane);
+    if (dualLane !== positionedNumeric) {
+      unlinked.set(prototype.id, positionedNumeric);
+      if (positionedNumeric !== prototype) normalizationSources.set(positionedNumeric, normalizationSource(source));
+    }
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
-  return prototypes.some((prototype, index) => prototype !== module.prototypes[index])
-    ? { ...module, prototypes } : module;
+  if (!prototypes.some((prototype, index) => prototype !== module.prototypes[index])) return module;
+  const normalized = { ...module, prototypes };
+  if (unlinked.size) guardedNumericFallbacks.set(normalized, {
+    ...module, prototypes: prototypes.map(prototype => unlinked.get(prototype.id) ?? prototype),
+  });
+  return normalized;
 }
 
 /** Share two identical update-and-test packets when their continuing
