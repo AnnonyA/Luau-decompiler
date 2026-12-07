@@ -21,7 +21,7 @@ import { findNaturalLoops, followPureJumps, type NaturalLoop } from "../cfg/Natu
 import { structureControlFlow, type StructureInfo } from "../cfg/Structure.js";
 import type { LuauConstant } from "../decode/Constant.js";
 import type { DecodedInstruction } from "../decode/DecodedInstruction.js";
-import { CaptureType, Opcode, isFastCall } from "../decode/Opcode.js";
+import { BuiltinFunction, CaptureType, Opcode, isFastCall } from "../decode/Opcode.js";
 import {lineAt, type BytecodeModule, type Prototype} from "../decode/Prototype.js";
 import type { Diagnostic } from "../diagnostics.js";
 import { buildSsa, type SsaFunction } from "../ssa/SsaBuilder.js";
@@ -38,6 +38,7 @@ import { analyzeClosureCachePriming, closureCacheKey, type CaptureIdentity } fro
 import { groupDebugDeclarations, parallelLocalDefinitions } from "./DebugDeclarations.js";
 import { sharedGuardShape, sharedGuardRegion, twoSidedGuardRegion } from "./SharedGuards.js";
 import { nativeUpvalueTypes } from "./NativeFormalTypes.js";
+import { provesPrivateOpenListSuffix } from "./PrivateOpenListSuffix.js";
 import { restoreTemplateFieldOrder } from "./TemplateFieldOrder.js";
 
 export interface FunctionIr {
@@ -98,8 +99,17 @@ function iterationTopology(ir: FunctionIr): IterationTopology {
 /** Global reachability from an outer boundary can return along a cycle.
  * Keep a join both arms must enter first, without entering a new loop,
  * crossing the boundary, or starting another iteration. */
+function detachedArmChangesOwnership(insn: DecodedInstruction): boolean {
+  return insn.capture !== undefined || insn.opcode === Opcode.CLOSEUPVALS ||
+    insn.opcode === Opcode.NEWCLOSURE || insn.opcode === Opcode.DUPCLOSURE ||
+    insn.opcode === Opcode.JUMPBACK || insn.opcode === Opcode.BREAK ||
+    insn.opcode === Opcode.GETVARARGS || insn.call?.argumentCount === "multret" ||
+    insn.call?.resultCount === "multret";
+}
+
 export function keepsEarlierLocalJoin(
-  ir: FunctionIr, split: BasicBlock, loop: NaturalLoop | undefined, join: number, stop: number, visited: ReadonlySet<number>, emitted: ReadonlySet<number>,
+  ir: FunctionIr, split: BasicBlock, loop: NaturalLoop | undefined, join: number, stop: number,
+  visited: ReadonlySet<number>, emitted: ReadonlySet<number>, isRoutedBoundary?: (id: number) => boolean,
 ): boolean {
   if (join === stop || join === split.id || join === loop?.header || emitted.has(join) || visited.has(join) ||
       !ir.postDominators.postDominates(join, split.id) ||
@@ -107,7 +117,22 @@ export function keepsEarlierLocalJoin(
   const topology = iterationTopology(ir);
   const inside = loop && topology.members.get(loop);
   if (topology.headers.has(join)) return false;
-  if (loop && (!inside || !inside.has(join) || inside.has(stop))) return false;
+  // An exit suffix may still be emitted under the active loop, even though
+  // none of its blocks can reach the loop latch. Keep a private linear
+  // diamond in that suffix, but never use this to cross an iteration or
+  // to replace an exit target with a plain branch join.
+  const detached = isRoutedBoundary !== undefined && inside !== undefined &&
+    !inside.has(split.id) && !inside.has(join) && inside.has(stop);
+  if (loop && (!inside || (!detached && (!inside.has(join) || inside.has(stop))))) return false;
+  const splitOwners = detached ? topology.owners.get(split.id) ?? [] : [];
+  const staysDetached = (id: number): boolean => {
+    const owners = topology.owners.get(id) ?? [];
+    return owners.length === splitOwners.length && splitOwners.every(owner => owner.has(id)) &&
+      !isRoutedBoundary!(id);
+  };
+  if (detached && (!staysDetached(split.id) || !staysDetached(join) ||
+      followPureJumps(ir.cfg, join) !== join ||
+      split.instructions.some(detachedArmChangesOwnership))) return false;
   // With no active loop, do not steal a region that belongs to one.
   if (!loop && (topology.owners.has(split.id) || topology.owners.has(join))) return false;
   // Use a bounded all-path proof, not mere reachability. An edge around
@@ -115,14 +140,16 @@ export function keepsEarlierLocalJoin(
   const state = new Map<number, 1 | 2>();
   const prove = (id: number): boolean => {
     if (id === join) return true;
-    if (id === stop || (inside ? !inside.has(id) : topology.owners.has(id)) ||
+    if (id === stop || (detached ? !staysDetached(id) : inside ? !inside.has(id) : topology.owners.has(id)) ||
         id === split.id || id === loop?.latch ||
         emitted.has(id) || visited.has(id) || topology.headers.has(id)) return false;
     const checked = state.get(id);
     if (checked !== undefined) return checked === 2;
     if (state.size >= 32) return false;
     const block = ir.cfg.blocks[id];
-    if (!block || block.unreachable || block.successors.length === 0) return false;
+    if (!block || block.unreachable || block.successors.length === 0 ||
+        (detached && (block.successors.length !== 1 || !ir.dominators.dominates(split.id, id) ||
+          block.instructions.some(detachedArmChangesOwnership)))) return false;
     state.set(id, 1);
     if (!block.successors.every(prove)) return false;
     state.set(id, 2);
@@ -452,6 +479,8 @@ class SourceBuilder {
   private registerUseIndexBudget = 1_500_000;
   private readonly lastNonTableDefinition = new Map<number, Map<number, number>>();
   private readonly definitionUses = new Map<string, {count: number; outsideBlock: boolean}>();
+  private definitionVisitMarks?: Uint32Array;
+  private definitionVisitEpoch = 0;
   private readonly phiNames = new Map<string, string>();
   private readonly phiInputs = new Map<number, string[]>();
   private readonly phiFamilies = new Map<string, Set<string>>();
@@ -2549,8 +2578,16 @@ class SourceBuilder {
     const separateReturn = candidateJoin !== undefined && activeLoop === undefined &&
       (stop === undefined || (stop !== candidateJoin && outerReturns)) &&
       this.terminalPathPackJoins.has(candidateJoin);
+    const detachedBoundary = activeLoop && stop !== undefined && candidateJoin !== undefined &&
+      !activeLoop.blocks.includes(basic.id) && !activeLoop.blocks.includes(candidateJoin) &&
+      !this.openPacks.size && this.pendingStack.every(pending => pending.flushed)
+      ? (id: number) => {
+        const tail = this.loopTails.get(activeLoop);
+        return id === this.loopFollow(activeLoop) || id === tail?.entry || id === tail?.follow ||
+          this.isPureLoopLatch(id, activeLoop);
+      } : undefined;
     const join = separateReturn ? undefined : stop !== undefined && candidateJoin !== undefined &&
-      !keepsEarlierLocalJoin(this.ir, basic, activeLoop, candidateJoin, stop, visited, this.emitted) &&
+      !keepsEarlierLocalJoin(this.ir, basic, activeLoop, candidateJoin, stop, visited, this.emitted, detachedBoundary) &&
       !this.ir.dominators.dominates(stop, basic.id) &&
       (this.reachesWithoutBackedge(stop, candidateJoin) ||
         (activeLoop?.blocks.includes(stop) &&
@@ -3897,7 +3934,8 @@ class SourceBuilder {
 
   /** A copied table may survive as scratch for JUMPIF/JUMPIFNOT only.
    * Prove every path stops reading it before it can observe table identity. */
-  private openListTruthCopy(copy: DecodedInstruction, home: number): boolean {
+  private openListTruthCopy(copy: DecodedInstruction, home: number,
+    permitsFastCall: (i: DecodedInstruction) => boolean = () => false): boolean {
     const cfg=this.ir.cfg, reg=copy.a;
     if(this.referenceCaptureCanReach(reg,copy.pc)&&!this.noOpenCellsAtPrep(home,copy.pc,reg))return false;
     const todo:Array<[number,number]>=[[home,copy.pc+copy.width]], seen=new Set<string>();
@@ -3910,7 +3948,7 @@ class SourceBuilder {
       let killed=false;
       for(const i of block.instructions){
         if(i.pc<from)continue;
-        if(--budget<0||isFastCall(i.opcode)||i.opcode===Opcode.FINCONSTRUCT||
+        if(--budget<0||isFastCall(i.opcode)&&!permitsFastCall(i)||i.opcode===Opcode.FINCONSTRUCT||
           i.opcode===Opcode.NATIVECALL||i.opcode===Opcode.BREAK||
           i.opcode===Opcode.CLOSEUPVALS&&i.a<=reg)return false;
         if(i.uses.includes(reg)&&i.opcode!==Opcode.JUMPIF&&i.opcode!==Opcode.JUMPIFNOT)return false;
@@ -3931,6 +3969,47 @@ class SourceBuilder {
   /** An already materialized empty table in a simple diamond can be
    * replaced by the arm's completed list only when no operation has
    * observed the original identity, on either path. */
+  private completePrivateOpenList(
+    sink: DecodedInstruction, fields: TableField[], pending: PendingTable | undefined, statements: Statement[],
+  ): boolean {
+    const start = sink.aux ?? 1;
+    if (sink.c !== 0 || start <= 1) return false;
+    // The regular pending constructor already keeps an ordinary contiguous
+    // prefix and its open tail in one literal.
+    if (pending?.register === sink.a && pending.fields.length === start - 1 &&
+        pending.fields.every((field, index) => field.list && field.key?.kind === "literal" &&
+          field.key.value === index + 1)) return false;
+    const {cfg, ssa, dominators} = this.ir;
+    const home = cfg.blockOfPc.get(sink.pc);
+    if (home === undefined) return false;
+    const value = ssa.useAt.get(`${home}:${sink.pc}:${sink.a}`);
+    const allocation = value === undefined ? undefined : ssa.values[value]?.instruction;
+    const origin = allocation && cfg.blockOfPc.get(allocation.pc);
+    if (!allocation || origin === undefined ||
+        !provesPrivateOpenListSuffix(sink, allocation, start + fields.length - 1, cfg, dominators) ||
+        (this.referenceCaptureCanReach(sink.a, allocation.pc) && !this.noOpenCellsAtPrep(origin, allocation.pc, sink.a, true)) ||
+        (this.referenceCaptureCanReach(sink.a, sink.pc) && !this.noOpenCellsAtPrep(home, sink.pc, sink.a, true))) return false;
+    if (pending?.register === sink.a && !pending.flushed && pending.startPc === allocation.pc) {
+      statements.push(...this.flushPending(pending));
+    }
+    const owner = this.env.get(sink.a);
+    if (!owner?.name || !owner.pinned || owner.alias || owner.forwardRef || !this.isDeclaredInScope(owner.name)) return false;
+    // Retain all prefix slots, including holes, and give the tail its true list
+    // context rather than a keyed field's single-result context. A contiguous
+    // constructor also preserves the original array sizing for sparse length.
+    const table = ident(owner.name);
+    const prefix = Array.from({length: start - 1}, (_, index): TableField => {
+      const key = lit(index + 1);
+      return {list: true, key, value: {kind: "index", table, key}};
+    });
+    const values = fields.map((field, i) => i === fields.length - 1 ? field :
+      {...field, value: singleValue(field.value)});
+    statements.push({kind: "assign", targets: [table], values: [
+      {kind: "table", fields: normalizeArrayFields([...prefix, ...values])},
+    ]});
+    return true;
+  }
+
   private privateOpenListOwner(sink: DecodedInstruction, keyed?:DecodedInstruction): string | undefined {
     const prefix=(sink.aux??1)-1;
     if (sink.c !== 0 || prefix < 0 || prefix > 24 || sink.b <= sink.a) return undefined;
@@ -3956,24 +4035,53 @@ class SourceBuilder {
     const simpleDiamond=!prefix&&!keyed&&simpleArms.length===2&&simpleArms.some(b=>b.id===home)&&
       simpleArms.every(b=>!b.unreachable&&b.predecessors.length===1&&b.predecessors[0]===guard.id&&
         b.successors.length===1&&b.successors[0]===simpleArms[0]!.successors[0]);
+    // A select-vararg fast path accesses the original varargs and the
+    // explicit index, not the fresh table below its call frame. Require
+    // its exact fallback and the same keyed consumer on either path.
+    const privateSelectPacket=(i:DecodedInstruction):boolean=>{
+      if(keyed?.opcode!==Opcode.SETTABLEKS||i.opcode!==Opcode.FASTCALL1||
+        i.a!==BuiltinFunction.SELECT_VARARG||i.jumpTarget!==keyed.pc)return false;
+      const at=this.proto.instructions.indexOf(i);
+      const [callee,args,call,consumer]=this.proto.instructions.slice(at+1,at+5);
+      return callee?.opcode===Opcode.GETUPVAL&&args?.opcode===Opcode.GETVARARGS&&args.b===0&&
+        call?.opcode===Opcode.CALL&&call.b===0&&call.c===2&&callee.a===call.a&&call.a===keyed.a&&
+        call.a>sink.a&&i.b===call.a+1&&args.a===call.a+2&&consumer===keyed;
+    };
     // Scratch guards can split the two fills into more than a diamond.
     // Replacing the source local here is safe only when *every* incoming
     // path to this fill still holds the same, empty and unseen allocation.
-    if(!simpleDiamond&&alloc?.opcode===Opcode.NEWTABLE&&alloc.a===sink.a&&home!==guard.id&&
-      this.ir.dominators.dominates(guard.id,home)&&
-      (!this.referenceCaptureCanReach(sink.a,alloc.pc)||this.noOpenCellsAtPrep(guard.id,alloc.pc,sink.a))){
+    const privateAllocation=(i:DecodedInstruction|undefined,blockId:number):i is DecodedInstruction=>
+      i?.opcode===Opcode.NEWTABLE&&i.a===sink.a&&
+      (!this.referenceCaptureCanReach(sink.a,i.pc)||this.noOpenCellsAtPrep(blockId,i.pc,sink.a));
+    const prefixPhi=prefix&&!alloc&&guard.predecessors.length===2
+      ? this.ir.ssa.phis.get(guard.id)?.find(p=>p.value===id&&p.register===sink.a) : undefined;
+    let firstAllocation:DecodedInstruction|undefined;
+    const canStartAtJoin=prefixPhi?.operands.length===2&&prefixPhi.operands.every(arm=>{
+      const lane=cfg.blocks[arm.pred]!, incoming=this.ir.ssa.values[arm.value], make=incoming?.instruction;
+      if(incoming?.block!==lane.id||lane.unreachable||lane.successors.length!==1||lane.successors[0]!==guard.id||
+        !privateAllocation(make,lane.id)||make.b!==0||
+        (firstAllocation&&(make.rawWord!==firstAllocation.rawWord||make.aux!==firstAllocation.aux))||
+        lane.instructions.some(i=>i.pc>make.pc&&(observes(i)||i.opcode===Opcode.CLOSEUPVALS&&i.a<=sink.a)))return false;
+      firstAllocation=make;
+      return true;
+    });
+    // A prefixed list may allocate independently on the two sides of a
+    // pure layout fork; both are empty and private at their common phi.
+    if(!simpleDiamond&&(privateAllocation(alloc,guard.id)||canStartAtJoin)&&home!==guard.id&&
+      this.ir.dominators.dominates(guard.id,home)){
       const checking=new Set<number>(), proved=new Set<number>();
       let instructions=0, prefixOwner:DecodedInstruction|undefined;
       const privatePath=(id:number):boolean=>{
         if(proved.has(id))return true;
         const b=cfg.blocks[id]!;
-        if(checking.has(id)||checking.size+proved.size>=(prefix?32:12)||b.unreachable||
+        if(checking.has(id)||checking.size+proved.size>=(prefix?64:12)||b.unreachable||
           !this.ir.dominators.dominates(guard.id,id))return false;
         checking.add(id);
         for(const i of b.instructions){
-          if(id===guard.id&&i.pc<=alloc.pc)continue;
+          if(id===guard.id&&alloc&&i.pc<=alloc.pc)continue;
           if(id===home&&i.pc>=sink.pc)break;
-          if(++instructions>(prefix?180:100)||isFastCall(i.opcode)||i.opcode===Opcode.CLOSEUPVALS&&i.a<=sink.a)return false;
+          if(++instructions>(prefix?384:100)||isFastCall(i.opcode)&&!privateSelectPacket(i)||
+            i.opcode===Opcode.CLOSEUPVALS&&i.a<=sink.a)return false;
           if(i===keyed)continue;
           if(prefix&&i.opcode===Opcode.SETLIST&&i.a===sink.a&&i.b>sink.a&&i.aux===1&&i.c===prefix+1&&
             this.ir.dominators.dominates(id,home)){
@@ -3981,7 +4089,7 @@ class SourceBuilder {
             prefixOwner=i;
             continue;
           }
-          if(observes(i)&&!(i.opcode===Opcode.MOVE&&i.b===sink.a&&i.a!==sink.a&&this.openListTruthCopy(i,id)))
+          if(observes(i)&&!(i.opcode===Opcode.MOVE&&i.b===sink.a&&i.a!==sink.a&&this.openListTruthCopy(i,id,privateSelectPacket)))
             return false;
         }
         if(id!==guard.id){
@@ -4602,21 +4710,22 @@ class SourceBuilder {
   private privateVarargRecordSuffix(basic:BasicBlock,index:number):Statement[]|undefined {
     const [store,producer,sink]=basic.instructions.slice(index,index+3);
     const keyedProducer=basic.instructions[index-1], keyedArgs=basic.instructions[index-2];
-    // The keyed value reads the same varargs. Require its own pack to be
-    // adjacent too: a join may otherwise have materialized it as a scalar.
-    if(!store||store.opcode!==Opcode.SETTABLE||keyedProducer?.call?.argumentCount!=="multret"||
-      keyedProducer.call.resultCount!==1||keyedProducer.a!==store.a||
+    if(!store||store.opcode!==Opcode.SETTABLE&&store.opcode!==Opcode.SETTABLEKS)return;
+    const name=store.opcode===Opcode.SETTABLEKS?this.stringConstant(store.constantIndex??-1):undefined;
+    if(store.opcode===Opcode.SETTABLEKS?name===undefined:
+      keyedProducer?.call?.argumentCount!=="multret"||keyedProducer.call.resultCount!==1||keyedProducer.a!==store.a||
       keyedArgs?.opcode!==Opcode.GETVARARGS||keyedArgs.b!==0||keyedArgs.a<=keyedProducer.a||
-      this.consumed.has(keyedArgs.pc)||this.consumed.has(keyedProducer.pc)||
-      producer?.opcode!==Opcode.GETVARARGS||
+      this.consumed.has(keyedArgs.pc)||this.consumed.has(keyedProducer.pc))return;
+    if(producer?.opcode!==Opcode.GETVARARGS||
       producer.b!==0||sink?.opcode!==Opcode.SETLIST||sink.c!==0||sink.aux!==1||
-      sink.a!==store.b||producer.a!==sink.b||store.a===sink.a||store.c===sink.a||
+      sink.a!==store.b||producer.a!==sink.b||store.a===sink.a||store.opcode===Opcode.SETTABLE&&store.c===sink.a||
       this.pendingStack.length||this.openPacks.size||this.consumed.has(producer.pc)||
       this.consumed.has(sink.pc)||this.terminalVarargProducers.has(producer.pc)||
       !this.isPackForwarded(producer.a,producer.pc))return;
     const owner=this.privateOpenListOwner(sink,store);
     if(!owner)return;
-    const key=this.readRegister(store.c,store),value=singleValue(this.readRegister(store.a,store));
+    const key=name===undefined?this.readRegister(store.c,store):lit(name);
+    const value=singleValue(this.readRegister(store.a,store));
     const produced=this.interpret(producer);
     const fields:TableField[]=[{key,value},{list:true,value:this.readRegister(sink.b,sink)}];
     return [...produced.statements,{kind:"assign",targets:[ident(owner)],values:[{kind:"table",fields}]}];
@@ -4632,7 +4741,7 @@ class SourceBuilder {
       if (this.consumed.has(insn.pc) || isControlOnly(insn.opcode)) {
         continue;
       }
-      if(insn.opcode===Opcode.SETTABLE){
+      if(insn.opcode===Opcode.SETTABLE||insn.opcode===Opcode.SETTABLEKS){
         const suffix=this.privateVarargRecordSuffix(basic,index);
         if(suffix){statements.push(...suffix);index+=2;continue;}
       }
@@ -4943,6 +5052,7 @@ class SourceBuilder {
           }
           fields.push({ list: true, key: lit(startIndex + fixed), value: this.readRegister(insn.b + fixed, insn) });
         }
+        if (this.completePrivateOpenList(insn, fields, pendingTable, statements)) return {statements};
         if (pendingTable && pendingTable.register === insn.a) {
           const fixed = insn.c !== 0 ? fields.length : fields.length - 1;
           let snapshotThrough = -1;
@@ -6810,15 +6920,29 @@ class SourceBuilder {
       const suffix = this.scanRegisterUse(register, start.instructions, fromPc + 1);
       count = suffix.count;
       const pending = suffix.firstWrite === Infinity ? [...start.successors] : [];
-      const visited = new Set<number>();
+      // A CFG query is synchronous and never calls this query recursively.
+      // Use fresh stamps on dense block IDs instead of allocating a Set for
+      // each definition. A later query must start with no previous visits.
+      const visited = pending.length
+        ? (this.definitionVisitMarks ??= new Uint32Array(this.ir.cfg.blocks.length))
+        : undefined;
+      let epoch = this.definitionVisitEpoch;
+      if (visited) {
+        epoch = (epoch + 1) >>> 0;
+        if (epoch === 0) {
+          visited.fill(0);
+          epoch = 1;
+        }
+        this.definitionVisitEpoch = epoch;
+      }
       const byBlock = this.blockRegisterUses.get(register) ?? new Map<number, BlockRegisterUse>();
       this.blockRegisterUses.set(register, byBlock);
-      while (pending.length) {
+      while (pending.length && visited) {
         const id = pending.pop()!;
-        if (visited.has(id)) continue;
-        visited.add(id);
         const basic = this.ir.cfg.blocks[id];
-        if (!basic || basic.unreachable) continue;
+        if (!basic || visited[id] === epoch) continue;
+        visited[id] = epoch;
+        if (basic.unreachable) continue;
         let use = byBlock.get(id);
         if (!use) {
           use = this.scanRegisterUse(register, basic.instructions, 0);

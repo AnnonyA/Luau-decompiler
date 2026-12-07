@@ -184,27 +184,44 @@ it('replaces a literal row at the proved field without editing a shared identifi
  expect(declaration).toMatchObject({kind:'local',values:[{kind:'table',fields:rows.map((_,i)=>({value:row(i)}))}]});
 });
 
-it('releases an adjacent immutable callee copy beyond the whole-tree occurrence census',()=>{
+it.each([false,true])('releases adjacent immutable callee copies with unrelated shadows (oversized: %s)',oversized=>{
  const read=ident('alias0');
  const source:Statement={kind:'function-decl',local:true,name:'frozenCallee',params:[],isVararg:false,
   body:block([{kind:'return',values:[lit(1)]}])};
- const shadow:Statement={kind:'function-decl',local:true,name:'shadow',params:['alias0'],isVararg:false,
-  body:block([{kind:'return',values:[read]}])};
+ const shadow:Statement={kind:'function-decl',local:true,name:'shadow',params:['alias0','frozenCallee'],isVararg:false,
+  body:block([{kind:'return',values:[read,ident('frozenCallee')]}])};
  const pairs=Array.from({length:200},(_,i):Statement[]=>[
   {kind:'local',names:[`alias${i}`],values:[ident('frozenCallee')]},
   {kind:'local',names:[`field${i}`],values:[{kind:'index',table:ident('object'),
    key:{kind:'call',callee:i===0?read:ident(`alias${i}`),args:[],open:false}}]},
  ]).flat();
  const field={value:lit(0)};
- const pad:Statement={kind:'local',names:['padding'],values:[{kind:'table',fields:Array(250_010).fill(field)}]};
- const output=boundLocalLifetimes(chunk([source,shadow,...pairs,pad,
-  {kind:'return',values:[ident('shadow'),ident('field0'),ident('padding')]}]));
+ const pad:Statement={kind:'local',names:['padding'],values:[{kind:'table',fields:Array(oversized?250_010:1).fill(field)}]};
+ const negative:Statement[]=[
+  {kind:'local',names:['mutable'],values:[ident('original')]},
+  {kind:'local',names:['saved'],values:[ident('mutable')]},
+  {kind:'assign',targets:[ident('mutable')],values:[ident('replacement')]},
+  {kind:'local',names:['fromSaved'],values:[{kind:'index',table:ident('object'),key:ident('saved')}]},
+  {kind:'local',names:['fromMutable'],values:[{kind:'index',table:ident('object'),key:ident('mutable')}]},
+  // Even an immediately consumed snapshot must survive when the owner
+  // is written by a callback that can run before the actual read.
+  {kind:'local',names:['savedAgain'],values:[ident('mutable')]},
+  {kind:'local',names:['fromAgain'],values:[{kind:'index',table:{kind:'call',callee:ident('trigger'),args:[],open:false},key:ident('savedAgain')}]},
+  {kind:'function-decl',local:true,name:'mutate',params:[],isVararg:false,
+   body:block([{kind:'assign',targets:[ident('mutable')],values:[ident('other')]}])},
+ ];
+ const output=boundLocalLifetimes(chunk([source,shadow,...pairs,...negative,pad,
+  {kind:'return',values:[ident('shadow'),ident('field0'),ident('padding'),ident('fromSaved'),ident('fromMutable'),ident('fromAgain'),ident('mutate')]}]));
  const {bindings}=analyzeBindings(output.body);
  const actual=bindings.filter(b=>b.name==='alias0');
- expect(actual).toHaveLength(1);
+ expect(actual).toHaveLength(oversized?1:2);
  expect(actual[0]!.declaration).toMatchObject({kind:'function-decl',name:'shadow'});
  expect(actual[0]!.reads).toHaveLength(1);
- expect(bindings.find(b=>b.name==='frozenCallee')?.reads).toHaveLength(200);
+ const owners=bindings.filter(b=>b.name==='frozenCallee');
+ expect(owners.map(b=>b.reads.length)).toEqual([200,1]);
+ expect(bindings.some(b=>b.name==='alias1')).toBe(false);
+ expect(bindings.find(b=>b.name==='saved')?.reads).toHaveLength(1);
+ expect(bindings.find(b=>b.name==='savedAgain')?.reads).toHaveLength(1);
 },15000);
 
 it('keeps absent slots when editing a sparse constructor by position',()=>{
@@ -380,4 +397,98 @@ print(last, first())
    expect(execFileSync(process.env.LUVEX_NATIVE_LUAU,[file],{encoding:'utf8'})).toBe(expected);
   }finally{rmSync(dir,{recursive:true,force:true});}
  }
+});
+
+it('stages private rows of a wide constructor without moving effectful reads or leaking the store',async()=>{
+ const count=405;
+ const rows=Array.from({length:count},(_,i):Statement=>({
+  kind:'local',names:[`list${i}`],values:[{kind:'table',fields:[
+   {value:lit(i)},
+   {value:{kind:'index',table:ident('object'),key:lit(i)}},
+  ]}],
+ }));
+ const retained:Statement={kind:'function-decl',local:true,name:'readFirst',params:[],isVararg:false,
+  body:block([{kind:'return',values:[ident('list0')]}])};
+ const result=boundLocalLifetimes(chunk([
+  // Guard against capturing an existing spelling used elsewhere in the frame.
+  {kind:'local',names:['luvexRows'],values:[ident('marker')]},...rows,retained,
+  {kind:'local',names:['rows'],values:[{kind:'table',fields:rows.map((_,i)=>({value:ident(`list${i}`)}))}]},
+  {kind:'expression-stmt',expression:{kind:'call',callee:ident('assert'),args:[{kind:'binary',op:'==',left:ident('rows'),right:ident('rows')}],open:false}},
+  {kind:'return',values:[ident('rows'),ident('readFirst'),ident('luvexRows')]},
+ ]),{foldSingleUseTemps:false});
+ const {bindings,globals}=analyzeBindings(result.body);
+ expect(globals.has('list1')).toBe(false);
+ expect(bindings.find(b=>b.name==='list0')?.captured).toBe(true);
+ expect(bindings.find(b=>b.name==='list1')).toBeUndefined();
+ expect(bindings.find(b=>b.name==='luvexRows_')?.reads).toHaveLength((count-1)*2);
+ const vm=process.env.LUVEX_NATIVE_LUAU;
+ if(vm){
+  const {printLuau}=await import('../src/print/LuauPrinter.ts');
+  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs');
+  const {execFileSync}=await import('node:child_process');
+  const dir=mkdtempSync('/tmp/luvex-stage-private-rows-');
+  try{
+   const file=dir+'/rows.luau';
+   writeFileSync(file,`local marker=77
+local seen=0
+local object=setmetatable({}, {__index=function(_, key)
+  assert(key==seen)
+  seen+=1
+  return if key==7 then nil else key+1
+end})
+local function build()
+`+printLuau(result)+`
+end
+local rows, getFirst, original=build()
+print(#rows, seen, rows[8][2], rows[405][2], rows[1]==getFirst(), original)
+`);
+   expect(execFileSync(vm,[file],{encoding:'utf8'}).trim()).toBe('405\t405\tnil\t405\ttrue\t77');
+  }finally{rmSync(dir,{recursive:true,force:true});}
+ }
+});
+
+it('reuses only completed scalar slots under lexical pressure',async()=>{
+ const call=(name:string,args:Expression[]=[],open=false):Expression=>({kind:'call',callee:ident(name),args,open});
+ const effect=(name:string,args:Expression[]):Statement=>({kind:'expression-stmt',expression:call(name,args)});
+ const local=(name:string,value:Expression):Statement=>({kind:'local',names:[name],values:[value]});
+ const stmts:Statement[]=[
+  local('held',call('seed')),
+  {kind:'function-decl',local:true,name:'preserve',params:[],isVararg:false,
+   body:block([{kind:'return',values:[ident('held')]}])},
+  local('slot0',call('produce',[lit(0)],true)),
+ ];
+ for(let i=1;i<=215;i++){
+  stmts.push(effect('mark',[lit(i)]),local('slot'+i,call('produce',[lit(i),ident('slot'+(i-1))],true)));
+ }
+ stmts.push({kind:'assign',targets:[ident('held')],values:[lit('updated')]},
+  {kind:'return',values:[ident('slot215'),lit(null),call('preserve')]});
+ const out=boundLocalLifetimes(chunk(stmts),{foldSingleUseTemps:false});
+ const {bindings}=analyzeBindings(out.body);
+ expect(bindings.filter(b=>/^luvexValue/.test(b.name))).toHaveLength(2);
+ expect(bindings.find(b=>b.name==='held')).toMatchObject({captured:true});
+ expect(bindings.some(b=>b.name==='slot100')).toBe(false);
+ const vm=process.env.LUVEX_NATIVE_LUAU;if(!vm)return;
+ const {mkdtempSync,rmSync,writeFileSync}=await import('node:fs');
+ const {execFileSync}=await import('node:child_process');
+ const {printLuau}=await import('../src/print/LuauPrinter.ts');
+ const dir=mkdtempSync('/tmp/luvex-slot-reuse-');
+ try{
+  const path=dir+'/probe.luau';
+  writeFileSync(path,`
+local seen, last = 0, -1
+local function seed() return "initial" end
+local function mark(i) assert(i == last + 1); seen = i end
+local function produce(i, prev)
+    assert(i == seen)
+    if i > 0 then assert(prev == (i - 1) * 2) end
+    last = i
+    return i * 2, "discard"
+end
+local a, b, c = (function()
+${printLuau(out)}
+end)()
+print(a, b, c, seen)
+`);
+  expect(execFileSync(vm,[path],{encoding:'utf8',timeout:5000})).toBe('430\tnil\tupdated\t215\n');
+ }finally{rmSync(dir,{recursive:true,force:true});}
 });

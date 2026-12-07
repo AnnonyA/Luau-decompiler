@@ -322,10 +322,16 @@ function stripTrailingContinues(statement: Extract<Statement, { kind: "if" }>): 
 /** Drop `local x = <fn>` declarations whose name is never referenced again
  * (they are superseded by lifted method declarations), and drop `local _ = nil`. */
 function removeUnusedLocals(statements: Statement[]): Statement[] {
+  const liftedNames = new Set<string>();
+  for (const statement of statements) {
+    if (statement.kind === "function-decl" && !statement.local) liftedNames.add(declarationTail(statement.name));
+  }
+  // Without a candidate declaration the resolver cannot justify any removal.
+  if (!statements.some(statement => statement.kind === "local" && statement.names.length === 1 &&
+      (statement.values.length === 0 || isNilLiteral(statement.values[0]) ||
+       (statement.values[0]?.kind === "function-expr" && liftedNames.has(statement.names[0]!))))) return statements;
   const { bindings } = analyzeBindings(block(statements));
   const byDeclaration = new Map(bindings.map(binding => [binding.declaration, binding]));
-  const liftedNames = new Set(statements.flatMap(statement =>
-    statement.kind === "function-decl" && !statement.local ? [declarationTail(statement.name)] : []));
   return statements.filter(statement => {
     if (statement.kind !== "local" || statement.names.length !== 1) return true;
     const binding = byDeclaration.get(statement);
@@ -451,6 +457,8 @@ function liftExportedFunctions(statements: Statement[]): Statement[] {
       }
     }
   }
+
+  if (exports.size === 0) return statements;
 
   const skip = new Set<Statement>();
   const replacements = new Map<Statement, Statement>();
@@ -945,6 +953,13 @@ function roleFromCallee(callee: Expression, args: Expression[], name: string): s
 
 /** Rename params of `local function X` when X is passed to Connect/Once/etc. */
 function bindNamedCallbacks(statements: Statement[], options: CleanupOptions): Statement[] {
+  // Registration can be nested, but this invocation only rewrites a
+  // callback declaration or assignment in the current statement list.
+  if (!statements.some(statement =>
+    (statement.kind === "function-decl" && statement.local) ||
+    (statement.kind === "local" && statement.names.length === 1 && statement.values[0]?.kind === "function-expr") ||
+    (statement.kind === "assign" && statement.targets[0]?.kind === "identifier" &&
+      statement.values[0]?.kind === "function-expr"))) return statements;
   const registrations = new Map<Extract<Expression, { kind: "identifier" }>, CallbackHint>();
   const collectFromExpr = (expression: Expression): void => {
     if (expression.kind === "method-call" || expression.kind === "call") {

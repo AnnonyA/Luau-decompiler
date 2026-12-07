@@ -185,3 +185,40 @@ it("proves the earlier shared continuation outside loops without crossing the bo
   at(3).successors.push(outer);
   expect(keepsEarlierLocalJoin(ir, split, undefined, join, outer, new Set(), new Set())).toBe(false);
 });
+
+function detachedDiamond() {
+  const p = decode(proto({numParams: 2, maxStackSize: 3, instructions: [
+    ad(Opcode.JUMPIFNOT, 0, 2),
+    abc(Opcode.NOP, 0, 0, 0),
+    ad(Opcode.JUMPBACK, 0, -3),
+    ad(Opcode.JUMPIFNOT, 1, 2),
+    ad(Opcode.LOADN, 2, 7),
+    ad(Opcode.JUMP, 0, 1),
+    ad(Opcode.LOADN, 2, 9),
+    abc(Opcode.RETURN, 2, 2, 0),
+  ]})).module.prototypes[0]!;
+  const ir = analyzePrototype(p);
+  const at = (pc: number) => ir.cfg.blocks[ir.cfg.blockOfPc.get(pc)!]!;
+  const loop = ir.loops[0]!, split = at(3), join = at(7).id;
+  return {ir, at, loop, split, join, preserves: (isBoundary?: (id: number) => boolean) =>
+    keepsEarlierLocalJoin(ir, split, loop, join, loop.latch, new Set(), new Set(), isBoundary)};
+}
+
+it("stops both detached arms at a private join before the rest of the suffix", () => {
+  const r = detachedDiamond();
+  expect(r.loop.blocks).not.toContain(r.split.id);
+  expect(r.preserves()).toBe(false);
+  expect(r.preserves(() => false)).toBe(true);
+  expect(r.preserves(id => id === r.join)).toBe(false);
+  expect(r.preserves(id => id === r.at(6).id)).toBe(false);
+});
+
+it("keeps the old boundary for a detached arm with a new exit or capture", () => {
+  const bypass = detachedDiamond();
+  bypass.at(6).successors.push(bypass.loop.latch);
+  expect(bypass.preserves(() => false)).toBe(false);
+  const capture = detachedDiamond();
+  const arm = capture.at(6);
+  arm.instructions[0] = {...arm.instructions[0]!, opcode: Opcode.CLOSEUPVALS};
+  expect(capture.preserves(() => false)).toBe(false);
+});

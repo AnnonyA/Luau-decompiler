@@ -272,7 +272,28 @@ function isPureCallee(expression: Expression): boolean {
   return false;
 }
 
+/** Check only the shapes needed by the adjacent fold rules. Binding
+ * identity, captures and evaluation order still require their full proof. */
+function hasAdjacentScratchCandidate(statements: readonly Statement[]): boolean {
+  for (let i = 0; i + 1 < statements.length; i++) {
+    const current = statements[i]!, next = statements[i + 1]!;
+    if (current.kind === "local" && current.names.length === 1 && current.values.length === 1 &&
+        (current.values[0]!.kind === "call" || current.values[0]!.kind === "method-call") &&
+        next.kind === "local" && next.values.length === 1 && next.values[0]!.kind === "method-call") return true;
+    const assigned = singleGeneratedAssign(current);
+    if (!assigned) continue;
+    if (current.kind === "local" && next.kind === "return" && next.values.length === 1) return true;
+    if (isPureCallee(assigned.value)) {
+      const call = singleGeneratedAssign(next);
+      if (call && (call.value.kind === "call" || call.value.kind === "method-call")) return true;
+    }
+  }
+  return false;
+}
+
 function foldScratchStatements(statements: Statement[]): Statement[] {
+  // Overwritten stores are independent of adjacent callee/return folding.
+  if (!hasAdjacentScratchCandidate(statements)) return dropOverwrittenGenerated(statements);
   const { assignedBindings } = scratchBindings(statements);
   const folded: Statement[] = [];
   for (let i = 0; i < statements.length; i++) {
@@ -378,6 +399,14 @@ function scratchBindings(statements: Statement[]): {
 }
 
 function dropOverwrittenGenerated(statements: Statement[]): Statement[] {
+  // A last statement cannot be overwritten in this block. Do not resolve
+  // bindings at all if every earlier statement fails a necessary condition.
+  let hasDiscardableStore = false;
+  for (let i = 0; i + 1 < statements.length; i++) {
+    const assigned = singleGeneratedAssign(statements[i]!);
+    if (assigned && isDiscardableInitializer(assigned.value)) { hasDiscardableStore = true; break; }
+  }
+  if (!hasDiscardableStore) return statements;
   const { assignedBindings, readBindings } = scratchBindings(statements);
   const out: Statement[] = [];
   const items = [...statements];
@@ -512,9 +541,50 @@ function isZeroOrEmptyLocal(statement: Statement): { name: string } | undefined 
   return undefined;
 }
 
+/** Index the same preorder used by nameUsedAfterDecl. Reads in a
+ * contained function count at its enclosing statement. Control blocks
+ * have their own traversal positions; tests, including repeat-until,
+ * count at the control statement rather than at the end of its body. */
+function indexAccumulatorUse(statements: Statement[], names: readonly string[],
+  bindingOf: (name: string) => LexicalBinding | undefined): { first: Map<string, number>; last: Map<string, number> } {
+  const candidates = new Set(names);
+  const first = new Map<string, number>(), last = new Map<string, number>(), positions = new Map<Statement, number>();
+  let position = 0;
+  const walk = (items: readonly Statement[]): void => {
+    for (const statement of items) {
+      const here = position++;
+      positions.set(statement, here);
+      const declaration = isZeroOrEmptyLocal(statement);
+      if (declaration && !first.has(declaration.name)) first.set(declaration.name, here);
+      visitStatementReads(statement, name => { if (candidates.has(name)) last.set(name, here); }, true);
+      switch (statement.kind) {
+        case "if":
+          walk(statement.consequent.statements);
+          for (const branch of statement.branches) walk(branch.body.statements);
+          if (statement.alternate) walk(statement.alternate.statements);
+          break;
+        case "while": case "repeat": case "do": case "numeric-for": case "generic-for":
+          walk(statement.body.statements);
+          break;
+      }
+    }
+  };
+  walk(statements);
+  for (const name of candidates) {
+    const binding = bindingOf(name);
+    if (!binding) continue;
+    for (const {statement} of binding.writes) {
+      const at = positions.get(statement);
+      if (at !== undefined && at > (last.get(name) ?? -1)) last.set(name, at);
+    }
+  }
+  return { first, last };
+}
+
 function coalesceInStatements(statements: Statement[]): Statement[] {
   const empties: string[] = [];
   gatherEmptyGenerated(statements, empties);
+  if (empties.length < 2) return statements;
   const rename = new Map<string, string>();
   const root: Block = { kind: "block", statements };
   const { bindings } = analyzeBindings(root);
@@ -523,6 +593,8 @@ function coalesceInStatements(statements: Statement[]): Statement[] {
   const bindingOf = (name: string) => byName.get(name);
   let acc: string | undefined;
   let members: string[] = [];
+  const useIndex = empties.length >= 8 ? indexAccumulatorUse(statements, empties, bindingOf) : undefined;
+  let lastGroupUse = -1;
   for (const name of empties) {
     const binding = bindingOf(name);
     // Captures outlive their lexical last use; duplicate spellings may denote
@@ -531,6 +603,7 @@ function coalesceInStatements(statements: Statement[]): Statement[] {
     if (!acc) {
       acc = name;
       members = [name];
+      lastGroupUse = useIndex?.last.get(name) ?? -1;
       continue;
     }
     const owner = bindingOf(acc)!;
@@ -539,14 +612,17 @@ function coalesceInStatements(statements: Statement[]): Statement[] {
     // header (or by repeat's until), even if it follows the last textual use.
     // Keep storage sharing inside one declaration scope.
     if (owner.scope !== binding.scope ||
-        members.some(member => nameUsedAfterDecl(statements, member, name,
-          new Set(bindingOf(member)!.writes.map(write => write.statement))))) {
+        (useIndex ? lastGroupUse > useIndex.first.get(name)! :
+          members.some(member => nameUsedAfterDecl(statements, member, name,
+            new Set(bindingOf(member)!.writes.map(write => write.statement)))))) {
       acc = name;
       members = [name];
+      lastGroupUse = useIndex?.last.get(name) ?? -1;
       continue;
     }
     rename.set(name, acc);
     members.push(name);
+    lastGroupUse = Math.max(lastGroupUse, useIndex?.last.get(name) ?? -1);
   }
   if (rename.size === 0) {
     return statements;
@@ -680,10 +756,13 @@ function dropRenamedLocals(statements: Statement[], rename: Map<string, string>)
 
 function statementReadsName(statement: Statement, name: string): boolean {
   let read = false;
+  visitStatementReads(statement, spelling => { if (spelling === name) read = true; });
+  return read;
+}
+
+function visitStatementReads(statement: Statement, visitName: (name: string) => void, shallow = false): void {
   const visitExpr = (expression: Expression): void => {
-    if (expression.kind === "identifier" && expression.name === name) {
-      read = true;
-    }
+    if (expression.kind === "identifier") visitName(expression.name);
     switch (expression.kind) {
       case "unary":
         visitExpr(expression.argument);
@@ -742,13 +821,14 @@ function statementReadsName(statement: Statement, name: string): boolean {
     }
   };
   const visitStmt = (item: Statement): void => {
+    const skipBody = shallow && item === statement;
     switch (item.kind) {
       case "local":
         item.values.forEach(visitExpr);
         break;
       case "assign":
         item.targets.forEach((target) => {
-          if (!(target.kind === "identifier" && target.name === name)) {
+          if (target.kind !== "identifier") {
             visitExpr(target);
           }
         });
@@ -767,43 +847,42 @@ function statementReadsName(statement: Statement, name: string): boolean {
         break;
       case "if":
         visitExpr(item.test);
-        item.consequent.statements.forEach(visitStmt);
+        if (!skipBody) item.consequent.statements.forEach(visitStmt);
         item.branches.forEach((branch) => {
           visitExpr(branch.test);
-          branch.body.statements.forEach(visitStmt);
+          if (!skipBody) branch.body.statements.forEach(visitStmt);
         });
-        item.alternate?.statements.forEach(visitStmt);
+        if (!skipBody) item.alternate?.statements.forEach(visitStmt);
         break;
       case "while":
         visitExpr(item.test);
-        item.body.statements.forEach(visitStmt);
+        if (!skipBody) item.body.statements.forEach(visitStmt);
         break;
       case "repeat":
-        item.body.statements.forEach(visitStmt);
+        if (!skipBody) item.body.statements.forEach(visitStmt);
         visitExpr(item.test);
         break;
       case "numeric-for":
         visitExpr(item.start);
         visitExpr(item.stop);
         item.step && visitExpr(item.step);
-        item.body.statements.forEach(visitStmt);
+        if (!skipBody) item.body.statements.forEach(visitStmt);
         break;
       case "generic-for":
         item.iterators.forEach(visitExpr);
-        item.body.statements.forEach(visitStmt);
+        if (!skipBody) item.body.statements.forEach(visitStmt);
         break;
       case "function-decl":
         item.body.statements.forEach(visitStmt);
         break;
       case "do":
-        item.body.statements.forEach(visitStmt);
+        if (!skipBody) item.body.statements.forEach(visitStmt);
         break;
       default:
         break;
     }
   };
   visitStmt(statement);
-  return read;
 }
 
 function inlineOwnedTables(body: Block): Block {
@@ -934,16 +1013,35 @@ function inlineStatements(statements: Statement[]): Statement[] {
     // once per binding graph instead of revisiting nested bindings each time.
     const candidates = bindings.flatMap(binding => {
       if (binding.scope !== body) return [];
+      const declaration = binding.declaration;
+      const value = declaration.kind === "local" && declaration.names.length === 1 &&
+        declaration.values.length === 1 ? declaration.values[0] : undefined;
+      // Replacing an identifier use can turn that entire initializer into
+      // a table. No other root expression can change its kind in this epoch.
+      if (value?.kind !== "table" && value?.kind !== "identifier") return [];
       const from = positions.get(binding.declaration as Statement);
       const use = binding.reads[0];
       const to = use && positions.get(use.statement);
       return use && from !== undefined && to !== undefined && to > from
         ? [{binding, from, to, use}] : [];
     });
+    // Keep candidate order, but retire endpoints that disappeared from
+    // this binding graph. Removed positions cannot become live again until
+    // the outer loop builds a new binding graph.
+    let head = 0;
+    const next = new Int32Array(candidates.length);
+    for (let i = 0; i < next.length; i++) next[i] = i + 1;
     for (;;) {
       let match: {from: number; to: number; node: Expression; initializer: Expression} | undefined;
-      for (const {binding, from, to, use} of candidates) {
-        if (removed.has(from) || removed.has(to)) continue;
+      let previous = -1;
+      for (let i = head; i < next.length; i = next[i]!) {
+        const {binding, from, to, use} = candidates[i]!;
+        if (removed.has(from) || removed.has(to)) {
+          if (previous < 0) head = next[i]!;
+          else next[previous] = next[i]!;
+          continue;
+        }
+        previous = i;
         const s=current(from), target=current(to);
         if(s.kind!=="local" || s.names.length!==1 || s.values.length!==1 || s.values[0]?.kind!=="table" ||
           !(isGeneratedName(binding.name) || target.kind==="local" &&

@@ -1,4 +1,11 @@
+import {sharePeeledOrderedEntry} from "./SharePeeledOrderedEntry.js";
+import {shareCopiedRepeatUpdate} from "./ShareCopiedRepeatUpdate.js";
+import {shareOpenCallListJoin} from "./ShareOpenCallListJoin.js";
+import {shareGuardedIndexedCycleEntry} from "./ShareGuardedIndexedCycleEntry.js";
+import {shareOrderedCycleEntry} from "./ShareOrderedCycleEntry.js";
 import {separateCycleEntry} from "./SeparateCycleEntry.js";
+import {shareCopiedNumericLookupEntry} from "./ShareCopiedNumericLookupEntry.js";
+import {shareCopiedNumericPretests} from "./ShareCopiedNumericPretests.js";
 import {linkDualLaneNumericPrep} from "./DualLaneNumericPrep.js";
 import { rejoinRepeatedFirstTrip } from "./RepeatedFirstTrip.js";
 import {rejoinCopiedTableLatch} from "./CopiedTableLatch.js";
@@ -89,16 +96,70 @@ function normalizeModule(module: BytecodeModule): BytecodeModule {
     const singleTripLayout = singleTrip === latest ? latest : normalizePrototype(layoutControlFlow(singleTrip), module.prototypes);
     const inner = shareCopiedInnerPretests(linkDualLaneNumericPrep(singleTripLayout));
     const refresh = shareCopyOfLoopRefresh(inner);
-    const entry = separateCycleEntry(shareCopiedCycleEntryLookup(refresh));
+    const entry = separateCycleEntry(shareGuardedIndexedCycleEntry(shareCopiedCycleEntryLookup(refresh)));
     const lookupLayout = entry === refresh ? entry : layoutControlFlow(entry);
     const joined = normalizeCopiedShortCircuit(lookupLayout, module.prototypes);
-    const pretest = shareCopiedCycleComparison(joined);
-    const normalized = pretest === joined ? pretest : normalizePrototype(layoutControlFlow(pretest), module.prototypes);
+    const pretest = shareOrderedCycleEntry(shareCopiedCycleComparison(joined));
+    const last = pretest === joined ? pretest : normalizePrototype(layoutControlFlow(pretest), module.prototypes);
+    const sharedTail = shareEquivalentRepeatUpdate(last);
+    const repeatedTail = sharedTail === last ? last : normalizePrototype(layoutControlFlow(sharedTail), module.prototypes);
+    const sharedPack = factorOpenArgumentEntries(repeatedTail,true);
+    const withNumericLookup = shareCopiedNumericLookupEntry(shareCopiedNumericPretests(sharedPack === repeatedTail ? repeatedTail : normalizePrototype(layoutControlFlow(sharedPack), module.prototypes)));
+    const repeated = shareCopiedRepeatUpdate(shareOpenCallListJoin(withNumericLookup));
+    const ordered = sharePeeledOrderedEntry(repeated);
+    const normalized = ordered === repeated ? repeated : layoutControlFlow(ordered);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
   return prototypes.some((prototype, index) => prototype !== module.prototypes[index])
     ? { ...module, prototypes } : module;
+}
+
+/** Share two identical update-and-test packets when their continuing
+ * paths refresh the same register from the same upvalue before the selector.
+ * In that shape the selector only chooses physical copies of one operation. */
+export function shareEquivalentRepeatUpdate(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length || proto.instructions.length > 4096 ||
+      !proto.instructions.some(i=>i.opcode===Opcode.JUMPBACK) ||
+      !proto.instructions.some(i=>i.opcode===Opcode.SETUPVAL)) return proto;
+  const cfg=buildControlFlowGraph(proto);
+  const pinned=new Set<number>();
+  for(const i of proto.instructions){
+    if(i.jumpTarget!==undefined&&(isFastCall(i.opcode)||i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT))
+      for(let pc=i.pc;pc<=i.jumpTarget;pc++) pinned.add(pc);
+  }
+  for(const head of cfg.blocks){
+    const guard=head.instructions.at(-1);
+    if(head.unreachable||!guard||(guard.opcode!==Opcode.JUMPIF&&guard.opcode!==Opcode.JUMPIFNOT)||
+      pinned.has(guard.pc)||head.branch===undefined||head.fallthrough===undefined||head.branch===head.fallthrough)continue;
+    const branched=cfg.blocks[head.branch]!, linear=cfg.blocks[head.fallthrough]!;
+    if(branched.predecessors.length!==1||linear.predecessors.length!==1||branched.instructions.length!==4||
+      linear.instructions.length!==4||branched.branch!==linear.branch||branched.branch===undefined||
+      branched.fallthrough===undefined||linear.fallthrough===undefined)continue;
+    const [update,write,read,test]=branched.instructions;
+    const [a,b,c,t]=linear.instructions;
+    if(!update||!write||!read||!test||!a||!b||!c||!t||update.opcode!==Opcode.MODK||
+      write.opcode!==Opcode.SETUPVAL||read.opcode!==Opcode.GETUPVAL||test.opcode!==Opcode.JUMPXEQKN||
+      update.a!==write.a||read.b!==write.b||test.a!==read.a||
+      update.rawWord!==a.rawWord||write.rawWord!==b.rawWord||read.rawWord!==c.rawWord||
+      test.a!==t.a||test.opcode!==t.opcode||test.aux!==t.aux)continue;
+    const back=cfg.blocks[branched.fallthrough]!, refresh=cfg.blocks[linear.fallthrough]!;
+    if(back.instructions.length!==1||back.instructions[0]?.opcode!==Opcode.JUMPBACK||back.successors.length!==1||
+      refresh.instructions.length!==2||refresh.instructions[0]?.opcode!==Opcode.GETUPVAL||
+      refresh.instructions[1]?.opcode!==Opcode.JUMP||refresh.successors.length!==1||refresh.successors[0]!==head.id)continue;
+    const entry=cfg.blocks[back.successors[0]!]!;
+    if(entry.instructions.length!==1||entry.instructions[0]?.rawWord!==refresh.instructions[0].rawWord||
+      entry.successors.length!==1||entry.successors[0]!==head.id||
+      [head.id,branched.id,linear.id,back.id,refresh.id,entry.id].includes(branched.branch))continue;
+    const offset=branched.startPc-guard.pc-1;
+    if(offset<0||offset>32767)continue;
+    const code=proto.code.slice();
+    code[guard.pc]=encodeAd(Opcode.JUMP,0,offset);
+    const instructions=decodeCodeStream(code,proto.constants.length);
+    for(const [j,i] of instructions.entries())i.originalPc=proto.instructions[j]!.originalPc??proto.instructions[j]!.pc;
+    return {...proto,code,instructions};
+  }
+  return proto;
 }
 
 /** Both sides of a preheader selector may enter the same loop header,
@@ -593,7 +654,7 @@ export function shareCopyOfLoopRefresh(proto: Prototype): Prototype {
     const into = head.successors[0];
     const inner = into === undefined ? undefined : cfg.blocks[into];
     const shortMove = suffix.length === 1 && suffix[0]?.opcode === Opcode.MOVE;
-    const fieldReload = suffix.length >= 2 && suffix.length <= 4 && suffix.every(i =>
+    const fieldReload = suffix.length >= 1 && suffix.length <= 4 && suffix.every(i =>
       i.opcode === Opcode.GETTABLEKS && i.b === lookup?.a && i.a !== lookup.a);
     if (head.unreachable || lookup?.opcode !== Opcode.GETTABLE ||
         (suffix.length !== 0 && !shortMove && !fieldReload) || head.instructions.some(pinnedOp) ||
@@ -611,7 +672,7 @@ export function shareCopyOfLoopRefresh(proto: Prototype): Prototype {
       if (hasStore) return [{refresh:fetch.pc, incomingStore:undefined}];
       // The state writes may already join before the copied lookup. In
       // that shape every incoming edge must commit the same state field.
-      if (suffix.length !== 0) return [];
+      if (suffix.length !== 0 && !shortMove) return [];
       const writes = copy.predecessors.filter(p => !cfg.blocks[p]!.unreachable).map(p => {
         const pred = cfg.blocks[p]!;
         if (pred.successors.length !== 1) return undefined;
@@ -4387,7 +4448,7 @@ function factorClosedRepeatGate(proto:Prototype, prototypes:readonly Prototype[]
 /** Share identical open CALLs immediately before an open consumer. Keep
  * divergent argument setup on its original arm and fold a matching callee
  * move only when both sides already execute it. */
-export function factorOpenArgumentEntries(proto: Prototype): Prototype {
+export function factorOpenArgumentEntries(proto: Prototype, prefixOnly=false): Prototype {
   if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i =>
       i.opcode === Opcode.CALL && i.b === 0)) return proto;
   const cfg = buildControlFlowGraph(proto);
@@ -4416,7 +4477,8 @@ export function factorOpenArgumentEntries(proto: Prototype): Prototype {
           branchTargets.has(call.pc) || pinned.has(call.pc) || (jumps && pinned.has(last.pc))) return undefined;
       const sameMove = move?.opcode === Opcode.MOVE && call.a === move.a &&
         move.b < move.a && !pinned.has(move.pc) ? move : undefined;
-      return {call, sameMove, jumps};
+      const finalArgument = move?.opcode===Opcode.MOVE&&call.b===2&&move.a===call.a+1&&!pinned.has(move.pc);
+      return {call, sameMove, jumps, finalArgument};
     };
     const a = readSuffix(preds[0]!), b = readSuffix(preds[1]!);
     if (!a || !b || a.jumps === b.jumps || a.call.rawWord !== b.call.rawWord) continue;
@@ -4426,7 +4488,11 @@ export function factorOpenArgumentEntries(proto: Prototype): Prototype {
     // Inputs need not be computed by identical prefixes. When the producer
     // starts directly at the consumer's argument base, share just the call
     // so that its open result is not reconstructed as a fixed scalar phi.
-    if (!shareMove && (clone.call.a !== consumer.a + 1 || consumer.c !== 0)) continue;
+    // A fixed prefix in the outer call belongs to neither producer arm.
+    // If both arms explicitly stage their one argument, jump only to the
+    // common CALL, not either MOVE. The consumer keeps its prefix and arity.
+    const prefixed = clone.call.a>consumer.a+1&&clone.finalArgument&&shared.finalArgument;
+    if(prefixOnly ? !prefixed || shareMove : !shareMove&&(clone.call.a!==consumer.a+1||consumer.c!==0))continue;
     const source = shareMove ? clone.sameMove! : clone.call;
     const destination = shareMove ? shared.sameMove! : shared.call;
     const offset = destination.pc - source.pc - 1;
@@ -4767,44 +4833,60 @@ const same = (left: Scalar, right: Scalar): boolean => Object.is(left, right);
 
 function resultOf(insn: DecodedInstruction, facts: Facts, proto: Prototype, allowUnordered = false,
   freshTableTruth = false): Known {
-  const b: Known = facts.has(insn.b) ? facts.get(insn.b)! : unknown;
-  const c: Known = facts.has(insn.c) ? facts.get(insn.c)! : unknown;
   switch (insn.opcode) {
     case Opcode.LOADNIL: return null;
     case Opcode.LOADB: return insn.b !== 0;
     case Opcode.LOADN: return insn.d;
     case Opcode.LOADK: case Opcode.LOADKX: return constant(proto.constants[insn.constantIndex!]);
     case Opcode.NEWTABLE: return freshTableTruth ? allocatedTableTruth : unknown;
-    case Opcode.MOVE: return b;
-    case Opcode.NOT: return b === unknown ? unknown : !truthy(b);
-    case Opcode.MINUS: return b === numericJoin ? numericJoin : typeof b === "number" ? -b : unknown;
-    case Opcode.AND: return b === unknown ? unknown : truthy(b) ? c : b;
-    case Opcode.OR: return b === unknown ? unknown : truthy(b) ? b : c;
+    case Opcode.MOVE: {
+      const b = facts.get(insn.b);
+      return b === undefined ? unknown : b;
+    }
+    case Opcode.NOT: {
+      const b = facts.get(insn.b);
+      return b === undefined ? unknown : !truthy(b);
+    }
+    case Opcode.MINUS: {
+      const b = facts.get(insn.b);
+      return b === numericJoin ? numericJoin : typeof b === "number" ? -b : unknown;
+    }
+    case Opcode.AND: case Opcode.OR: {
+      const b = facts.get(insn.b);
+      if (b === undefined) return unknown;
+      if (truthy(b) === (insn.opcode === Opcode.OR)) return b;
+      const c = facts.get(insn.c);
+      return c === undefined ? unknown : c;
+    }
     case Opcode.DIV: {
+      const b = facts.get(insn.b), c = facts.get(insn.c);
       if (typeof b !== "number" || typeof c !== "number") return unknown;
       const quotient = b / c;
       // Retain the original control-flow shape for unordered quotient
       // values; downstream recovery also consumes these facts.
       return !allowUnordered && Number.isNaN(quotient) ? unknown : quotient;
     }
-    case Opcode.ADD: case Opcode.SUB: case Opcode.MUL:
+    case Opcode.ADD: case Opcode.SUB: case Opcode.MUL: {
+      const b = facts.get(insn.b), c = facts.get(insn.c);
       if ((b === numericJoin && (c === numericJoin || typeof c === "number")) ||
           (c === numericJoin && typeof b === "number")) return numericJoin;
       if (typeof b !== "number" || typeof c !== "number") return unknown;
       return insn.opcode === Opcode.ADD ? b + c : insn.opcode === Opcode.SUB ? b - c : b * c;
+    }
     default: return unknown;
   }
 }
 
 function branchOf(insn: DecodedInstruction, facts: Facts, proto: Prototype): boolean | undefined {
-  if (!facts.has(insn.a)) return undefined;
-  const a = facts.get(insn.a)!;
+  const a = facts.get(insn.a);
+  if (a === undefined) return undefined;
   switch (insn.opcode) {
     case Opcode.JUMPIF: return truthy(a);
     case Opcode.JUMPIFNOT: return !truthy(a);
     case Opcode.JUMPIFEQ: case Opcode.JUMPIFNOTEQ: {
-      if (!facts.has(insn.aux!) || typeof a==="symbol" || typeof facts.get(insn.aux!)==="symbol") return undefined;
-      const equal = a === facts.get(insn.aux!);
+      const b = facts.get(insn.aux!);
+      if (b === undefined || typeof a==="symbol" || typeof b==="symbol") return undefined;
+      const equal = a === b;
       return insn.opcode === Opcode.JUMPIFEQ ? equal : !equal;
     }
     case Opcode.JUMPIFLE: case Opcode.JUMPIFLT: case Opcode.JUMPIFNOTLE: case Opcode.JUMPIFNOTLT: {
@@ -4856,7 +4938,7 @@ function isInert(opcode: Opcode): boolean {
 // An executable-edge constant propagation. Incoming states only lose facts as
 // additional predecessors become executable; unknown branches retain both arms.
 function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>, retainNumericJoin = false,
-  freshTableTruth = false): Map<number, Facts> {
+  freshTableTruth = false, numericTruthQueries?: Map<number, number>): Map<number, Facts> {
   const insns = proto.instructions, byPc = new Map(insns.map((insn, index) => [insn.pc, index]));
   // An immediately consumed empty allocation has no alias, keys, or
   // metatable. Follow only a unique, ordinary incoming path through
@@ -4900,7 +4982,18 @@ function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>, re
   while (cursor < work.length && --budget >= 0) {
     const pc = work[cursor++]!; queued.delete(pc);
     const index = byPc.get(pc)!;
-    const insn = insns[index]!, state = new Map(incoming.get(pc)!);
+    const inputs = incoming.get(pc)!;
+    const query = numericTruthQueries?.get(pc);
+    if (query !== undefined) {
+      const value = inputs.get(query);
+      // Once a reached input lacks a numeric fact, predecessor meets can
+      // never introduce one there. Only a number can widen to numericJoin.
+      if (typeof value !== "number" && value !== numericJoin) {
+        numericTruthQueries!.delete(pc);
+        if (numericTruthQueries!.size === 0) return new Map();
+      }
+    }
+    const insn = insns[index]!, state = new Map(inputs);
     const decision = branchOf(insn, state, proto);
     transfer(insn, state, proto, captured, joinedDivisions?.has(insn.pc), freshTableTruth);
     if (freshEmptyLengths.has(insn.pc)) state.set(insn.a, 0);
@@ -5074,6 +5167,50 @@ export function hasRepeatedNumericLookupTruth(
     warmField.aux===coldField?.aux;
 }
 
+/**
+ * Cheap rejection for the optional fresh-table truth analysis. Search
+ * backwards for a possible NEWTABLE reaching the tested slot, without
+ * pruning conditional edges or relying on captures staying unchanged.
+ * A possible source or a budget cutoff always runs the full proof.
+ */
+function mayReachFreshTable(
+  code: readonly DecodedInstruction[], incoming: ReadonlyMap<number, readonly number[]>,
+  index: number, register: number,
+): boolean {
+  const pending: Array<[number, number]> = [[index, register]];
+  const seen = new Set<number>();
+  let budget = 384;
+  while (pending.length) {
+    const [at, reg] = pending.pop()!;
+    // All operands of NEWTABLE/MOVE/AND/OR are byte-sized VM slots.
+    const key = at * 256 + reg;
+    if (seen.has(key)) continue;
+    if (--budget < 0) return true;
+    seen.add(key);
+    const parents = incoming.get(code[at]!.pc) ?? [];
+    const previous = code[at - 1];
+    const fallthrough = previous !== undefined && previous.opcode !== Opcode.RETURN && !unconditional(previous);
+    for (let i = 0; i < parents.length + Number(fallthrough); i++) {
+      const parent = i < parents.length ? parents[i]! : at - 1;
+      const op = code[parent]!;
+      if ((op.call || (op.opcode === Opcode.GETVARARGS && op.b === 0)) && reg >= op.a) continue;
+      // Only these transfers can introduce or copy allocatedTableTruth.
+      if (op.a === reg) {
+        if (op.opcode === Opcode.NEWTABLE) return true;
+        if (op.opcode === Opcode.MOVE) { pending.push([parent, op.b]); continue; }
+        if (op.opcode === Opcode.AND || op.opcode === Opcode.OR) {
+          pending.push([parent, op.b], [parent, op.c]);
+          continue;
+        }
+      }
+      if (!op.defs.includes(reg)) pending.push([parent, reg]);
+    }
+  }
+  // Synthetic analysis entries start with empty facts; neither they nor a
+  // source-free cycle can introduce this marker.
+  return false;
+}
+
 function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], allocationSuffixesOnly = false): Prototype {
   if (proto.instructions.length === 0) return proto;
   // The allocation pass is a factoring-only cleanup of the already
@@ -5098,6 +5235,7 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
   const original = proto.instructions;
   let numericFacts: Map<number,Facts>|undefined;
   let tableFacts: Map<number,Facts>|undefined;
+  let markerIncoming: Map<number, number[]> | undefined;
   // Only request the extra truth proof for a vararg table-construction
   // lane. Keep the allocation and its identity; simplify only VM truth
   // tests, including copies on shuffled paths to the open SETLIST.
@@ -5129,13 +5267,43 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
       if (!directTargets.has(insn.pc) && !pairedLookup) decision = insn.opcode === Opcode.JUMPIF;
     }
     if(decision===undefined && numericCandidates.has(insn.pc)) {
-      numericFacts ??= constantsAt(proto,joinedDivisions,true);
+      if (!numericFacts) {
+        let queries: Map<number, number> | undefined;
+        if (original.length >= 4096) {
+          // This caller only asks about these later guards, not the full
+          // enhanced lattice. Leave all other constantsAt callers intact.
+          queries = new Map();
+          const empty: Facts = new Map();
+          for (let i = at; i < original.length; i++) {
+            const candidate = original[i]!;
+            if (numericCandidates.has(candidate.pc) &&
+                branchOf(candidate, facts.get(candidate.pc) ?? empty, proto) === undefined) {
+              queries.set(candidate.pc, candidate.a);
+            }
+          }
+        }
+        numericFacts = constantsAt(proto, joinedDivisions, true, false, queries);
+      }
       if(numericFacts.get(insn.pc)?.get(insn.a)===numericJoin) decision=insn.opcode===Opcode.JUMPIF;
     }
     if(decision===undefined && openVarargTable &&
       (insn.opcode===Opcode.JUMPIF || insn.opcode===Opcode.JUMPIFNOT)) {
-      tableFacts ??= constantsAt(proto,joinedDivisions,false,true);
-      if(tableFacts.get(insn.pc)?.get(insn.a)===allocatedTableTruth) decision=insn.opcode===Opcode.JUMPIF;
+      if (!tableFacts) {
+        if (!markerIncoming) {
+          // Include FASTCALL targets, not just ordinary branch destinations.
+          markerIncoming = new Map();
+          for (const [index, op] of original.entries()) {
+            if (op.jumpTarget === undefined) continue;
+            const parents = markerIncoming.get(op.jumpTarget);
+            if (parents) parents.push(index);
+            else markerIncoming.set(op.jumpTarget, [index]);
+          }
+        }
+        if (mayReachFreshTable(original, markerIncoming, at, insn.a)) {
+          tableFacts = constantsAt(proto, joinedDivisions, false, true);
+        }
+      }
+      if (tableFacts?.get(insn.pc)?.get(insn.a) === allocatedTableTruth) decision = insn.opcode === Opcode.JUMPIF;
     }
     if (decision !== undefined) {
       if (decision) return { ...insn, opcode: Opcode.JUMP, rawWord: encodeAd(Opcode.JUMP, 0, 0), width: 1, aux: undefined, uses: [], defs: [] };

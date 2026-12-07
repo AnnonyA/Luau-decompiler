@@ -17,7 +17,7 @@ export function boundLocalLifetimes(ast: Chunk, options: {foldSingleUseTemps?: b
     const record = node as Record<string, unknown>;
     const directFunction = record.kind === 'function-decl' || record.kind === 'function-expr';
     for (const [key, child] of Object.entries(record)) {
-      const parameters = directFunction && key === 'body' && Array.isArray(record.params) ? record.params.length : undefined;
+      const parameters = directFunction && key === 'body' && Array.isArray(record.params) ? record.params.length + (record.kind==='function-decl' && typeof record.name==='string' && record.name.includes(':') ? 1 : 0) : undefined;
       const creation = parameters === undefined ? undefined : (record as unknown as {creationSite?:{ownerProtoId:number;pc:number}}).creationSite;
       visit(child, record.kind === 'repeat' && key === 'body', parameters, creation);
     }
@@ -92,16 +92,103 @@ function closeLifetimes(body: Block, fold: boolean, parameterCount?: number,
     foldAdjacentCallees(body, pressure >= 128);
   }
   const count = body.statements.reduce((n, s) => n + (s.kind === 'local' ? s.names.length : s.kind === 'function-decl' && s.local ? 1 : 0), 0);
-  if (count + (parameterCount ?? 0) > 190) reuseConstructorStaging(body, count, parameterCount ?? 0);
+  const parameters=parameterCount ?? 0;
+  if (count + parameters > 190 && !reuseConstructorStaging(body,count,parameters) && count>=400) {
+    const spill=stagePrivateRows(body);
+    if(spill){
+      const {proposed, removed}=spill;
+      // The private row store preserves the RHS positions. Temporary lookup
+      // snapshots still need their disjoint original lifetimes recycled.
+      const remaining=count+1-removed;
+      reuseConstructorStaging(proposed,remaining,parameters,true);
+      closeCompletedIntervals(proposed);
+      if(activeLexicalPeak(proposed,parameters)<=190){
+        body.statements=proposed.statements;
+        return;
+      }
+    }
+  }
   if (count < 128) return;
   closeCompletedIntervals(body);
+  if (count>=160 && activeLexicalPeak(body,parameters)>190)
+    reusePrivateScalarIntervals(body,parameters);
+}
+
+/** Reuse storage without moving evaluation. Only single-result locals with
+ * provable lifetimes are eligible; a nested read extends the interval to its
+ * whole owning statement. Fresh names cannot shadow a binding or global. */
+function reusePrivateScalarIntervals(body:Block,parameters:number):void {
+  const occurrences=identifierOccurrences(body);
+  if(!occurrences)return;
+  const {bindings,globals,globalWrites}=analyzeBindings(body);
+  const names=new Set([...globals,...globalWrites,...bindings.map(b=>b.name)]);
+  const owners=new WeakMap<Statement,number>();
+  const index=(s:Statement,at:number):void=>{
+    const prior=owners.get(s);
+    if(prior===at||prior===-1)return;
+    const next=prior===undefined?at:-1;
+    owners.set(s,next);
+    if(s.kind!=='function-decl')mapStatementBlocks(s,child=>{
+      for(const nested of child.statements)index(nested,next);
+      return child;
+    });
+  };
+  body.statements.forEach(index);
+  const stages:{binding:LexicalBinding;start:number;last:number}[]=[];
+  for(const binding of bindings){
+    const d=binding.declaration;
+    if(binding.scope!==body||binding.captured||binding.writes.length||
+      d.kind!=='local'||d.names.length!==1||d.values.length!==1||d.types?.[0]!==undefined||
+      d.definition?.debugName||d.debugDeclaration||d.slotDefinitions||
+      !['identifier','literal','index','property','call','method-call','unary','binary'].includes(d.values[0]!.kind))continue;
+    const start=owners.get(d)??-1;
+    if(start<0||body.statements[start]!==d)continue;
+    let last=start,valid=true;
+    for(const ref of binding.reads){
+      const at=owners.get(ref.statement)??-1;
+      if(ref.declarationRoot||at<=start||occurrences.get(ref.node)!==1){valid=false;break;}
+      last=Math.max(last,at);
+    }
+    if(valid)stages.push({binding,start,last});
+  }
+  if(stages.length<32||stages.length>512)return;
+  stages.sort((a,b)=>a.start-b.start);
+  const slots:{name:string;last:number}[]=[];
+  const edits=new Map<object,object>();
+  for(const {binding,start,last} of stages){
+    let slot=slots.find(x=>x.last<start);
+    if(!slot){
+      let name='luvexValue'+(slots.length+1);
+      while(names.has(name))name+='_';
+      names.add(name);
+      slot={name,last};
+      slots.push(slot);
+    }
+    slot.last=last;
+    const d=binding.declaration as Extract<Statement,{kind:'local'}>;
+    // One assignment target observes precisely one result, like the old local.
+    const store:Statement={kind:'assign',targets:[{kind:'identifier',name:slot.name}],values:d.values};
+    edits.set(d,store);
+    for(const ref of binding.reads)edits.set(ref.node,{...ref.node,name:slot.name});
+  }
+  if(stages.length-slots.length<24)return;
+  // Replace nested references before substituting their owning declaration:
+  // a candidate initializer can read a previous candidate in this same block.
+  const statements=body.statements.map(s=>{
+    const store=edits.get(s) as Statement|undefined;
+    return replaceReferences(store??s,edits);
+  });
+  const storage:Statement={kind:'local',names:slots.map(s=>s.name),values:[]};
+  const proposed=block([storage,...statements]);
+  if(activeLexicalPeak(proposed,parameters)<activeLexicalPeak(body,parameters))
+    body.statements=proposed.statements;
 }
 
 /** Keep the original evaluations and allocation order in a constructor
  * with too many staging declarations. Reassign an expired private slot
  * only after its final resolved read, rather than moving a row or lookup
  * past effects to reach its consumer. */
-function reuseConstructorStaging(body: Block, count: number, parameters: number): void {
+function reuseConstructorStaging(body: Block, count: number, parameters: number, tentative=false): boolean {
   const positions = new Map<Statement,number>();
   for(const [at,statement] of body.statements.entries()){
     positions.set(statement,positions.has(statement)?-1:at);
@@ -215,7 +302,7 @@ function reuseConstructorStaging(body: Block, count: number, parameters: number)
           const at=positions.get(ref.statement)!;
           let edits=localReads.get(at);
           if(!edits)localReads.set(at,edits=new Map());
-          if(edits.has(read))return;
+          if(edits.has(read))return false;
           edits.set(read,replacement);
         }
       }
@@ -226,7 +313,7 @@ function reuseConstructorStaging(body: Block, count: number, parameters: number)
   }
   // Do not churn local names unless the complete frame fits our
   // conservative lexical target, with room for transient compiler slots.
-  if (writes.size && count + parameters - writes.size <= 190) {
+  if (writes.size && (tentative || count + parameters - writes.size <= 190)) {
     const staged=body.statements.map(s=>writes.get(s)??s);
     if(occurrences)body.statements=replaceReferences(staged,reads);
     else{
@@ -243,11 +330,87 @@ function reuseConstructorStaging(body: Block, count: number, parameters: number)
           used.add(node);
           return next;
         }));
-        if(duplicate||used.size!==edits.size)return;
+        if(duplicate||used.size!==edits.size)return false;
       }
       body.statements=staged;
     }
+    return true;
   }
+  return false;
+}
+
+/** Peak lexical locals in this frame, excluding independently compiled
+ * functions. Loop binders count separately; repeat locals remain active
+ * through the condition, which cannot declare new locals in this frame. */
+function activeLexicalPeak(body:Block,active:number):number {
+  let peak=active;
+  for(const s of body.statements){
+    if(s.kind==='local')active+=s.names.length;
+    else if(s.kind==='function-decl')active+=s.local?1:0;
+    else {
+      const loop=s.kind==='numeric-for'?1:s.kind==='generic-for'?s.names.length:0;
+      mapStatementBlocks(s,child=>{
+        peak=Math.max(peak,activeLexicalPeak(child,active+loop));
+        return child;
+      });
+    }
+    peak=Math.max(peak,active);
+  }
+  return peak;
+}
+
+/** A failed register staging attempt can still leave too many live rows
+ * for a wide list constructor. Store each proven private row once at its
+ * former declaration, and read it once at the original list position.
+ * This private table has no metatable and cannot escape this frame. */
+function stagePrivateRows(body:Block):{proposed:Block;removed:number}|undefined {
+  const occurrences=identifierOccurrences(body);
+  if(!occurrences)return;
+  const {bindings,globals,globalWrites}=analyzeBindings(body);
+  const used=new Set([...globals,...globalWrites,...bindings.map(b=>b.name)]);
+  const positions=new Map<Statement,number>();
+  for(const [at,s] of body.statements.entries())positions.set(s,positions.has(s)?-1:at);
+  const fieldsByPosition=new Map<number,Set<Expression>>();
+  const rows:{from:number;read:Expression;value:Expression}[]=[];
+  for(const b of bindings){
+    const decl=b.declaration;
+    if(b.scope!==body||b.captured||b.writes.length||b.reads.length!==1||
+      decl.kind!=='local'||decl.names.length!==1||decl.values.length!==1||
+      decl.types?.[0]!==undefined||decl.definition?.debugName||decl.debugDeclaration||
+      decl.slotDefinitions||!/^list\d+$/.test(b.name))continue;
+    const value=decl.values[0]!;
+    if(value.kind!=='table'||value.fields.length>16)continue;
+    const use=b.reads[0]!, dest=use.statement;
+    const from=positions.get(decl)??-1,to=positions.get(dest)??-1;
+    if(from<0||to<=from||use.scope!==body||use.declarationRoot||occurrences.get(use.node)!==1||
+      dest.kind!=='local'||dest.names.length!==1||dest.values.length!==1||
+      dest.values[0]?.kind!=='table')continue;
+    let fields=fieldsByPosition.get(to);
+    if(!fields){
+      fields=new Set();
+      for(const field of dest.values[0].fields)if(field&&!field.name&&!field.key)fields.add(field.value);
+      fieldsByPosition.set(to,fields);
+    }
+    if(fields.has(use.node))rows.push({from,read:use.node,value});
+  }
+  if(rows.length<64||rows.length>1024)return;
+  let name='luvexRows';
+  while(used.has(name))name+='_';
+  const replacements=new Map<Expression,Expression>();
+  const stores=new Map<number,Statement>();
+  for(const {from,read,value} of rows){
+    const slot=stores.size+1;
+    const index=():Expression=>({kind:'index',table:{kind:'identifier',name},key:{kind:'literal',value:slot}});
+    replacements.set(read,index());
+    stores.set(from,{kind:'assign',targets:[index()],values:[value]});
+  }
+  const first=Math.min(...stores.keys());
+  const storage:Statement={kind:'local',names:[name],values:[{kind:'table',fields:[]}]};
+  const statements=body.statements.flatMap((statement,i)=>{
+    const next=replaceReferences(stores.get(i)??statement,replacements);
+    return i===first?[storage,next]:[next];
+  });
+  return {proposed:block(statements),removed:rows.length};
 }
 
 /** An immutable local is already live in this same lexical frame. Using
@@ -283,10 +446,14 @@ function releaseImmutableAliases(body:Block):void {
     const ref=alias.reads[0]!, initial=s.values[0];
     if(ref.scope!==body || ref.declarationRoot)continue;
     const from=positions.get(s)??-1;
-    if(seen ? seen.get(ref.node)!==1 || seen.get(initial)!==1 :
-      from<0 || positions.get(ref.statement)!==from+1)continue;
+    const adjacent=from>=0 && positions.get(ref.statement)===from+1;
+    if(seen ? seen.get(ref.node)!==1 || seen.get(initial)!==1 : !adjacent)continue;
     const owner=seen?byRead.get(initial):initializerOwners.get(s);
-    if(!owner || owner.scope!==body || spellings.get(owner.name)!==1 ||
+    // Substitution across a gap still requires an unambiguous spelling.
+    // For adjacent direct siblings, no intervening declaration can rebind
+    // the owner. The reference is in this frame, not under a nested shadow,
+    // and local RHS expressions precede their declarations.
+    if(!owner || owner.scope!==body || (!adjacent && spellings.get(owner.name)!==1) ||
       (owner.declaration.kind!=='local' && owner.declaration.kind!=='function-decl'))continue;
     if(owner.writes.length){
       // A forward-declared cell can be initialized by one earlier direct

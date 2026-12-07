@@ -527,7 +527,7 @@ end
   },
 );
 
-it.each(["same type frontier","different comparison","different fallback","same copied exit","different copied exit"] as const)(
+it.each(["same type frontier","different comparison","different fallback","same copied exit","different copied exit","runtime step","runtime step different comparison"] as const)(
   "rejoins a copied typed input without dropping the concatenation loop (%s)", variant=>{
     const words:number[]=[];
     const labels=new Map<string,number>(), patches:Array<[number,Opcode,number,string]>=[];
@@ -536,20 +536,21 @@ it.each(["same type frontier","different comparison","different fallback","same 
       patches.push([words.length,opcode,a,to]);words.push(0);
       if(aux!==undefined)words.push(aux);
     };
+    const dynamicStep=variant==="runtime step"||variant==="runtime step different comparison";
     const copiedExit=variant==="same copied exit"||variant==="different copied exit";
     const packet=(hot:boolean)=>{
       const other=hot&&variant==="different fallback";
       words.push(abc(Opcode.GETTABLE,7,1,5),abc(Opcode.FASTCALL1,40,7,3),
         abc(Opcode.MOVE,9,7),ad(Opcode.GETIMPORT,8,other?3:2),other?0x40100000:0x40000000,
         abc(Opcode.CALL,8,2,2));
-      jump(Opcode.JUMPXEQKS,8,"concat",0x80000000|(hot&&variant==="different comparison"?5:4));
+      jump(Opcode.JUMPXEQKS,8,"concat",0x80000000|(hot&&(variant==="different comparison"||variant==="runtime step different comparison")?5:4));
       words.push(ad(Opcode.LOADN,9,1),abc(Opcode.MOD,8,7,9),ad(Opcode.LOADN,9,0));
       if(copiedExit) {
         jump(Opcode.JUMPIFNOTEQ,8,"step",9);
         jump(Opcode.JUMP,0,"concat");
       } else jump(Opcode.JUMP,0,"test");
     };
-    words.push(abc(Opcode.MOVE,3,2),ad(Opcode.LOADN,5,1),ad(Opcode.LOADN,4,1));
+    words.push(abc(Opcode.MOVE,3,2),ad(Opcode.LOADN,5,1),dynamicStep?abc(Opcode.MOVE,4,4):ad(Opcode.LOADN,4,1));
     jump(Opcode.FORNPREP,3,"exit");
     label("cold");jump(Opcode.JUMPIF,0,"hot");packet(false);
     label("hot");packet(true);
@@ -568,7 +569,7 @@ it.each(["same type frontier","different comparison","different fallback","same 
     ],instructions:words});
     const before=decode(body).module.prototypes[0]!;
     const after=shareNumericFirstEntryPackets(before);
-    if(variant!=="same type frontier"&&variant!=="same copied exit"){expect(after).toBe(before);return;}
+    if(variant!=="same type frontier"&&variant!=="same copied exit"&&variant!=="runtime step"){expect(after).toBe(before);return;}
     expect(after.instructions.find(i=>i.pc===labels.get("cold")))
       .toMatchObject({opcode:Opcode.JUMP,jumpTarget:labels.get("hot")});
     const vm=process.env.LUVEX_NATIVE_LUAU;
@@ -582,8 +583,8 @@ it.each(["same type frontier","different comparison","different fallback","same 
       writeFileSync(file,`local run=assert(loadstring(${JSON.stringify(src)}))()
 for _, gate in ipairs({true,false}) do
   local values=setmetatable({}, {__index=function(_, i) print("read",i);if i==1 then return "a" elseif i==2 then return 2 else return 3.5 end end})
-  print(run(gate,values,0,nil,nil,nil,"prefix"))
-  print(run(gate,values,3,nil,nil,nil,"prefix"))
+  print(run(gate,values,0,nil,1,nil,"prefix"))
+  print(run(gate,values,3,nil,1,nil,"prefix"))
 end
 `);
       expect(execFileSync(vm,[file],{encoding:"utf8",timeout:5000})).toBe(
@@ -718,5 +719,151 @@ end
          "product\t2\nlookup\tvisit\ncall\t2\nlength\nresult\t4\n").repeat(2),
       );
     }finally{rmSync(dir,{recursive:true,force:true});}
+  },
+);
+
+it.each(["same read", "different key", "live scratch", "unknown guard"] as const)(
+  "joins a copied index packet before an effectful read only when all live values agree (%s)", variant => {
+    const words: number[] = [], labels = new Map<string, number>();
+    const patches: Array<[number, Opcode, number, string]> = [];
+    const label = (name: string) => labels.set(name, words.length);
+    const jump = (op: Opcode, a: number, to: string) => {
+      patches.push([words.length, op, a, to]);
+      words.push(0);
+    };
+    words.push(ad(Opcode.LOADN, 11, 99), ad(Opcode.LOADN, 3, 3),
+      ad(Opcode.LOADN, 5, 1), ad(Opcode.LOADN, 4, 1));
+    jump(Opcode.FORNPREP, 3, "exit");
+    label("cold");
+    jump(Opcode.JUMPIFNOT, 0, "hot");
+    words.push(abc(Opcode.ADD, 7, 5, 3), abc(Opcode.SUBK, 8, 7, 0));
+    label("read");
+    words.push(abc(Opcode.GETTABLE, 9, 1, 8), abc(Opcode.SETTABLE, 9, 2, 5));
+    if (variant === "live scratch") words.push(abc(Opcode.SETTABLE, 11, 2, 3));
+    jump(Opcode.JUMP, 0, "step");
+    label("hot");
+    words.push(abc(Opcode.ADD, 11, 5, 3), abc(Opcode.MOVE, 7, 11));
+    jump(Opcode.JUMPIFNOT, variant === "unknown guard" ? 9 : 4, "alternative");
+    words.push(abc(Opcode.SUBK, 11, 7, variant === "different key" ? 1 : 0),
+      abc(Opcode.MOVE, 8, 11));
+    jump(Opcode.JUMP, 0, "read");
+    label("alternative");
+    words.push(abc(Opcode.SUBK, 8, 7, 1));
+    jump(Opcode.JUMP, 0, "read");
+    label("step");
+    jump(Opcode.FORNLOOP, 3, "hot");
+    label("exit");
+    words.push(abc(Opcode.RETURN, 2, 2));
+    for (const [pc, op, a, to] of patches) words[pc] = ad(op, a, labels.get(to)! - pc - 1);
+    const input = proto({numParams: 3, maxStackSize: 12, constants: [
+      {kind: "number", value: 1}, {kind: "number", value: 2},
+    ], instructions: words});
+    const before = decode(input).module.prototypes[0]!;
+    const after = shareNumericFirstEntryPackets(before);
+    if (variant !== "same read") { expect(after).toBe(before); return; }
+    expect(after.instructions.find(i => i.pc === labels.get("cold")))
+      .toMatchObject({opcode: Opcode.JUMP, jumpTarget: labels.get("hot")});
+    expect([...before.code].filter((op, n) => op !== after.code[n])).toHaveLength(1);
+    const vm = process.env.LUVEX_NATIVE_LUAU;
+    if (!vm) return;
+    const source = sourceOf(proto({children: [input], instructions: [
+      ad(Opcode.NEWCLOSURE, 0, 0), abc(Opcode.RETURN, 0, 2),
+    ]}));
+    const dir = mkdtempSync(join(tmpdir(), "luvex-first-entry-index-"));
+    try {
+      const file = join(dir, "index.luau");
+      writeFileSync(file, `
+local run = (function()
+${source}
+end)()
+for _, cold in ipairs({false, true}) do
+  local values = setmetatable({}, {__index = function(_, k) print("read", k); return k * 10 end})
+  local out = run(cold, values, {})
+  print(out[1], out[2], out[3])
+end
+`);
+      expect(execFileSync(vm, [file], {encoding: "utf8", timeout: 5000}))
+        .toBe("read\t3\nread\t4\nread\t5\n30\t40\t50\n".repeat(2));
+    } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
+  },
+);
+
+it.each(["same member", "different member", "different exit", "nil guard", "live scratch"] as const)(
+  "shares a copied capture-fill entry without moving reads or combining distinct exits (%s)", variant => {
+    const words: number[] = [], labels = new Map<string, number>();
+    const patches: Array<[number, Opcode, number, string]> = [];
+    const label = (name: string) => labels.set(name, words.length);
+    const jump = (o: Opcode, a: number, to: string, aux?: number) => {
+      patches.push([words.length, o, a, to]); words.push(0);
+      if (aux !== undefined) words.push(aux);
+    };
+    words.push(ad(Opcode.LOADN, 6, 7), ad(Opcode.LOADN, 3, 3), ad(Opcode.LOADN, 5, 1), ad(Opcode.LOADN, 4, 1));
+    jump(Opcode.FORNPREP, 3, "empty");
+    label("cold");
+    jump(Opcode.JUMPIFNOT, 0, "hot");
+    words.push(abc(Opcode.ADD, 7, 5, 3), abc(Opcode.SUBK, 8, 7, 0),
+      abc(Opcode.GETTABLE, 9, 1, 8), abc(Opcode.GETTABLEKS, 10, 9), 1);
+    jump(Opcode.JUMP, 0, "test");
+    label("hot");
+    words.push(abc(Opcode.ADD, 11, 5, 3), abc(Opcode.MOVE, 7, 11),
+      abc(Opcode.SUBK, 8, 7, 0), abc(Opcode.GETTABLE, 9, 1, 8),
+      abc(Opcode.GETTABLEKS, 10, 9), variant === "different member" ? 2 : 1);
+    label("test");
+    jump(Opcode.JUMPXEQKN, 10, "step", 0);
+    words.push(abc(Opcode.SETTABLE, 10, 2, 5));
+    label("step");
+    jump(Opcode.FORNLOOP, 3, "hot");
+    words.push(abc(Opcode.ADD, 8, 6, 6));
+    jump(Opcode.JUMP, 0, "exhausted");
+    label("empty");
+    words.push(abc(Opcode.ADD, 8, 6, variant === "different exit" ? 0 : 6));
+    label("exhausted");
+    if (variant === "nil guard" || variant === "live scratch") {
+      words.push(ad(Opcode.LOADK, 8, variant === "nil guard" ? 3 : 4), abc(Opcode.MOVE, 7, 8));
+      jump(Opcode.JUMPIFNOT, 7, "return");
+      words.push(abc(Opcode.SETTABLEN, 11, 2, 3));
+    }
+    label("return");
+    words.push(abc(Opcode.RETURN, 2, 2));
+    for (const [pc, o, a, to] of patches) words[pc] = ad(o, a, labels.get(to)! - pc - 1);
+    const fixture = proto({numParams: 3, maxStackSize: 12, constants: [
+      {kind: "number", value: 1}, {kind: "string", value: "read"},
+      {kind: "string", value: "other"}, {kind: "nil"}, {kind: "boolean", value: true},
+    ], instructions: words});
+    const before = decode(fixture).module.prototypes[0]!;
+    const after = shareNumericFirstEntryPackets(before);
+    if (variant !== "same member" && variant !== "nil guard") { expect(after).toBe(before); return; }
+    expect(after.instructions.find(i => i.pc === labels.get("cold")))
+      .toMatchObject({opcode: Opcode.JUMP, jumpTarget: labels.get("hot")});
+    const vm = process.env.LUVEX_NATIVE_LUAU;
+    if (!vm) return;
+    const src = sourceOf(proto({children: [fixture], instructions: [
+      ad(Opcode.NEWCLOSURE, 0, 0), abc(Opcode.RETURN, 0, 2),
+    ]}));
+    const dir = mkdtempSync(join(tmpdir(), "luvex-copy-member-frontier-"));
+    try {
+      const file = join(dir, "loop.luau");
+      writeFileSync(file, `local run=assert(loadstring(${JSON.stringify(src)}))()
+for _, cold in ipairs({false, true}) do
+  local values=setmetatable({}, {__index=function(_, k)
+    print("entry", k)
+    return setmetatable({}, {__index=function(_, name)
+      print(name, k)
+      if k == 4 then return 1 end
+      return k * 10
+    end})
+  end})
+  local out=run(cold, values, {})
+  print(out[1],out[2],out[3])
+end
+`);
+      expect(execFileSync(vm, [file], {encoding: "utf8", timeout: 5000})).toBe(
+        "entry\t3\nread\t3\nentry\t4\nread\t4\nentry\t5\nread\t5\n30\tnil\t50\n".repeat(2),
+      );
+    } finally {
+      rmSync(dir, {recursive: true, force: true});
+    }
   },
 );

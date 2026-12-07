@@ -37,3 +37,30 @@ it.each(["private nil", "unknown", "captured nil"] as const)(
     if (variant === "private nil") expect(loops.some(l => l.kind === "repeat")).toBe(true);
   },
 );
+
+it.each([["AND", 5], ["OR", 8]] as const)(
+  "does not confuse a known nil lhs with a missing rhs fact (%s)",
+  (op, expectedTarget) => {
+    const original = decode(proto({
+      numParams: 2, maxStackSize: 8,
+      instructions: [
+        abc(Opcode.LOADNIL, 2, 0, 0),
+        abc(Opcode[op], 2, 2, 0),                // B is nil; C is an unknown parameter.
+        abc(Opcode.NOP, 0, 0, 0),
+        ad(Opcode.JUMPIF, 0, 4),
+        ad(Opcode.JUMPIFNOT, 0, 3),
+        abc(Opcode.MOVE, 3, 1),
+        abc(Opcode.CALL, 3, 1, 2),
+        abc(Opcode.MOVE, 2, 3),
+        ad(Opcode.JUMPIFNOT, 2, -4),
+        abc(Opcode.RETURN, 2, 2, 0),
+      ],
+    })).module;
+    const result = normalizeControlFlow(original).prototypes[original.mainProtoId]!;
+    for (const pc of [3, 4]) {
+      const jump = result.instructions.find(i => (i.originalPc ?? i.pc) === pc)!;
+      const target = result.instructions.find(i => i.pc === jump.jumpTarget)!;
+      expect(target.originalPc ?? target.pc).toBe(expectedTarget);
+    }
+  },
+);

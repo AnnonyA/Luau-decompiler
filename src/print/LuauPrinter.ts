@@ -105,10 +105,15 @@ class Printer {
     const keepLines = root && !this.options.functionLineComments && !this.options.upvalueComments;
     const anchors: Array<{line:number; owner:number; index:number}> = [];
     const compactable = new Set<number>();
-    for (const statement of body.statements) {
+    for (let i=0;i<body.statements.length;i++) {
+      const statement=body.statements[i]!;
       if (this.indentLevel === 0 && previous && topLevelBoundary(previous,statement)) this.pendingBlank = true;
       const before=this.lines.length;
-      this.printStatement(statement, previous !== undefined);
+      // Luau parses break as the last statement of its lexical block.
+      // A do block does not change which loop receives the break. Keep
+      // trailing declarations in place (a repeat condition can see them).
+      if(statement.kind==="break" && i+1<body.statements.length) this.write("do break end");
+      else this.printStatement(statement, previous !== undefined);
       let packed = false;
       if (previous && before>0 && this.lines.length===before+1 && !this.options.functionLineComments &&
           !this.options.upvalueComments && this.canShareNativeLine(previous,statement) &&

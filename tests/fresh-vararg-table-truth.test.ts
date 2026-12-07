@@ -7,9 +7,13 @@ import {normalizeControlFlow} from '../src/decode/NormalizeControlFlow.ts';
 import {decompile} from '../src/decompile.ts';
 import {abc,ad,compile,decode,Opcode,proto} from './helpers.ts';
 
-const packet=(fresh:boolean)=>proto({numParams:3,isVararg:true,instructions:[
+const packet=(fresh:boolean, alternate?: "table" | "argument", padding=0)=>proto({numParams:3,isVararg:true,instructions:[
  abc(Opcode.PREPVARARGS,3), abc(Opcode.NEWTABLE,3,1),0,
- abc(Opcode.MOVE,4,fresh?3:2),
+ ...(alternate ? [
+  ad(Opcode.JUMPIF,2,2), abc(Opcode.MOVE,4,3), ad(Opcode.JUMP,0,1),
+  abc(Opcode.MOVE,4,alternate==="table"?3:2),
+ ] : [abc(Opcode.MOVE,4,fresh?3:2)]),
+ ...Array.from({length:padding},()=>abc(Opcode.NOP,0)),
  ad(Opcode.JUMPIFNOT,4,2), // 4 -> 7
  abc(Opcode.MOVE,5,0), ad(Opcode.JUMP,0,1), abc(Opcode.MOVE,5,1),
  ad(Opcode.LOADN,6,42), abc(Opcode.SETTABLE,6,3,5),
@@ -23,6 +27,16 @@ it.each([true,false])('threads only the truth test of a known allocation (%s)',f
  expect(body.instructions.filter(i=>i.opcode===Opcode.NEWTABLE)).toHaveLength(1);
  expect(body.instructions.filter(i=>i.opcode===Opcode.SETLIST)).toHaveLength(1);
 });
+
+it.each([["table",0,false], ["argument",0,true], [undefined,450,false]] as const)(
+ 'keeps the table proof across both predecessors or its bounded fallback (%s, %s)', (alternate,padding,retained)=>{
+  const module=decode(packet(true,alternate,padding)).module;
+  const body=normalizeControlFlow(module).prototypes[module.mainProtoId]!;
+  expect(body.instructions.some(i=>i.opcode===Opcode.JUMPIFNOT)).toBe(retained);
+  expect(body.instructions.filter(i=>i.opcode===Opcode.NEWTABLE)).toHaveLength(1);
+  expect(body.instructions.filter(i=>i.opcode===Opcode.SETLIST)).toHaveLength(1);
+ },
+);
 
 it.skipIf(!process.env.LUVEX_NATIVE_LUAU)('retains the same record and every vararg, including holes and an overwritten numeric key',()=>{
  const funcs=[true,false].map(fresh=>{

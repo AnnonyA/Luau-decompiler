@@ -218,3 +218,18 @@ it('does not inline owned tables into cached assignment targets',()=> {
  expect(output.match(/local .*value = 97[123]/g)).toHaveLength(3);
  expect(output).toMatch(/\w+\.value, \w+\.value, \w+\.value = 1, 2, 3/);
 });
+
+it('keeps new initializer candidates after a table replaces a one-use alias', () => {
+  const effect = (name: string): Expression => ({kind: 'call', callee: ident(name), args: [], open: false});
+  const output = printLuau(inferHumanNames(chunk([
+    valueLocal('tmp1', ownedTable(lit(491))),
+    valueLocal('tmp2', ident('tmp1')),
+    valueLocal('tmp3', effect('makeTagged')),
+    {kind: 'expression-stmt', expression: effect('barrier')},
+    emitTable('tmp2'), emitTable('tmp3'),
+  ])));
+  expect(output).toContain('emit({ value = 491 })');
+  expect(output.match(/makeTagged\(\)/g)).toHaveLength(1);
+  expect(output.indexOf('makeTagged()')).toBeLessThan(output.indexOf('barrier()'));
+  expect(output.indexOf('barrier()')).toBeLessThan(output.indexOf('emit('));
+});
