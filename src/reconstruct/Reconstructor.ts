@@ -4108,11 +4108,16 @@ class SourceBuilder {
     if(!simpleDiamond&&(privateAllocation(alloc,guard.id)||canStartAtJoin)&&home!==guard.id&&
       this.ir.dominators.dominates(guard.id,home)){
       const checking=new Set<number>(), proved=new Set<number>();
+      // The adjacent keyed-write/vararg packet may cross several small
+      // diamonds while its table is still private. Give that packet more
+      // block visits, but keep the instruction cap and every ownership,
+      // alias and effect check below.
+      const blockBudget = prefix ? 64 : keyed ? 24 : 12;
       let instructions=0, prefixOwner:DecodedInstruction|undefined;
       const privatePath=(id:number):boolean=>{
         if(proved.has(id))return true;
         const b=cfg.blocks[id]!;
-        if(checking.has(id)||checking.size+proved.size>=(prefix?64:12)||b.unreachable||
+        if(checking.has(id)||checking.size+proved.size>=blockBudget||b.unreachable||
           !this.ir.dominators.dominates(guard.id,id))return false;
         checking.add(id);
         for(const i of b.instructions){
