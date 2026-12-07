@@ -1,3 +1,4 @@
+import {shareCapturedRepeatFrontier} from "./ShareCapturedRepeatFrontier.js";
 import {shareIdenticalVarargLanes} from "./ShareIdenticalVarargLanes.js";
 import {shareEquivalentNumericExit, shareTypedNumericFrontiers} from "./ShareTypedNumericFrontiers.js";
 import {shareCopiedNumericJoin} from "./ShareCopiedNumericJoin.js";
@@ -137,7 +138,9 @@ function normalizeModule(module: BytecodeModule): BytecodeModule {
         if (linkedExit !== sharedExit) dualLane = linkedExit;
       }
     }
-    const normalized = dualLane === copiedLayout ? copiedLayout : layoutControlFlow(dualLane);
+    const linkedLayout = dualLane === copiedLayout ? copiedLayout : layoutControlFlow(dualLane);
+    const sharedRepeat = shareCapturedRepeatFrontier(linkedLayout);
+    const normalized = sharedRepeat === linkedLayout ? linkedLayout : layoutControlFlow(sharedRepeat);
     if (dualLane !== copiedLayout) {
       unlinked.set(prototype.id, copiedLayout);
       if (copiedLayout !== prototype) normalizationSources.set(copiedLayout, normalizationSource(source));
