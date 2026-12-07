@@ -8,7 +8,10 @@ const sameWord = new Set([
   Opcode.LOADNIL, Opcode.LOADN, Opcode.LOADK, Opcode.LOADKX, Opcode.MOVE,
   // Offset computation in indexed copies. ADD is not assumed pure:
   // matching its whole word keeps its ordered operands and one effect.
-  Opcode.ADD,
+  Opcode.ADD, Opcode.MINUS,
+  // Exit suffixes may each write the same entry. Share the path, not
+  // the effect: a selected zero-trip or exhausted exit still writes once.
+  Opcode.SETTABLE,
 ]);
 const sameTest = new Set([
   Opcode.JUMPIF, Opcode.JUMPIFNOT,
@@ -77,16 +80,27 @@ export function shareEquivalentNumericEntry(proto: Prototype): Prototype {
     const first = start(gate.branch), second = start(gate.fallthrough);
     const exit = skip(start(preheader.branch));
     if (first === undefined || second === undefined || first === second || exit === undefined) continue;
-    const candidates = steps.filter(step => step.instructions.at(-1)!.a === prep.a &&
-      skip(start(step.fallthrough)) === exit && (step.branch === gate.branch || step.branch === gate.fallthrough));
+    const candidates = steps.filter(step => {
+      const done = start(step.fallthrough);
+      return done !== undefined && step.instructions.at(-1)!.a === prep.a &&
+        (step.branch === gate.branch || step.branch === gate.fallthrough) && equivalent(exit, done);
+    });
     if (candidates.length !== 1) continue;
-    const hot = start(candidates[0]!.branch)!;
-    const offset = hot - test.pc - 1;
-    if (offset < -32768 || offset > 32767 ||
-        ops.some(op => op.pc < test.pc && op.jumpTarget !== undefined &&
-          op.jumpTarget >= test.pc && (isFastCall(op.opcode) || op.opcode === Opcode.LOADB ||
-            op.opcode === Opcode.FINCONSTRUCT))) continue;
-    if (equivalent(first, second)) edits.set(test.pc, encodeAd(Opcode.JUMP, 0, offset));
+    const step = candidates[0]!;
+    const hot = start(step.branch)!, done = start(step.fallthrough)!;
+    const offset = hot - test.pc - 1, exitOffset = done - prep.pc - 1;
+    const sharedExit = skip(done) === exit;
+    const pinned = (pc: number) => ops.some(op => op.pc < pc && op.jumpTarget !== undefined &&
+      op.jumpTarget >= pc && (isFastCall(op.opcode) || op.opcode === Opcode.LOADB ||
+        op.opcode === Opcode.FINCONSTRUCT));
+    if (offset < -32768 || offset > 32767 || pinned(test.pc) ||
+        (!sharedExit && (exitOffset < -32768 || exitOffset > 32767 || pinned(prep.pc)))) continue;
+    if (!equivalent(first, second)) continue;
+    edits.set(test.pc, encodeAd(Opcode.JUMP, 0, offset));
+    // With a proved equivalent exit suffix, the native prep can pick
+    // the latch's actual continuation. Do not move any stores or reads
+    // ahead of the native loop test (zero-trip evaluation still matters).
+    if (!sharedExit) edits.set(prep.pc, encodeAd(Opcode.FORNPREP, prep.a, exitOffset));
   }
 
   if (!edits.size) return proto;
