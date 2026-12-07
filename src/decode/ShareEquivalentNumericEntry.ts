@@ -6,6 +6,9 @@ import type { Prototype } from "./Prototype.js";
 const sameWord = new Set([
   Opcode.GETTABLE, Opcode.GETTABLEKS, Opcode.GETTABLEN, Opcode.GETUPVAL,
   Opcode.LOADNIL, Opcode.LOADN, Opcode.LOADK, Opcode.LOADKX, Opcode.MOVE,
+  // Offset computation in indexed copies. ADD is not assumed pure:
+  // matching its whole word keeps its ordered operands and one effect.
+  Opcode.ADD,
 ]);
 const sameTest = new Set([
   Opcode.JUMPIF, Opcode.JUMPIFNOT,
