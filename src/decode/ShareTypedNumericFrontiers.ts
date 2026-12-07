@@ -194,6 +194,11 @@ export function shareTypedNumericFrontiers(p: Prototype): Prototype {
     const choices = steps.filter(s => s.instructions.at(-1)!.a === prep.a && s.branch !== undefined && s.branch !== gate.id);
     if (choices.length !== 1) continue;
     const hot = b[choices[0]!.branch!]!.startPc, distance = hot - first.pc - 1;
+    // An adapter already targeting this entry has nothing left to share.
+    // Returning a fresh prototype for an identical jump would force a new
+    // layout pass and erase the distinction between gate and stepped header.
+    if ((first.opcode === Opcode.JUMP || first.opcode === Opcode.JUMPX) &&
+        first.jumpTarget === hot) continue;
     if (distance < -32768 || distance > 32767 || ops.some(i => i.pc < first.pc &&
         i.jumpTarget !== undefined && i.jumpTarget >= first.pc &&
         (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT))) continue;

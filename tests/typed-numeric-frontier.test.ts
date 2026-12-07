@@ -54,3 +54,17 @@ it("merges facts across independent guards without hiding an observable scratch 
   const liveValue = decode(sample("observable scratch", true)).module.prototypes[0]!;
   expect(shareTypedNumericFrontiers(liveValue)).toBe(liveValue);
 });
+
+it("preserves prototype identity when the first trip already jumps to the hot entry", () => {
+  const bytes = proto({numParams:1,maxStackSize:8,instructions:[
+    abc(Opcode.LOADB,1,1),
+    ad(Opcode.LOADN,2,3),ad(Opcode.LOADN,3,1),ad(Opcode.LOADN,4,1),
+    ad(Opcode.FORNPREP,2,8),ad(Opcode.JUMP,0,4),
+    abc(Opcode.MOVE,5,4),abc(Opcode.NOT,1,1),
+    ad(Opcode.FORNLOOP,2,1),ad(Opcode.JUMP,0,3),
+    ad(Opcode.JUMPIF,1,-5),ad(Opcode.LOADN,5,99),ad(Opcode.JUMP,0,-5),
+    abc(Opcode.RETURN,5,2),
+  ]});
+  const before = decode(bytes).module.prototypes[0]!;
+  expect(shareTypedNumericFrontiers(before)).toBe(before);
+});
