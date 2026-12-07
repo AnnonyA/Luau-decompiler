@@ -3983,13 +3983,27 @@ class SourceBuilder {
     const home = cfg.blockOfPc.get(sink.pc);
     if (home === undefined) return false;
     const value = ssa.useAt.get(`${home}:${sink.pc}:${sink.a}`);
-    const allocation = value === undefined ? undefined : ssa.values[value]?.instruction;
-    const origin = allocation && cfg.blockOfPc.get(allocation.pc);
-    if (!allocation || origin === undefined ||
-        !provesPrivateOpenListSuffix(sink, allocation, start + fields.length - 1, cfg, dominators) ||
-        (this.referenceCaptureCanReach(sink.a, allocation.pc) && !this.noOpenCellsAtPrep(origin, allocation.pc, sink.a, true)) ||
-        (this.referenceCaptureCanReach(sink.a, sink.pc) && !this.noOpenCellsAtPrep(home, sink.pc, sink.a, true))) return false;
-    if (pending?.register === sink.a && !pending.flushed && pending.startPc === allocation.pc) {
+    const reaching = value === undefined ? undefined : ssa.values[value];
+    const allocation = reaching?.instruction;
+    const noOpenCell = (op: DecodedInstruction, block: number) =>
+      !this.referenceCaptureCanReach(sink.a, op.pc) || this.noOpenCellsAtPrep(block, op.pc, sink.a, true);
+    let joined: {join: number; entries: DecodedInstruction[]} | undefined;
+    if (reaching?.op.kind === "phi" && !allocation) {
+      const entries: DecodedInstruction[] = [];
+      for (const operand of reaching.op.operands) {
+        const incoming = ssa.values[operand.value];
+        const make = incoming?.instruction;
+        if (!make || incoming.block !== operand.pred || !noOpenCell(make, operand.pred)) return false;
+        entries.push(make);
+      }
+      joined = {join: reaching.block, entries};
+    } else {
+      const origin = allocation && cfg.blockOfPc.get(allocation.pc);
+      if (!allocation || origin === undefined || !noOpenCell(allocation, origin)) return false;
+    }
+    if (!noOpenCell(sink, home) ||
+        !provesPrivateOpenListSuffix(sink, allocation, start + fields.length - 1, cfg, dominators, joined)) return false;
+    if (allocation && pending?.register === sink.a && !pending.flushed && pending.startPc === allocation.pc) {
       statements.push(...this.flushPending(pending));
     }
     const owner = this.env.get(sink.a);

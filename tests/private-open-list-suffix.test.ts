@@ -7,7 +7,7 @@ import {analyzePrototype} from "../src/index.js";
 import {provesPrivateOpenListSuffix} from "../src/reconstruct/PrivateOpenListSuffix.js";
 import {abc,ad,decode,Opcode,proto,sourceOf} from "./helpers.ts";
 
-it.each(["private","branch-filled prefix","ordinary constructor"] as const)(
+it.each(["private","branch-filled prefix","joined allocations","ordinary constructor"] as const)(
   "preserves sparse slots, open arity and callback order (%s)",variant=>{
     const ordinary=variant==="ordinary constructor",branch=variant==="branch-filled prefix";
     const start=ordinary?2:branch?17:98;
@@ -15,8 +15,12 @@ it.each(["private","branch-filled prefix","ordinary constructor"] as const)(
     const prefix=ordinary?[]:branch?[
       ad(Opcode.JUMPIFNOT,0,4),...write(9),ad(Opcode.JUMP,0,3),...write(10),
     ]:write(9);
-    const body=proto({numParams:3,maxStackSize:8,instructions:[
+    const allocation=variant==="joined allocations"? [
+      ad(Opcode.JUMPIFNOT,0,3),abc(Opcode.NEWTABLE,3),start,ad(Opcode.JUMP,0,2),
       abc(Opcode.NEWTABLE,3),start,
+    ]:[abc(Opcode.NEWTABLE,3),start];
+    const body=proto({numParams:3,maxStackSize:8,instructions:[
+      ...allocation,
       ad(Opcode.LOADN,4,41),abc(Opcode.SETLIST,3,4,2),1,
       ...prefix,abc(Opcode.MOVE,4,1),abc(Opcode.CALL,4,1,0),
       abc(Opcode.SETLIST,3,4,0),start,abc(Opcode.RETURN,3,2),
@@ -57,5 +61,29 @@ it.each(["alias", "overwrite", "array capacity"] as const)(
     const {cfg, dominators} = analyzePrototype(raw);
     const sink = raw.instructions.find(i => i.opcode === Opcode.SETLIST && i.c === 0)!;
     expect(provesPrivateOpenListSuffix(sink, raw.instructions[0], start, cfg, dominators)).toBe(false);
+  },
+);
+
+
+it.each(["private", "aliased in one arm", "different sizing"] as const)(
+  "checks both ways into the joined allocation (%s)", variant => {
+    const start = 49;
+    const observed = variant === "aliased in one arm";
+    const raw = decode(proto({numParams: 3, maxStackSize: 8, instructions: [
+      ad(Opcode.JUMPIFNOT, 0, observed ? 4 : 3),
+      abc(Opcode.NEWTABLE, 3), start,
+      ...(observed ? [abc(Opcode.MOVE, 2, 3)] : []),
+      ad(Opcode.JUMP, 0, 2),
+      abc(Opcode.NEWTABLE, 3), variant === "different sizing" ? start + 1 : start,
+      ad(Opcode.LOADN, 4, 9), abc(Opcode.SETLIST, 3, 4, 2), 1,
+      abc(Opcode.MOVE, 4, 1), abc(Opcode.CALL, 4, 1, 0),
+      abc(Opcode.SETLIST, 3, 4, 0), start, abc(Opcode.RETURN, 3, 2),
+    ]})).module.prototypes[0]!;
+    const {cfg, dominators} = analyzePrototype(raw);
+    const sink = raw.instructions.find(i => i.opcode === Opcode.SETLIST && i.c === 0)!;
+    const entries = raw.instructions.filter(i => i.opcode === Opcode.NEWTABLE);
+    const join = cfg.blockOfPc.get(sink.pc)!;
+    expect(provesPrivateOpenListSuffix(sink, undefined, start, cfg, dominators, {join, entries}))
+      .toBe(variant === "private");
   },
 );
