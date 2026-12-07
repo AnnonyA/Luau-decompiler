@@ -1,0 +1,430 @@
+{
+  "kind": "focused-stock-replay",
+  "official": false,
+  "engine": "3244a91ec3ed833a43c7d93b2541d05981efd455",
+  "official_baseline_libraries": {
+    "passed": 13,
+    "total": 57
+  },
+  "rows": [
+    {
+      "library": "bump",
+      "profile": "O0g1+x7+o1",
+      "bytecode_sha256": "a49e8d3807e1df6ab6606d150d9994430f034c0f8b4f778e41734b88fd8fbac4",
+      "base": {
+        "totals": {
+          "base": {
+            "mismatch": 1
+          }
+        },
+        "failures": {
+          "base": [
+            {
+              "case": "bump",
+              "profile": "O0g1+x7+o1",
+              "kind": "mismatch",
+              "detail": "printed 0 lines, want 60"
+            }
+          ]
+        }
+      },
+      "candidate": {
+        "totals": {
+          "candidate": {
+            "mismatch": 1
+          }
+        },
+        "failures": {
+          "candidate": [
+            {
+              "case": "bump",
+              "profile": "O0g1+x7+o1",
+              "kind": "mismatch",
+              "detail": "printed 0 lines, want 60"
+            }
+          ]
+        }
+      },
+      "phi": {
+        "totals": {
+          "phi": {
+            "pass": 1
+          }
+        },
+        "failures": {}
+      },
+      "phi-verify": {
+        "totals": {
+          "phi": {
+            "pass": 1
+          }
+        },
+        "failures": {}
+      }
+    },
+    {
+      "library": "promise",
+      "profile": "O0g1+x7+o1",
+      "bytecode_sha256": "93cb0b8db120dab02e5e3788102210d3caa399cb46c222a7709c0678511648fa",
+      "base": {
+        "totals": {
+          "base": {
+            "mismatch": 1
+          }
+        },
+        "failures": {
+          "base": [
+            {
+              "case": "promise",
+              "profile": "O0g1+x7+o1",
+              "kind": "mismatch",
+              "detail": "printed 0 lines, want 104"
+            }
+          ]
+        }
+      },
+      "candidate": {
+        "totals": {
+          "candidate": {
+            "mismatch": 1
+          }
+        },
+        "failures": {
+          "candidate": [
+            {
+              "case": "promise",
+              "profile": "O0g1+x7+o1",
+              "kind": "mismatch",
+              "detail": "printed 0 lines, want 104"
+            }
+          ]
+        }
+      },
+      "phi-verify": {
+        "totals": {
+          "phi": {
+            "pass": 1
+          }
+        },
+        "failures": {}
+      },
+      "phi-repeat": {
+        "totals": {
+          "phi-repeat": {
+            "pass": 1
+          }
+        },
+        "failures": {}
+      }
+    },
+    {
+      "library": "t",
+      "profile": "O0g1+x7+o1",
+      "bytecode_sha256": "dbefe4c8e5e817a7848769d99608ac65b76201accba79c2c2bdc9579e8efb2c0",
+      "base": {
+        "totals": {
+          "base": {
+            "mismatch": 1
+          }
+        },
+        "failures": {
+          "base": [
+            {
+              "case": "t",
+              "profile": "O0g1+x7+o1",
+              "kind": "mismatch",
+              "detail": "printed 0 lines, want 36"
+            }
+          ]
+        }
+      },
+      "candidate": {
+        "totals": {
+          "candidate": {
+            "mismatch": 1
+          }
+        },
+        "failures": {
+          "candidate": [
+            {
+              "case": "t",
+              "profile": "O0g1+x7+o1",
+              "kind": "mismatch",
+              "detail": "printed 0 lines, want 36"
+            }
+          ]
+        }
+      },
+      "phi-verify": {
+        "totals": {
+          "phi": {
+            "pass": 1
+          }
+        },
+        "failures": {}
+      },
+      "phi-repeat": {
+        "totals": {
+          "phi-repeat": {
+            "pass": 1
+          }
+        },
+        "failures": {}
+      }
+    },
+    {
+      "library": "fun",
+      "profile": "O0g1+x7+o1",
+      "bytecode_sha256": "36ce64beb0d39bdf306ad31fe859cb08e633fa4823f5193b4be868871cb3dae4",
+      "base": {
+        "totals": {
+          "base": {
+            "mismatch": 1
+          }
+        },
+        "failures": {
+          "base": [
+            {
+              "case": "fun",
+              "profile": "O0g1+x7+o1",
+              "kind": "mismatch",
+              "detail": "printed 0 lines, want 250"
+            }
+          ]
+        }
+      },
+      "candidate": {
+        "totals": {
+          "candidate": {
+            "mismatch": 1
+          }
+        },
+        "failures": {
+          "candidate": [
+            {
+              "case": "fun",
+              "profile": "O0g1+x7+o1",
+              "kind": "mismatch",
+              "detail": "printed 0 lines, want 250"
+            }
+          ]
+        }
+      },
+      "phi-verify": {
+        "totals": {
+          "phi": {
+            "mismatch": 1
+          }
+        },
+        "failures": {
+          "phi": [
+            {
+              "case": "fun",
+              "profile": "O0g1+x7+o1",
+              "kind": "mismatch",
+              "detail": "printed 0 lines, want 250"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "library": "tween",
+      "profile": "O0g1+x7+o1",
+      "bytecode_sha256": "c37ceaa038b4a4e281edc35d79449150378206b84bf0685b8d441b16f160c77f",
+      "base": {
+        "totals": {
+          "base": {
+            "mismatch": 1
+          }
+        },
+        "failures": {
+          "base": [
+            {
+              "case": "tween",
+              "profile": "O0g1+x7+o1",
+              "kind": "mismatch",
+              "detail": "printed 0 lines, want 51"
+            }
+          ]
+        }
+      },
+      "candidate": {
+        "totals": {
+          "candidate": {
+            "mismatch": 1
+          }
+        },
+        "failures": {
+          "candidate": [
+            {
+              "case": "tween",
+              "profile": "O0g1+x7+o1",
+              "kind": "mismatch",
+              "detail": "printed 0 lines, want 51"
+            }
+          ]
+        }
+      },
+      "phi-verify": {
+        "totals": {
+          "phi": {
+            "mismatch": 1
+          }
+        },
+        "failures": {
+          "phi": [
+            {
+              "case": "tween",
+              "profile": "O0g1+x7+o1",
+              "kind": "mismatch",
+              "detail": "printed 0 lines, want 51"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "library": "middleclass",
+      "profile": "O1g2+x6+o3",
+      "bytecode_sha256": "162efbcd5815dd050b79583855294f5e4bbadbbc66521157e66ae87e12314bb2",
+      "base": {
+        "totals": {
+          "base": {
+            "pass": 1
+          }
+        },
+        "failures": {}
+      },
+      "candidate": {
+        "totals": {
+          "candidate": {
+            "pass": 1
+          }
+        },
+        "failures": {}
+      },
+      "repeat": {
+        "totals": {
+          "repeat": {
+            "pass": 1
+          }
+        },
+        "failures": {}
+      },
+      "phi-verify": {
+        "totals": {
+          "phi": {
+            "pass": 1
+          }
+        },
+        "failures": {}
+      }
+    },
+    {
+      "library": "option",
+      "profile": "O1g2+x6+o3",
+      "bytecode_sha256": "78de34923c3e8efb57ec7107a5008619e76ce01997a13e10cc58dadd4f9bd855",
+      "base": {
+        "totals": {
+          "base": {
+            "pass": 1
+          }
+        },
+        "failures": {}
+      },
+      "candidate": {
+        "totals": {
+          "candidate": {
+            "pass": 1
+          }
+        },
+        "failures": {}
+      },
+      "repeat": {
+        "totals": {
+          "repeat": {
+            "pass": 1
+          }
+        },
+        "failures": {}
+      },
+      "phi-verify": {
+        "totals": {
+          "phi": {
+            "pass": 1
+          }
+        },
+        "failures": {}
+      }
+    },
+    {
+      "library": "json",
+      "profile": "O0g1+x7+o1",
+      "bytecode_sha256": "213d1f0b0d8cc264cf928c028bcabb27c3f491234e9c2ca444c3754b1364d01c",
+      "phi-verify": {
+        "totals": {
+          "phi": {
+            "pass": 1
+          }
+        },
+        "failures": {}
+      }
+    },
+    {
+      "library": "signal",
+      "profile": "O0g1+x7+o1",
+      "bytecode_sha256": "ef4ba88f88312b35fea1a047dad3c9ca3ce79a6f6740aa4e70740387f9b6c891",
+      "repeat": {
+        "totals": {
+          "current": {
+            "pass": 1
+          }
+        },
+        "failures": {}
+      },
+      "phi-verify": {
+        "totals": {
+          "phi": {
+            "pass": 1
+          }
+        },
+        "failures": {}
+      }
+    },
+    {
+      "library": "signal",
+      "profile": "O2g1+x7+o3",
+      "bytecode_sha256": "23d80e309a9976b512bfbbc2dac385187cc873167fffcad371ae7e21e230d495",
+      "phi-verify": {
+        "totals": {
+          "phi": {
+            "pass": 1
+          }
+        },
+        "failures": {}
+      }
+    },
+    {
+      "library": "option",
+      "profile": "O2g1+x7+o3",
+      "bytecode_sha256": "6b525199cb97e2d68d960f307267a43eb642a30be0bb53ef44a4af430dd05834",
+      "repeat": {
+        "totals": {
+          "current": {
+            "pass": 1
+          }
+        },
+        "failures": {}
+      },
+      "phi-verify": {
+        "totals": {
+          "phi": {
+            "pass": 1
+          }
+        },
+        "failures": {}
+      }
+    }
+  ]
+}
