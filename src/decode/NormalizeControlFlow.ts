@@ -1,3 +1,4 @@
+import {splitExternalDispatchEntries} from "./SplitExternalDispatchEntries.js";
 import {sharePeeledOrderedEntry} from "./SharePeeledOrderedEntry.js";
 import {shareCopiedRepeatUpdate} from "./ShareCopiedRepeatUpdate.js";
 import {shareOpenCallListJoin} from "./ShareOpenCallListJoin.js";
@@ -107,7 +108,9 @@ function normalizeModule(module: BytecodeModule): BytecodeModule {
     const withNumericLookup = shareCopiedNumericLookupEntry(shareCopiedNumericPretests(sharedPack === repeatedTail ? repeatedTail : normalizePrototype(layoutControlFlow(sharedPack), module.prototypes)));
     const repeated = shareCopiedRepeatUpdate(shareOpenCallListJoin(withNumericLookup));
     const ordered = sharePeeledOrderedEntry(repeated);
-    const normalized = ordered === repeated ? repeated : layoutControlFlow(ordered);
+    const positioned = ordered === repeated ? repeated : layoutControlFlow(ordered);
+    const split = splitExternalDispatchEntries(positioned);
+    const normalized = split === positioned ? positioned : layoutControlFlow(split);
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
