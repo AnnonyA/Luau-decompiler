@@ -11,7 +11,7 @@ export function provesPrivateOpenListSuffix(
   cfg:ControlFlowGraph,dom:DominatorTree,
 ):boolean {
   const reg=sink.a,start=sink.aux??1;
-  if(sink.opcode!==Opcode.SETLIST||sink.c!==0||sink.b<=reg||start<=24||
+  if(sink.opcode!==Opcode.SETLIST||sink.c!==0||sink.b<=reg||start<=1||
     tailIndex<start||tailIndex>256||allocation?.opcode!==Opcode.NEWTABLE||
     allocation.a!==reg||allocation.b!==0||allocation.aux!==tailIndex)return false;
   const from=cfg.blockOfPc.get(allocation.pc),to=cfg.blockOfPc.get(sink.pc);

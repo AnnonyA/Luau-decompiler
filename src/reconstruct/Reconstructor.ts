@@ -3933,7 +3933,7 @@ class SourceBuilder {
     sink: DecodedInstruction, fields: TableField[], pending: PendingTable | undefined, statements: Statement[],
   ): boolean {
     const start = sink.aux ?? 1;
-    if (sink.c !== 0 || start <= 24) return false;
+    if (sink.c !== 0 || start <= 1) return false;
     // The regular pending constructor already keeps an ordinary contiguous
     // prefix and its open tail in one literal.
     if (pending?.register === sink.a && pending.fields.length === start - 1 &&

@@ -7,12 +7,14 @@ import {analyzePrototype} from "../src/index.js";
 import {provesPrivateOpenListSuffix} from "../src/reconstruct/PrivateOpenListSuffix.js";
 import {abc,ad,decode,Opcode,proto,sourceOf} from "./helpers.ts";
 
-it.each(["private","ordinary constructor"] as const)(
+it.each(["private","branch-filled prefix","ordinary constructor"] as const)(
   "preserves sparse slots, open arity and callback order (%s)",variant=>{
-    const ordinary=variant==="ordinary constructor",start=ordinary?2:98;
-    const prefix=ordinary?[]:[
-      ad(Opcode.LOADN,4,9),abc(Opcode.SETLIST,3,4,2),start-1,
-    ];
+    const ordinary=variant==="ordinary constructor",branch=variant==="branch-filled prefix";
+    const start=ordinary?2:branch?17:98;
+    const write=(value:number)=>[ad(Opcode.LOADN,4,value),abc(Opcode.SETLIST,3,4,2),start-1];
+    const prefix=ordinary?[]:branch?[
+      ad(Opcode.JUMPIFNOT,0,4),...write(9),ad(Opcode.JUMP,0,3),...write(10),
+    ]:write(9);
     const body=proto({numParams:3,maxStackSize:8,instructions:[
       abc(Opcode.NEWTABLE,3),start,
       ad(Opcode.LOADN,4,41),abc(Opcode.SETLIST,3,4,2),1,
@@ -35,7 +37,7 @@ print(b[1],b[${start-1}],b[${start}],b[${start+1}],b[${start+2}])
 `);
       const previous=ordinary?41:9;
       expect(execFileSync(vm,[file],{encoding:"utf8",timeout:5000})).toBe(
-        `callback\n41\t${previous}\t11\tnil\t13\nno values\n41\t${previous}\tnil\tnil\tnil\n`);
+        `callback\n41\t${previous}\t11\tnil\t13\nno values\n41\t${branch?10:previous}\tnil\tnil\tnil\n`);
     }finally{rmSync(dir,{recursive:true,force:true});}
   },
 );
