@@ -87,3 +87,24 @@ it.each(["private", "aliased in one arm", "different sizing"] as const)(
       .toBe(variant === "private");
   },
 );
+
+it.each([false,true])("proves a long prefix packet by packet (observed=%s)", observed => {
+  const start = 9;
+  const instructions = [abc(Opcode.NEWTABLE, 3), start];
+  for (let packet = 1; packet < start; packet++) {
+    for (let branch = 0; branch < 12; branch++) {
+      instructions.push(
+        ad(Opcode.JUMPIF, 0, 1),
+        observed && packet === 6 && branch === 2 ? abc(Opcode.MOVE, 2, 3) : abc(Opcode.NOP),
+      );
+    }
+    instructions.push(ad(Opcode.LOADN, 4, packet), abc(Opcode.SETLIST, 3, 4, 2), packet);
+  }
+  instructions.push(abc(Opcode.MOVE, 4, 1), abc(Opcode.CALL, 4, 1, 0),
+    abc(Opcode.SETLIST, 3, 4, 0), start, abc(Opcode.RETURN, 3, 2));
+  const raw = decode(proto({numParams: 3, maxStackSize: 8, instructions})).module.prototypes[0]!;
+  const {cfg, dominators} = analyzePrototype(raw);
+  const sink = raw.instructions.find(i => i.opcode === Opcode.SETLIST && i.c === 0)!;
+  expect(cfg.blocks.length).toBeGreaterThan(128);
+  expect(provesPrivateOpenListSuffix(sink, raw.instructions[0], start, cfg, dominators)).toBe(!observed);
+});
