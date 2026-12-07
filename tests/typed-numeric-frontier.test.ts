@@ -3,8 +3,8 @@ import { shareTypedNumericFrontiers } from "../src/decode/ShareTypedNumericFront
 import { abc, ad, decode, Opcode, proto } from "./helpers.ts";
 import { nativeChildOutput } from "./native-child-output.ts";
 
-function sample(negative: "none" | "different index" | "observable scratch" = "none") {
-  return proto({numParams: 4, maxStackSize: 12, instructions: [
+function sample(negative: "none" | "different index" | "observable scratch" = "none", wide = false) {
+  return proto({numParams: wide ? 24 : 4, maxStackSize: wide ? 24 : 12, instructions: [
     abc(Opcode.MOVE, 5, 2),
     ad(Opcode.LOADN, 6, 1),
     ad(Opcode.LOADN, 7, 1),
@@ -19,6 +19,8 @@ function sample(negative: "none" | "different index" | "observable scratch" = "n
     abc(Opcode.MOVE, 8, 3),
     abc(Opcode.CALL, 8, 2, 2),
     ad(Opcode.FORNLOOP, 5, -4),       // -> hot 10
+    ...(wide ? Array.from({length: 12}, (_, n) => [ad(Opcode.JUMPIF, 12 + n, 1), abc(Opcode.NOP)]).flat() : []),
+    ...(wide && negative === "observable scratch" ? [ad(Opcode.JUMPIF, 12, 1), abc(Opcode.RETURN, 0, 1)] : []),
     abc(Opcode.RETURN, negative === "observable scratch" ? 11 : 0,
       negative === "observable scratch" ? 2 : 1),
   ]});
@@ -42,4 +44,13 @@ it("shares equal reads and calls after different temporary copies", () => {
 it.each(["different index","observable scratch"] as const)("does not discard a %s", reason => {
   const p = decode(sample(reason)).module.prototypes[0]!;
   expect(shareTypedNumericFrontiers(p)).toBe(p);
+});
+
+
+it("merges facts across independent guards without hiding an observable scratch read", () => {
+  const privateValue = decode(sample("none", true)).module.prototypes[0]!;
+  expect(shareTypedNumericFrontiers(privateValue).instructions.find(i => i.pc === 4))
+    .toMatchObject({opcode: Opcode.JUMP, jumpTarget: 10});
+  const liveValue = decode(sample("observable scratch", true)).module.prototypes[0]!;
+  expect(shareTypedNumericFrontiers(liveValue)).toBe(liveValue);
 });

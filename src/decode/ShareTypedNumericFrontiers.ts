@@ -48,15 +48,31 @@ export function shareTypedNumericFrontiers(p: Prototype): Prototype {
   let tails: Map<number, number> | undefined;
   const edits = new Map<number, number>();
 
-  function unreadUntilOverwrite(pc: number, r: number, known: ReadonlyMap<number, boolean>): boolean {
+  function unreadUntilOverwrite(pc: number, r: number, known: ReadonlyMap<number, boolean>, joinFacts: boolean): boolean {
     const queue: [number, ReadonlyMap<number, boolean>][] = [[pc, known]];
-    const seen = new Set<string>();
+    // At a join, only facts common to all paths are guaranteed. If a
+    // later path weakens the state, revisit all newly feasible successors.
+    // Keeping a separate key per fact combination can exhaust the proof
+    // on a series of independent branches without observing the slot.
+    const seen = new Map<number, ReadonlyMap<number, boolean>>();
+    const exactStates = new Set<string>();
+    let visited = 0;
     for (let n = 0; n < queue.length; n++) {
-      const [pc, facts] = queue[n]!;
-      const key = pc + ":" + [...facts].sort((a, b) => a[0] - b[0]).map(([k, v]) => k + "=" + v).join(",");
-      if (seen.has(key)) continue;
-      if (seen.size >= 1200) return false;
-      seen.add(key);
+      const [pc, arriving] = queue[n]!;
+      let facts = arriving;
+      if (joinFacts) {
+        const previous = seen.get(pc);
+        if (previous) {
+          facts = new Map([...previous].filter(([slot, value]) => arriving.get(slot) === value));
+          if (facts.size === previous.size) continue;
+        }
+        seen.set(pc, facts);
+      } else {
+        const key = pc + ":" + [...facts].sort((a, b) => a[0] - b[0]).map(([k, v]) => k + "=" + v).join(",");
+        if (exactStates.has(key)) continue;
+        exactStates.add(key);
+      }
+      if (++visited > 1200) return false;
       const i = at.get(pc);
       if (!i) return false;
       const open = i.call?.argumentCount === "multret" ||
@@ -75,7 +91,9 @@ export function shareTypedNumericFrontiers(p: Prototype): Prototype {
       if (i.opcode === Opcode.MOVE && facts.has(i.b)) factsAfter.set(i.a, facts.get(i.b)!);
       const k = literal(p, i);
       if (k !== undefined) factsAfter.set(i.a, immediateTruth(k)!);
-      if (i.call) for (const slot of factsAfter.keys()) if (slot >= i.a) factsAfter.delete(slot);
+      if (i.call || (i.opcode === Opcode.GETVARARGS && i.b === 0)) {
+        for (const slot of factsAfter.keys()) if (slot >= i.a) factsAfter.delete(slot);
+      }
       if (truth.has(i.opcode) && i.jumpTarget !== undefined) {
         const positive = i.opcode === Opcode.JUMPIF;
         for (const [to, value] of [[i.jumpTarget, positive], [next(i), !positive]] as const) {
@@ -87,7 +105,7 @@ export function shareTypedNumericFrontiers(p: Prototype): Prototype {
     return true;
   }
 
-  function prove(first: number, second: number): boolean {
+  function prove(first: number, second: number, joinFacts: boolean): boolean {
     const initial = Array.from({length: p.maxStackSize}, (_, i) => i);
     let id = initial.length, fuel = 450;
     const value = () => id++;
@@ -101,7 +119,7 @@ export function shareTypedNumericFrontiers(p: Prototype): Prototype {
             const v = x.registers[r]!, known = immediateTruth(v) ?? facts.get(v);
             if (known !== undefined) common.set(r, known);
           }
-          if (!x.registers.some((v, r) => v !== y.registers[r] && !unreadUntilOverwrite(x.pc, r, common))) return true;
+          if (!x.registers.some((v, r) => v !== y.registers[r] && !unreadUntilOverwrite(x.pc, r, common, joinFacts))) return true;
         }
         let advanced = false;
         for (const a of [x, y]) {
@@ -179,7 +197,14 @@ export function shareTypedNumericFrontiers(p: Prototype): Prototype {
     if (distance < -32768 || distance > 32767 || ops.some(i => i.pc < first.pc &&
         i.jumpTarget !== undefined && i.jumpTarget >= first.pc &&
         (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT))) continue;
-    if (prove(first.pc, hot)) edits.set(first.pc, encodeAd(Opcode.JUMP, 0, distance));
+    // Use the joined analysis for an existing first-trip selector that
+    // already has the recurring entry as a successor. Do not use it to
+    // discover additional cross-region entry rewrites: these can enlarge
+    // the structured region even when the register transfer is equivalent.
+    const selector = gate.instructions[0];
+    const joinFacts = gate.instructions.length === 1 && selector !== undefined && truth.has(selector.opcode) &&
+      selector.jumpTarget === hot;
+    if (prove(first.pc, hot, joinFacts)) edits.set(first.pc, encodeAd(Opcode.JUMP, 0, distance));
   }
   if (!edits.size) return p;
   const code = p.code.slice();
