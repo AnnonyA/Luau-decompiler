@@ -1,7 +1,7 @@
 import {shareIdenticalVarargLanes} from "./ShareIdenticalVarargLanes.js";
 import {shareCopiedNumericJoin} from "./ShareCopiedNumericJoin.js";
 import {shareCopiedMoveCycleEntry} from "./ShareCopiedMoveCycleEntry.js";
-import {shareTypedNumericFrontiers} from "./ShareTypedNumericFrontiers.js";
+import {shareEquivalentNumericExit, shareTypedNumericFrontiers} from "./ShareTypedNumericFrontiers.js";
 import {shareEquivalentNumericEntry} from "./ShareEquivalentNumericEntry.js";
 import {splitExternalDispatchEntries} from "./SplitExternalDispatchEntries.js";
 import {sharePeeledOrderedEntry} from "./SharePeeledOrderedEntry.js";
@@ -131,7 +131,15 @@ function normalizeModule(module: BytecodeModule): BytecodeModule {
       normalizePrototype(layoutControlFlow(fixedConsumerPack), module.prototypes);
     const typed = shareTypedNumericFrontiers(shareIdenticalVarargLanes(shareCopiedNumericJoin(shareCopiedMoveCycleEntry(withFixedConsumerPack))));
     const typedLayout = typed === withFixedConsumerPack ? typed : normalizePrototype(layoutControlFlow(typed), module.prototypes);
-    const dualLane = linkDualLaneNumericPrep(typedLayout, true);
+    let dualLane = linkDualLaneNumericPrep(typedLayout, true);
+    if (dualLane === typedLayout) {
+      let sharedExitPrep: number | undefined;
+      const sharedExit = shareEquivalentNumericExit(typedLayout, pc => { sharedExitPrep = pc; });
+      if (sharedExitPrep !== undefined) {
+        const linkedExit = linkDualLaneNumericPrep(sharedExit, true, sharedExitPrep);
+        if (linkedExit !== sharedExit) dualLane = linkedExit;
+      }
+    }
     const normalized = dualLane === typedLayout ? typedLayout : layoutControlFlow(dualLane);
     if (dualLane !== typedLayout) {
       unlinked.set(prototype.id, typedLayout);

@@ -1,4 +1,5 @@
 import { buildControlFlowGraph } from "../cfg/ControlFlowGraph.js";
+import { computeDominators } from "../cfg/Dominators.js";
 import { CaptureType, encodeAd, isFastCall, Opcode } from "./Opcode.js";
 import { decodeCodeStream, type DecodedInstruction } from "./DecodedInstruction.js";
 import { successors } from "./InstructionEdges.js";
@@ -37,6 +38,14 @@ function literal(p: Prototype, op: DecodedInstruction): string | undefined {
  * guarded scratch copies. Never replace an arbitrary conditional by a
  * speculative branch choice. Unknown instructions exhaust the proof. */
 export function shareTypedNumericFrontiers(p: Prototype): Prototype {
+  return shareFrontiers(p);
+}
+
+export function shareEquivalentNumericExit(p: Prototype, onShared: (prepPc: number) => void): Prototype {
+  return shareFrontiers(p, onShared);
+}
+
+function shareFrontiers(p: Prototype, onSharedExit?: (prepPc: number) => void): Prototype {
   const ops = p.instructions;
   // Do not reason about slots that an effect can update through an open cell.
   if (p.locals.length || p.feedback.length || ops.length > 8192 ||
@@ -187,13 +196,44 @@ export function shareTypedNumericFrontiers(p: Prototype): Prototype {
     return walk({pc: first, registers: initial.slice()}, {pc: second, registers: initial.slice()}, new Map(), 0);
   }
 
+  const dom = onSharedExit ? computeDominators(cfg) : undefined;
+  const protectedWord = (pc: number) => ops.some(i => i.jumpTarget !== undefined &&
+    i.pc <= pc && pc <= i.jumpTarget && (isFastCall(i.opcode) || i.opcode === Opcode.LOADB ||
+      i.opcode === Opcode.FINCONSTRUCT));
+  const followExit = (id: number | undefined) => {
+    for (let n = 0; id !== undefined && n < 8; n++) {
+      const block = b[id], first = block?.instructions[0];
+      if (!block || !first || block.unreachable || protectedWord(first.pc)) return undefined;
+      if (block.instructions.length === 1 && (first.opcode === Opcode.JUMP || first.opcode === Opcode.JUMPX))
+        id = block.successors[0];
+      else return first;
+    }
+  };
+
   for (const block of b) {
     const prep = block.instructions.at(-1), gate = b[block.fallthrough ?? -1], first = gate?.instructions[0];
     if (block.unreachable || prep?.opcode !== Opcode.FORNPREP || !gate || !first || first.width !== 1 ||
         gate.predecessors.length !== 1 || gate.predecessors[0] !== block.id) continue;
     const choices = steps.filter(s => s.instructions.at(-1)!.a === prep.a && s.branch !== undefined && s.branch !== gate.id);
     if (choices.length !== 1) continue;
-    const hot = b[choices[0]!.branch!]!.startPc, distance = hot - first.pc - 1;
+    const latch = choices[0]!;
+    if (onSharedExit) {
+      // The skipped and exhausted paths can construct private tables at
+      // distinct sites. They start from the same state for this comparison:
+      // we only replace the exhaustion entry, not the state of that edge.
+      if (!dom!.dominates(block.id, latch.id) || dom!.dominates(latch.branch!, latch.id)) continue;
+      const skipped = followExit(block.branch), exhausted = followExit(latch.fallthrough);
+      if (!skipped || !exhausted || skipped === exhausted || skipped.opcode !== Opcode.NEWTABLE ||
+          exhausted.opcode !== Opcode.NEWTABLE || exhausted.rawWord !== skipped.rawWord ||
+          exhausted.aux !== skipped.aux || exhausted.width !== 2 || protectedWord(exhausted.pc + 1)) continue;
+      const distance = skipped.pc - exhausted.pc - 1;
+      if (distance < -32768 || distance > 32767 || !prove(next(exhausted), next(skipped), false)) continue;
+      edits.set(exhausted.pc, encodeAd(Opcode.JUMP, 0, distance));
+      edits.set(exhausted.pc + 1, Opcode.NOP);
+      onSharedExit(prep.pc);
+      break;
+    }
+    const hot = b[latch.branch!]!.startPc, distance = hot - first.pc - 1;
     // An adapter already targeting this entry has nothing left to share.
     // Returning a fresh prototype for an identical jump would force a new
     // layout pass and erase the distinction between gate and stepped header.

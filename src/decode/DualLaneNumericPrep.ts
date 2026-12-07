@@ -7,7 +7,7 @@ import {lineAt,type Prototype} from "./Prototype.js";
 /** Recover a numeric loop whose prep and step enter separate guarded
  * frontiers of the same closed body. Preserve both frontiers; don't assume
  * their saved conditions or scratch slots agree. */
-export function linkDualLaneNumericPrep(p:Prototype, guardedRegion=false):Prototype {
+export function linkDualLaneNumericPrep(p:Prototype, guardedRegion=false, sharedExitPrep?:number):Prototype {
   const ops=p.instructions;
   if(p.locals.length||p.feedback.length||ops.length>(guardedRegion?4096:1024)||p.maxStackSize>=254)return p;
   if (guardedRegion && !ops.some(i=>i.opcode===Opcode.FORNPREP)) return p;
@@ -24,11 +24,13 @@ export function linkDualLaneNumericPrep(p:Prototype, guardedRegion=false):Protot
     // selector itself has the hot entry as one of its two direct edges.
     pairs=preps.flatMap(b=>{
       const gate=cfg.blocks[b.fallthrough??-1], test=gate?.instructions[0];
-      if(!test||gate.instructions.length!==1||gate.successors.length!==2||
-        gate.predecessors.length!==1||gate.predecessors[0]!==b.id||
-        (test.opcode!==Opcode.JUMPIF&&test.opcode!==Opcode.JUMPIFNOT))return [];
+      const exitProved = sharedExitPrep !== undefined && b.instructions.at(-1)!.pc===sharedExitPrep;
+      if(sharedExitPrep!==undefined&&!exitProved)return [];
+      if(!gate||gate.predecessors.length!==1||gate.predecessors[0]!==b.id)return [];
+      if(!exitProved&&(!test||gate.instructions.length!==1||gate.successors.length!==2||
+        (test.opcode!==Opcode.JUMPIF&&test.opcode!==Opcode.JUMPIFNOT)))return [];
       const candidates=latches.filter(l=>l.instructions.at(-1)!.a===b.instructions.at(-1)!.a&&
-        l.branch!==undefined&&gate.successors.includes(l.branch)&&!dom.dominates(l.branch,l.id));
+        l.branch!==undefined&&(exitProved||gate.successors.includes(l.branch))&&!dom.dominates(l.branch,l.id));
       return candidates.length===1?[[b,candidates[0]!] as [BasicBlock,BasicBlock]]:[];
     });
     if(pairs.length!==1)return p;
