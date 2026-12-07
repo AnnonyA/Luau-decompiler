@@ -1,0 +1,209 @@
+{
+  "official": false,
+  "engine": "e4f98c54f11452fd8818be210413fdb890034eff",
+  "rows": [
+    {
+      "library": "inspect",
+      "profile": "O0g1+x7+o1",
+      "input_sha256": "b6abb14b1d2df920291d97d0d141477e4c1e9582e14092510289364bd3309e2f",
+      "totals": {
+        "digit-join": {
+          "pass": 1
+        }
+      },
+      "failures": {},
+      "before": {
+        "selective": {
+          "mismatch": 1
+        }
+      },
+      "repeat": {
+        "digit-repeat": {
+          "pass": 1
+        }
+      }
+    },
+    {
+      "library": "tableutil",
+      "profile": "O0g1+x7+o1",
+      "input_sha256": "c7f5365c40991e615fb3476c4315f641c149b96841f72487baec65145d44afb8",
+      "totals": {
+        "digit-join": {
+          "pass": 1
+        }
+      },
+      "failures": {},
+      "before": {
+        "selective": {
+          "mismatch": 1
+        }
+      },
+      "repeat": {
+        "digit-repeat": {
+          "pass": 1
+        }
+      }
+    },
+    {
+      "library": "option",
+      "profile": "O0g1+x7+o1",
+      "input_sha256": "e7af048ac9eb7ff10f6217c384a34a6669d34da6e0dcc79f7ab9d3ea996d608c",
+      "totals": {
+        "digit-join": {
+          "mismatch": 1
+        }
+      },
+      "failures": {
+        "digit-join": [
+          {
+            "case": "option",
+            "profile": "O0g1+x7+o1",
+            "kind": "mismatch",
+            "detail": "printed 0 lines, want 46"
+          }
+        ]
+      }
+    },
+    {
+      "library": "middleclass",
+      "profile": "O2g1+x7+o3",
+      "input_sha256": "22e7d91e23690d2360532530757f97616a0c7d2885437e55fd96d1db0ab8dc44",
+      "totals": {
+        "digit-join": {
+          "mismatch": 1
+        }
+      },
+      "failures": {
+        "digit-join": [
+          {
+            "case": "middleclass",
+            "profile": "O2g1+x7+o3",
+            "kind": "mismatch",
+            "detail": "printed 0 lines, want 118"
+          }
+        ]
+      }
+    },
+    {
+      "library": "fun",
+      "profile": "O0g1+x7+o1",
+      "input_sha256": "36ce64beb0d39bdf306ad31fe859cb08e633fa4823f5193b4be868871cb3dae4",
+      "totals": {
+        "digit-join": {
+          "pass": 1
+        }
+      },
+      "failures": {}
+    },
+    {
+      "library": "tween",
+      "profile": "O0g1+x7+o1",
+      "input_sha256": "c37ceaa038b4a4e281edc35d79449150378206b84bf0685b8d441b16f160c77f",
+      "totals": {
+        "digit-join": {
+          "pass": 1
+        }
+      },
+      "failures": {}
+    },
+    {
+      "library": "bump",
+      "profile": "O0g1+x7+o1",
+      "input_sha256": "a49e8d3807e1df6ab6606d150d9994430f034c0f8b4f778e41734b88fd8fbac4",
+      "totals": {
+        "digit-join": {
+          "pass": 1
+        }
+      },
+      "failures": {}
+    },
+    {
+      "library": "promise",
+      "profile": "O0g1+x7+o1",
+      "input_sha256": "93cb0b8db120dab02e5e3788102210d3caa399cb46c222a7709c0678511648fa",
+      "totals": {
+        "digit-join": {
+          "pass": 1
+        }
+      },
+      "failures": {}
+    },
+    {
+      "library": "t",
+      "profile": "O0g1+x7+o1",
+      "input_sha256": "dbefe4c8e5e817a7848769d99608ac65b76201accba79c2c2bdc9579e8efb2c0",
+      "totals": {
+        "digit-join": {
+          "pass": 1
+        }
+      },
+      "failures": {}
+    },
+    {
+      "library": "json",
+      "profile": "O0g1+x7+o1",
+      "input_sha256": "213d1f0b0d8cc264cf928c028bcabb27c3f491234e9c2ca444c3754b1364d01c",
+      "totals": {
+        "digit-join": {
+          "pass": 1
+        }
+      },
+      "failures": {}
+    },
+    {
+      "library": "signal",
+      "profile": "O0g1+x7+o1",
+      "input_sha256": "ef4ba88f88312b35fea1a047dad3c9ca3ce79a6f6740aa4e70740387f9b6c891",
+      "totals": {
+        "digit-join": {
+          "pass": 1
+        }
+      },
+      "failures": {}
+    },
+    {
+      "library": "signal",
+      "profile": "O2g1+x7+o3",
+      "input_sha256": "23d80e309a9976b512bfbbc2dac385187cc873167fffcad371ae7e21e230d495",
+      "totals": {
+        "digit-join": {
+          "pass": 1
+        }
+      },
+      "failures": {}
+    },
+    {
+      "library": "option",
+      "profile": "O2g1+x7+o3",
+      "input_sha256": "6b525199cb97e2d68d960f307267a43eb642a30be0bb53ef44a4af430dd05834",
+      "totals": {
+        "digit-join": {
+          "pass": 1
+        }
+      },
+      "failures": {}
+    },
+    {
+      "library": "middleclass",
+      "profile": "O1g2+x6+o3",
+      "input_sha256": "162efbcd5815dd050b79583855294f5e4bbadbbc66521157e66ae87e12314bb2",
+      "totals": {
+        "digit-join": {
+          "pass": 1
+        }
+      },
+      "failures": {}
+    },
+    {
+      "library": "option",
+      "profile": "O1g2+x6+o3",
+      "input_sha256": "78de34923c3e8efb57ec7107a5008619e76ce01997a13e10cc58dadd4f9bd855",
+      "totals": {
+        "digit-join": {
+          "pass": 1
+        }
+      },
+      "failures": {}
+    }
+  ]
+}
