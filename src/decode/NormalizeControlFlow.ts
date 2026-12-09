@@ -242,6 +242,28 @@ export function threadFirstNumericComparison(proto: Prototype): Prototype {
     return id;
   };
   let byPc:Map<number,DecodedInstruction>|undefined, captured: Set<number>|undefined;
+  const sameLiteralFrontier=(left:number,right:number,register:number)=>{
+    byPc??=new Map(proto.instructions.map(i=>[i.pc,i]));
+    const a=byPc.get(left), b=byPc.get(right);
+    if(!a || !b || protectedPcs.has(left) || protectedPcs.has(right) ||
+       a.a!==register || a.rawWord!==b.rawWord || a.aux!==b.aux ||
+       (a.opcode!==Opcode.LOADN && a.opcode!==Opcode.LOADK && a.opcode!==Opcode.LOADKX) ||
+       typeof resultOf(a,new Map(),proto)!=="number")return false;
+    const continuation=(pc:number)=>{
+      const visited=new Set<number>();
+      while(visited.size<5 && !visited.has(pc) && !protectedPcs.has(pc)){
+        visited.add(pc);
+        const i=byPc!.get(pc);
+        if(!i)return undefined;
+        if(i.opcode===Opcode.NOP)pc+=i.width;
+        else if(i.opcode===Opcode.JUMP && i.jumpTarget!==undefined)pc=i.jumpTarget;
+        else return pc;
+      }
+      return undefined;
+    };
+    const after=continuation(a.pc+a.width);
+    return after!==undefined && after===continuation(b.pc+b.width);
+  };
   // Skipping a literal setup in the first test must not hide a register
   // value from the loop body. Follow the actual instructions, including
   // both lanes of fast calls. A bounded proof is enough for short preludes.
@@ -303,8 +325,15 @@ export function threadFirstNumericComparison(proto: Prototype): Prototype {
       // an existing selector. If its other route still goes to the guard
       // (or performs entry work), splitting that edge cannot repair this
       // layout and could introduce a second entry to a reducible loop.
-      if(load && ordinaryDestination(source.fallthrough)!==selected)continue;
-      const target=cfg.blocks[selected]!.startPc, offset=target-from.pc-1;
+      let body=selected;
+      if(load){
+        const other=ordinaryDestination(source.fallthrough);
+        if(other===undefined)continue;
+        if(other!==selected && !sameLiteralFrontier(
+          cfg.blocks[other]!.startPc,cfg.blocks[selected]!.startPc,load.a))continue;
+        body=other;
+      }
+      const target=cfg.blocks[body]!.startPc, offset=target-from.pc-1;
       if(offset< -32768 || offset>32767 || protectedPcs.has(target) ||
          (load && !deadBeforeRead(target,load.a))) continue;
       code??=proto.code.slice();

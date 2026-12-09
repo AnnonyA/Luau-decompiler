@@ -68,3 +68,24 @@ it.each(['private literal','observed literal','unproven bound','unknown counter'
     expect(p.instructions.find(i=>i.pc===7)?.jumpTarget).toBe(10);
   }
 );
+
+it.each([1,2])('only joins copies of the same bound-slot overwrite (%s)', copied=>{
+  const n=Opcode;
+  const {module}=decode(proto({numParams:2,maxStackSize:7,instructions:[
+    ad(n.LOADN,2,0),
+    ad(n.JUMPIFNOT,0,4),       // 1 -> guard at 6, otherwise enter at 2
+    ad(n.LOADN,3,1),
+    abc(n.ADD,2,2,3),
+    ad(n.JUMPBACK,0,1),        // 4 -> 6
+    abc(n.NOP,0,0,0),
+    ad(n.LOADN,3,3),
+    ad(n.JUMPIFNOTLT,2,3),3,   // 7 -> 11 (exit) or 9 (copied entry)
+    ad(n.LOADN,3,copied),
+    ad(n.JUMP,0,-8),           // 10 -> shared update at 3
+    abc(n.RETURN,2,2,0),
+  ]}));
+  const p=threadFirstNumericComparison(module.prototypes[module.mainProtoId]!);
+  expect(p.instructions.find(i=>i.pc===1)?.jumpTarget).toBe(copied===1?2:6);
+  expect(p.instructions.find(i=>i.pc===4)?.jumpTarget).toBe(6);
+  expect(p.instructions.find(i=>i.pc===10)?.jumpTarget).toBe(3);
+});
