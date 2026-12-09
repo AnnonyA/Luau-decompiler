@@ -1,0 +1,867 @@
+{
+  "scope": "Complete pinned Libraries-only local serial stock check; not a full Nightmare tier report.",
+  "engine": "5d5b600ce39c91fb5ae8d7e303b92d7f54900a70",
+  "tree": "a3ff78a3496d8c3610a63d7a4e0d4d393b11d7ec",
+  "rosetta": "cfbdabca80a74b7742aa39bd62483c5b6075c5ac",
+  "counts": {
+    "pass": 56,
+    "unusable": 38,
+    "refused": 2
+  },
+  "eligible": 58,
+  "official_run_to_reconcile": 48222859033,
+  "eligibility_differences": [
+    {
+      "case": "md5",
+      "profile": "O0g2+x6+o2",
+      "official_verdict": "unusable",
+      "local_verdict": "pass",
+      "raw_sha256": "320fffff107c134042cc4d70cee8e6fd51b70e8919f2e2dc5a32b4f845f875da",
+      "bytecode_sha256": "9c36e373146f6577be0582311059a413d2c4cc186ea1c0c8bd41c22e31366e96"
+    }
+  ],
+  "head_to_head": {
+    "common_eligible_gains": 28,
+    "common_eligible_losses": 0
+  },
+  "rows": [
+    {
+      "case": "binaryheap",
+      "profile": "O0g1+x7+o1",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "5aedd2177efaed91d0491a03be5eb2d5627125b5e0e59ac4382757f56f279a87",
+      "bytecode_sha256": "176f68601de239e4e3e92dfed4e0edb36a979862ed22570292cbe4d34bbe41a1",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g1+x7+o1\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.07036118768155575,\n        \"size\": 5.10056208482371,\n        \"locals\": 8.206349206349207,\n        \"nesting\": 7.0,\n        \"endless\": 0,\n        \"cpu_ms_median\": 9579.271,\n        \"cpu_ms_total\": 9579.271\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "binaryheap",
+      "profile": "O1g1+x6+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "ffb9c042bb6e385bf914bb323d25d6a2e7f3c742009ad6592cd75fb3e25cbc24",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g1+x6+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "binaryheap",
+      "profile": "O2g1+x7+o3",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "a4cc5d05f34df3cdd51aae411efc48d5febdf4773291023129d88ea00fc50a26",
+      "bytecode_sha256": "0e89e74184ae0c7eb18da10d0ed872a3b51838fcb9d9d71178c32bb49022bde4",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g1+x7+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.015494438412133604,\n        \"size\": 0.3744466811007053,\n        \"locals\": 6.96,\n        \"nesting\": -1.0,\n        \"endless\": 1,\n        \"cpu_ms_median\": 9067.417000000001,\n        \"cpu_ms_total\": 9067.417000000001\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "binaryheap",
+      "profile": "O0g2+x6+o2",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "6c3e2baa90089235526e3ec4dc82d5ca0cf0201d0021476f2e570a23f17f368a",
+      "bytecode_sha256": "0248b604710161528773650f74a6d2604e59858b4a567c476a018431995961ed",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g2+x6+o2\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.015265427646227181,\n        \"size\": 0.41971977503982316,\n        \"locals\": 4.075187969924812,\n        \"nesting\": 1.0,\n        \"endless\": 0,\n        \"names\": 9.75609756097561,\n        \"cpu_ms_median\": 11501.673,\n        \"cpu_ms_total\": 11501.673\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "binaryheap",
+      "profile": "O1g2+x6+o3",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "56e82c159a09e94ab4cdb7f3dc2b87c0ad263dcc54a037c52b544ca728f84f03",
+      "bytecode_sha256": "1a7dc8a75d1741437a998783dccb2acff317448bbe0ea3dfe2674419ea6d696d",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g2+x6+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.015544731286354363,\n        \"size\": 0.3699998478848387,\n        \"locals\": 6.7542857142857144,\n        \"nesting\": -1.0,\n        \"endless\": 0,\n        \"names\": 15.217391304347828,\n        \"cpu_ms_median\": 10041.09,\n        \"cpu_ms_total\": 10041.09\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "binaryheap",
+      "profile": "O2g2+x7+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "351ab11dedc33f0589d6a737efddd3e53d344c0aac0da71dd98e379e3f03ac56",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g2+x7+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "bump",
+      "profile": "O0g1+x7+o1",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "ad9608b3fd0d349ec475bc351b051e4e2bd3c6ec1b47140407c9620ba43a0492",
+      "bytecode_sha256": "a49e8d3807e1df6ab6606d150d9994430f034c0f8b4f778e41734b88fd8fbac4",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g1+x7+o1\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.048868125304579735,\n        \"size\": 1.2990021147237643,\n        \"locals\": 4.880126182965299,\n        \"nesting\": 1.0,\n        \"endless\": 1,\n        \"cpu_ms_median\": 7140.826,\n        \"cpu_ms_total\": 7140.826\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "bump",
+      "profile": "O1g1+x6+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "ffb9c042bb6e385bf914bb323d25d6a2e7f3c742009ad6592cd75fb3e25cbc24",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g1+x6+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "bump",
+      "profile": "O2g1+x7+o3",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "e15b94670a60d39649e15237881e9fe055a7f67aeaf6ecd8bdfd7534c113d230",
+      "bytecode_sha256": "f16a0be331d55c3fd1db12c19e031132accec137c9743d61b74be600a2869eda",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g1+x7+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.005800800499855541,\n        \"size\": 0.3286708695447389,\n        \"locals\": 6.579787234042554,\n        \"nesting\": -1.0,\n        \"endless\": 1,\n        \"cpu_ms_median\": 16862.056,\n        \"cpu_ms_total\": 16862.056\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "bump",
+      "profile": "O0g2+x6+o2",
+      "official_verdict": "refused",
+      "local_verdict": "pass",
+      "raw_sha256": "71fd6d9588ab792b24215cf9581d531742f23d2341dea17478876df0dbc6481b",
+      "bytecode_sha256": "f89625c2aef8b54236d3911713f53ed3e55a2b4adf79b80ac0c219bf66693607",
+      "reused_same_tree": true,
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g2+x6+o2\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.0014800687495153397,\n        \"size\": 0.3550293738871086,\n        \"locals\": 3.7925311203319505,\n        \"nesting\": 0.0,\n        \"endless\": 0,\n        \"names\": 7.43801652892562,\n        \"cpu_ms_median\": 27546.001,\n        \"cpu_ms_total\": 27546.001\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "bump",
+      "profile": "O1g2+x6+o3",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "94dd3b0ab96e1a8c612a9fe415b89d2cd388b6f2497776bd69678b28baff7920",
+      "bytecode_sha256": "68b9138fb90215f2c333fa55ee1fe69739dbf94a7e163006386cd65f5178d738",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g2+x6+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.005803612293675542,\n        \"size\": 0.32802716408494637,\n        \"locals\": 6.468085106382978,\n        \"nesting\": -1.0,\n        \"endless\": 0,\n        \"names\": 19.148936170212767,\n        \"cpu_ms_median\": 18414.681,\n        \"cpu_ms_total\": 18414.681\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "bump",
+      "profile": "O2g2+x7+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "351ab11dedc33f0589d6a737efddd3e53d344c0aac0da71dd98e379e3f03ac56",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g2+x7+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "fun",
+      "profile": "O0g1+x7+o1",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "8b85096d4f4142ec484e514927673e1d99ce6f45e76776ae5a69d80d7617421e",
+      "bytecode_sha256": "36ce64beb0d39bdf306ad31fe859cb08e633fa4823f5193b4be868871cb3dae4",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g1+x7+o1\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 26.62719488143921,\n        \"size\": 1.0138546798029557,\n        \"locals\": 5.024221453287197,\n        \"nesting\": 0.0,\n        \"endless\": 0,\n        \"cpu_ms_median\": 7410.045,\n        \"cpu_ms_total\": 7410.045\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "fun",
+      "profile": "O1g1+x6+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "ffb9c042bb6e385bf914bb323d25d6a2e7f3c742009ad6592cd75fb3e25cbc24",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g1+x6+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "fun",
+      "profile": "O2g1+x7+o3",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "c91adc2d694fc91558da40515d08455d4d322760dc2dd9f3e41ddc7d698c5531",
+      "bytecode_sha256": "3a62d2a09eb1a9693b82549f0f3f33a8705f42f8b06fe80bf559fe44af3561e6",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g1+x7+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.0005710337518394226,\n        \"size\": 0.3578630413150514,\n        \"locals\": 12.746031746031747,\n        \"nesting\": 0.0,\n        \"endless\": 0,\n        \"cpu_ms_median\": 21607.635,\n        \"cpu_ms_total\": 21607.635\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "fun",
+      "profile": "O0g2+x6+o2",
+      "official_verdict": "refused",
+      "local_verdict": "refused",
+      "raw_sha256": "a843909a405bd26b96984d2c736013c03f5836a0acd51291f37dd6b56201796c",
+      "bytecode_sha256": "ee0100b4607feff828398bb0954f4d26a02c6f6a0bf32aec381eb30b797adc59",
+      "details": [
+        "refused     1x  unsupported (exit N): instruction count NN exceeds limit NN (offset NN)  (e.g. fun O0g2+x6+o2)"
+      ],
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g2+x6+o2\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"refused\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "fun",
+      "profile": "O1g2+x6+o3",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "865282936df510d6c474c8cf7d8ce6e5fd122c2a6e9ec571d88e4867d2d193fa",
+      "bytecode_sha256": "b8fc506ca8f189a39397b88321558d240c60f9b4abd0493af226782376f63dae",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g2+x6+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.0005846021849720273,\n        \"size\": 0.32634755301689045,\n        \"locals\": 6.6878306878306875,\n        \"nesting\": 0.0,\n        \"endless\": 0,\n        \"names\": 17.02127659574468,\n        \"cpu_ms_median\": 18600.378,\n        \"cpu_ms_total\": 18600.378\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "fun",
+      "profile": "O2g2+x7+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "351ab11dedc33f0589d6a737efddd3e53d344c0aac0da71dd98e379e3f03ac56",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g2+x7+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "inspect",
+      "profile": "O0g1+x7+o1",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "e6487ca1178c6843cf6473b7cea096748f0fafab60ec7901fe46c971ddb689b1",
+      "bytecode_sha256": "b6abb14b1d2df920291d97d0d141477e4c1e9582e14092510289364bd3309e2f",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g1+x7+o1\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 59.33923125267029,\n        \"size\": 1.487765511007812,\n        \"locals\": 4.568888888888889,\n        \"nesting\": 2.0,\n        \"endless\": 1,\n        \"cpu_ms_median\": 4645.388,\n        \"cpu_ms_total\": 4645.388\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "inspect",
+      "profile": "O1g1+x6+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "ffb9c042bb6e385bf914bb323d25d6a2e7f3c742009ad6592cd75fb3e25cbc24",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g1+x6+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "inspect",
+      "profile": "O2g1+x7+o3",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "e6749afb6be445412f7afe67cd78b1794eef62203a26cdf93648ca7b5edb685c",
+      "bytecode_sha256": "7ece6593c095b31ba18900717181c35d44ea0d2ab08815392184324e940baa4e",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g1+x7+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.010076074249809608,\n        \"size\": 0.3579547490674529,\n        \"locals\": 6.746031746031746,\n        \"nesting\": -1.0,\n        \"endless\": 0,\n        \"cpu_ms_median\": 11215.425,\n        \"cpu_ms_total\": 11215.425\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "inspect",
+      "profile": "O0g2+x6+o2",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "693a6d6f8300003fe6e7a43eb6be12fba413e62088599262c554661c570c41da",
+      "bytecode_sha256": "694745bb7139078a62302db7cb0a02afdfd0940fe65e9643e42e1440add3e6ce",
+      "reused_same_tree": true,
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g2+x6+o2\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.010114753968082368,\n        \"size\": 0.39153091624413966,\n        \"locals\": 4.094488188976378,\n        \"nesting\": 1.0,\n        \"endless\": 0,\n        \"names\": 8.19672131147541,\n        \"cpu_ms_median\": 15610.115,\n        \"cpu_ms_total\": 15610.115\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "inspect",
+      "profile": "O1g2+x6+o3",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "ace1e409cd0692a49231b357d2870ea0e423bd59129e8feccedd7166906757cc",
+      "bytecode_sha256": "4e63375de836b52db17a9e1d8d24bc14ea150b56671bfc4245b765343b2a5e7b",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g2+x6+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.001447555041522719,\n        \"size\": 0.3503412552328517,\n        \"locals\": 6.317460317460318,\n        \"nesting\": -1.0,\n        \"endless\": 0,\n        \"names\": 19.148936170212767,\n        \"cpu_ms_median\": 11501.936000000002,\n        \"cpu_ms_total\": 11501.936000000002\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "inspect",
+      "profile": "O2g2+x7+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "351ab11dedc33f0589d6a737efddd3e53d344c0aac0da71dd98e379e3f03ac56",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g2+x7+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "json",
+      "profile": "O0g1+x7+o1",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "ff3b53cac3f069d13c7262b07856984e71079d765180dbcbe3f0e4026fb0abc8",
+      "bytecode_sha256": "213d1f0b0d8cc264cf928c028bcabb27c3f491234e9c2ca444c3754b1364d01c",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g1+x7+o1\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 68.13143491744995,\n        \"size\": 1.1269035532994924,\n        \"locals\": 4.771428571428571,\n        \"nesting\": -1.0,\n        \"endless\": 1,\n        \"cpu_ms_median\": 4063.098,\n        \"cpu_ms_total\": 4063.098\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "json",
+      "profile": "O1g1+x6+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "ffb9c042bb6e385bf914bb323d25d6a2e7f3c742009ad6592cd75fb3e25cbc24",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g1+x6+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "json",
+      "profile": "O2g1+x7+o3",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "c524df776c6c4718c2a5639a025d9148f7ec42f15908838fbc776fccddb533a5",
+      "bytecode_sha256": "d6f2ff3fb9a3143ce8afcd801b0689e4b0ac421668ac78f480701cff973f13b5",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g1+x7+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.0014822170669503976,\n        \"size\": 0.355436129248284,\n        \"locals\": 6.763440860215054,\n        \"nesting\": 0.0,\n        \"endless\": 0,\n        \"cpu_ms_median\": 11828.97,\n        \"cpu_ms_total\": 11828.97\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "json",
+      "profile": "O0g2+x6+o2",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "02b7f118b262a719742fe7efbd85dde5722ef7069fbe9b763dff6c2d274ffc5f",
+      "bytecode_sha256": "57935f2be4877b812a04e3926b9ee5343065fd0ae806517dc2da5a1adf12a912",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g2+x6+o2\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.004977650314685889,\n        \"size\": 0.3887139642831221,\n        \"locals\": 3.513618677042801,\n        \"nesting\": 2.0,\n        \"endless\": 0,\n        \"names\": 9.01639344262295,\n        \"cpu_ms_median\": 16005.7,\n        \"cpu_ms_total\": 16005.7\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "json",
+      "profile": "O1g2+x6+o3",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "40ab0e0e58c40716294a1181335ef8d5a20d5989de66f57fa9aef23120c0a0c8",
+      "bytecode_sha256": "ac115c4424a790371891ee93522758173d7d111884f4f576d368bd0b33de0294",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g2+x6+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.012390407209750265,\n        \"size\": 0.3512137954126904,\n        \"locals\": 6.473118279569891,\n        \"nesting\": 0.0,\n        \"endless\": 0,\n        \"names\": 19.148936170212767,\n        \"cpu_ms_median\": 11664.514000000001,\n        \"cpu_ms_total\": 11664.514000000001\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "json",
+      "profile": "O2g2+x7+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "351ab11dedc33f0589d6a737efddd3e53d344c0aac0da71dd98e379e3f03ac56",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g2+x7+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "libdeflate",
+      "profile": "O0g1+x7+o1",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "9510d82aacc271b5f0908bdb318d3664161e86bddb4392c18cb0eca64b1cf5ba",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g1+x7+o1\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "libdeflate",
+      "profile": "O1g1+x6+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "ffb9c042bb6e385bf914bb323d25d6a2e7f3c742009ad6592cd75fb3e25cbc24",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g1+x6+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "libdeflate",
+      "profile": "O2g1+x7+o3",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "6db6245b9eca6ef815e8608b43dfc64c660ba74469053982785a9e7a8802bd54",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g1+x7+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "libdeflate",
+      "profile": "O0g2+x6+o2",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "0b6bbcc8c2953eee522d6df5cd118b8694390a5d14d32e0471c3107195f6570a",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g2+x6+o2\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "libdeflate",
+      "profile": "O1g2+x6+o3",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "4ba311cecc9329571174dc75b37f28654fac1fa309a286e17f798155799df360",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g2+x6+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "libdeflate",
+      "profile": "O2g2+x7+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "351ab11dedc33f0589d6a737efddd3e53d344c0aac0da71dd98e379e3f03ac56",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g2+x7+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "lume",
+      "profile": "O0g1+x7+o1",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "ced77eaea2b1b8788152dc345843373109d2d0aaf857c66f8ebc3b92f3209626",
+      "bytecode_sha256": "b0b2f939662ee9c54af9d85369d1f3afa48b05cfa6408de5e65423be9446e144",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g1+x7+o1\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.008081134728854522,\n        \"size\": 1.3109651716517787,\n        \"locals\": 8.160377358490564,\n        \"nesting\": 4.0,\n        \"endless\": 0,\n        \"cpu_ms_median\": 6919.1669999999995,\n        \"cpu_ms_total\": 6919.1669999999995\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "lume",
+      "profile": "O1g1+x6+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "ffb9c042bb6e385bf914bb323d25d6a2e7f3c742009ad6592cd75fb3e25cbc24",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g1+x6+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "lume",
+      "profile": "O2g1+x7+o3",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "e6db9fa3c8c1272727b630f4633daeca22dd5915986f67dc565e18e80832e70f",
+      "bytecode_sha256": "15fe6be3670f58c0345ac8776e5a9e5959a1bcd0c7d3a380e49361269a8a2695",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g1+x7+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.005000511373509653,\n        \"size\": 0.3304966726696213,\n        \"locals\": 6.6842105263157885,\n        \"nesting\": 0.0,\n        \"endless\": 0,\n        \"cpu_ms_median\": 17963.156000000003,\n        \"cpu_ms_total\": 17963.156000000003\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "lume",
+      "profile": "O0g2+x6+o2",
+      "official_verdict": "refused",
+      "local_verdict": "pass",
+      "raw_sha256": "43fb240c4b536fa757e40c8a8947a31b9d3b02ce0cb689f0f98c2ee59ea050e0",
+      "bytecode_sha256": "bc4b7b282565594a5b781c3cda3e2084cbac422236fe17fa4101140ae7571a87",
+      "reused_same_tree": true,
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g2+x6+o2\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.0028968714104848914,\n        \"size\": 0.359251619703592,\n        \"locals\": 4.332046332046332,\n        \"nesting\": 1.0,\n        \"endless\": 0,\n        \"names\": 8.94308943089431,\n        \"cpu_ms_median\": 24512.428,\n        \"cpu_ms_total\": 24512.428\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "lume",
+      "profile": "O1g2+x6+o3",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "482bf0fb4eaaeb48d19b27e2f62880eefe59b8bce14f6f681cfb188294b90e74",
+      "bytecode_sha256": "64251b4dc7db659d7a5fb3c26267aecb7e9de97e846eb4e31590433401103dee",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g2+x6+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.005003667320124805,\n        \"size\": 0.32965746868861906,\n        \"locals\": 6.536842105263158,\n        \"nesting\": 0.0,\n        \"endless\": 0,\n        \"names\": 14.893617021276595,\n        \"cpu_ms_median\": 18049.060999999998,\n        \"cpu_ms_total\": 18049.060999999998\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "lume",
+      "profile": "O2g2+x7+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "351ab11dedc33f0589d6a737efddd3e53d344c0aac0da71dd98e379e3f03ac56",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g2+x7+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "md5",
+      "profile": "O0g1+x7+o1",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "8dc33aabfc588eb8ae29ea92656f6a6e1378d05947a694e46aa21a31b0d320cb",
+      "bytecode_sha256": "f574d09142e7b34f7703fc210eede6dfc069e72499b716bf56e75958b886fcf6",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g1+x7+o1\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 63.054245710372925,\n        \"size\": 1.0965467133943072,\n        \"locals\": 3.8754448398576518,\n        \"nesting\": 4.0,\n        \"endless\": 0,\n        \"cpu_ms_median\": 5670.858,\n        \"cpu_ms_total\": 5670.858\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "md5",
+      "profile": "O1g1+x6+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "ffb9c042bb6e385bf914bb323d25d6a2e7f3c742009ad6592cd75fb3e25cbc24",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g1+x6+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "md5",
+      "profile": "O2g1+x7+o3",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "6db6245b9eca6ef815e8608b43dfc64c660ba74469053982785a9e7a8802bd54",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g1+x7+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "md5",
+      "profile": "O0g2+x6+o2",
+      "official_verdict": "unusable",
+      "local_verdict": "pass",
+      "raw_sha256": "320fffff107c134042cc4d70cee8e6fd51b70e8919f2e2dc5a32b4f845f875da",
+      "bytecode_sha256": "9c36e373146f6577be0582311059a413d2c4cc186ea1c0c8bd41c22e31366e96",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g2+x6+o2\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.0036680925404652953,\n        \"size\": 0.354778528715069,\n        \"locals\": 3.8565573770491803,\n        \"nesting\": 0.0,\n        \"endless\": 0,\n        \"names\": 6.557377049180328,\n        \"cpu_ms_median\": 19790.481,\n        \"cpu_ms_total\": 19790.481\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "md5",
+      "profile": "O1g2+x6+o3",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "4ba311cecc9329571174dc75b37f28654fac1fa309a286e17f798155799df360",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g2+x6+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "md5",
+      "profile": "O2g2+x7+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "351ab11dedc33f0589d6a737efddd3e53d344c0aac0da71dd98e379e3f03ac56",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g2+x7+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "middleclass",
+      "profile": "O0g1+x7+o1",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "9a2041774ea6bea172b9c7d3eb7d470c14826b17716c686c663bf58d69f642e4",
+      "bytecode_sha256": "285bf3783a8b5283a1bd5aea2ac05abb077f8af72faae067625b01f303110feb",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g1+x7+o1\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.07015516748651862,\n        \"size\": 3.6294775050148056,\n        \"locals\": 7.749999999999999,\n        \"nesting\": 4.0,\n        \"endless\": 1,\n        \"cpu_ms_median\": 7648.258,\n        \"cpu_ms_total\": 7648.258\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "middleclass",
+      "profile": "O1g1+x6+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "ffb9c042bb6e385bf914bb323d25d6a2e7f3c742009ad6592cd75fb3e25cbc24",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g1+x6+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "middleclass",
+      "profile": "O2g1+x7+o3",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "27a0f12cbc420dc5100d238f98833f28c27ef537fc64ac4939ff3ba1e6ef810e",
+      "bytecode_sha256": "22e7d91e23690d2360532530757f97616a0c7d2885437e55fd96d1db0ab8dc44",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g1+x7+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.020887503342237324,\n        \"size\": 0.3791596304758121,\n        \"locals\": 6.961956521739131,\n        \"nesting\": 0.0,\n        \"endless\": 0,\n        \"cpu_ms_median\": 8922.911,\n        \"cpu_ms_total\": 8922.911\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "middleclass",
+      "profile": "O0g2+x6+o2",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "2f4eb25ccfe11f6c9093a610149021fc7dfbb9ab1099616436b339c00ee0a2f2",
+      "bytecode_sha256": "261fc1e3c03107545fd94fa1ca560a94dad51fc2157bf8ecd784525388aaba6b",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g2+x6+o2\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.008713268471183255,\n        \"size\": 0.4388908623607832,\n        \"locals\": 5.134387351778656,\n        \"nesting\": 2.0,\n        \"endless\": 0,\n        \"names\": 8.19672131147541,\n        \"cpu_ms_median\": 12488.555,\n        \"cpu_ms_total\": 12488.555\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "middleclass",
+      "profile": "O1g2+x6+o3",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "02b42ba7c5852502d974ac2591c9928f743eb9ad07fc060b336d6b4081693c48",
+      "bytecode_sha256": "162efbcd5815dd050b79583855294f5e4bbadbbc66521157e66ae87e12314bb2",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g2+x6+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.020996843522880226,\n        \"size\": 0.3719777490811563,\n        \"locals\": 6.641304347826086,\n        \"nesting\": 0.0,\n        \"endless\": 0,\n        \"names\": 17.02127659574468,\n        \"cpu_ms_median\": 8820.124,\n        \"cpu_ms_total\": 8820.124\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "middleclass",
+      "profile": "O2g2+x7+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "351ab11dedc33f0589d6a737efddd3e53d344c0aac0da71dd98e379e3f03ac56",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g2+x7+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "option",
+      "profile": "O0g1+x7+o1",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "046d219cf372d8d7605cafd0932af9e0df219d4d2bcee7b70f17bf199e81a63c",
+      "bytecode_sha256": "e7af048ac9eb7ff10f6217c384a34a6669d34da6e0dcc79f7ab9d3ea996d608c",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g1+x7+o1\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.07199119427241385,\n        \"size\": 4.440617440387051,\n        \"locals\": 8.315789473684209,\n        \"nesting\": 6.0,\n        \"endless\": 0,\n        \"cpu_ms_median\": 7117.982,\n        \"cpu_ms_total\": 7117.982\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "option",
+      "profile": "O1g1+x6+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "ffb9c042bb6e385bf914bb323d25d6a2e7f3c742009ad6592cd75fb3e25cbc24",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g1+x6+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "option",
+      "profile": "O2g1+x7+o3",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "a0d0e7144ad2ac1b4876c15cdaa7681185d4f0178e46a50186a7f38ed2673da5",
+      "bytecode_sha256": "6b525199cb97e2d68d960f307267a43eb642a30be0bb53ef44a4af430dd05834",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g1+x7+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.01842388155637309,\n        \"size\": 0.3945409277486527,\n        \"locals\": 7.32258064516129,\n        \"nesting\": 0.0,\n        \"endless\": 0,\n        \"cpu_ms_median\": 8424.836,\n        \"cpu_ms_total\": 8424.836\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "option",
+      "profile": "O0g2+x6+o2",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "9d090a11b1f64d173bb33d44f74642cbbd4ef3aaf62643dfd6dc1179571e3f73",
+      "bytecode_sha256": "0ba4ffa0dfea22ce45d33f1a70d2040ae37d96b8c10304469016d92e19f97cdc",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g2+x6+o2\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.008892722689779475,\n        \"size\": 0.4696407334317864,\n        \"locals\": 4.670498084291188,\n        \"nesting\": 2.0,\n        \"endless\": 0,\n        \"names\": 7.317073170731707,\n        \"cpu_ms_median\": 10133.658000000001,\n        \"cpu_ms_total\": 10133.658000000001\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "option",
+      "profile": "O1g2+x6+o3",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "5db14d201daacda87db7e49ab888ff0479b10f7eaf3651f67d1f7714b4e83275",
+      "bytecode_sha256": "78de34923c3e8efb57ec7107a5008619e76ce01997a13e10cc58dadd4f9bd855",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g2+x6+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.0026448846256243996,\n        \"size\": 0.3877384979598828,\n        \"locals\": 7.053763440860215,\n        \"nesting\": 0.0,\n        \"endless\": 1,\n        \"names\": 19.148936170212767,\n        \"cpu_ms_median\": 7914.548,\n        \"cpu_ms_total\": 7914.548\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "option",
+      "profile": "O2g2+x7+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "351ab11dedc33f0589d6a737efddd3e53d344c0aac0da71dd98e379e3f03ac56",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g2+x7+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "promise",
+      "profile": "O0g1+x7+o1",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "5cac3f8269e38b01219e5f5fb3ff283299c3310c25d2405799d9519659120ce7",
+      "bytecode_sha256": "93cb0b8db120dab02e5e3788102210d3caa399cb46c222a7709c0678511648fa",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g1+x7+o1\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.03823552979156375,\n        \"size\": 1.1251764102125477,\n        \"locals\": 12.598086124401915,\n        \"nesting\": 0.0,\n        \"endless\": 0,\n        \"cpu_ms_median\": 7761.49,\n        \"cpu_ms_total\": 7761.49\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "promise",
+      "profile": "O1g1+x6+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "ffb9c042bb6e385bf914bb323d25d6a2e7f3c742009ad6592cd75fb3e25cbc24",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g1+x6+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "promise",
+      "profile": "O2g1+x7+o3",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "479251dab4ee7829ffe39d33f325d364ecf9a9711f65f713a8fb715f7283a1ec",
+      "bytecode_sha256": "8f08fc65fa5383d80d10739e519b799bcd33d58f3ff753742835e93d346e6931",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g1+x7+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.004306409755372442,\n        \"size\": 0.3344236482642501,\n        \"locals\": 7.005376344086022,\n        \"nesting\": 0.0,\n        \"endless\": 1,\n        \"cpu_ms_median\": 21477.875,\n        \"cpu_ms_total\": 21477.875\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "promise",
+      "profile": "O0g2+x6+o2",
+      "official_verdict": "refused",
+      "local_verdict": "refused",
+      "raw_sha256": "a843909a405bd26b96984d2c736013c03f5836a0acd51291f37dd6b56201796c",
+      "bytecode_sha256": "274430831a9668bacdd82aeea50bb17a226083c001697c6f8da4efcceec50bcc",
+      "details": [
+        "refused     1x  unsupported (exit N): instruction count NN exceeds limit NN (offset NN)  (e.g. promise O0g2+x6+o2)"
+      ],
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g2+x6+o2\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"refused\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "promise",
+      "profile": "O1g2+x6+o3",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "ef07261548649c48a5c632d306312293cd52d5a6259f823b289b56a3877c38db",
+      "bytecode_sha256": "65f40b3949030a88bcdea5f208f7dac604a28a9e50fda838aeb35b662fc47760",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g2+x6+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.0005172369128558785,\n        \"size\": 0.3332168696161869,\n        \"locals\": 6.720430107526881,\n        \"nesting\": 0.0,\n        \"endless\": 0,\n        \"names\": 21.27659574468085,\n        \"cpu_ms_median\": 23886.129,\n        \"cpu_ms_total\": 23886.129\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "promise",
+      "profile": "O2g2+x7+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "351ab11dedc33f0589d6a737efddd3e53d344c0aac0da71dd98e379e3f03ac56",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g2+x7+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "semver",
+      "profile": "O0g1+x7+o1",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "a37be72568355bfc27999b50f847b8e006e2f331cc32fe36becb602f5d0f84a4",
+      "bytecode_sha256": "ffc67d15af59d6cf35f7b1b3c2d9e7c8c39d525679891852283362e25868606f",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g1+x7+o1\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.10646225418895483,\n        \"size\": 3.7551888225169585,\n        \"locals\": 7.585106382978724,\n        \"nesting\": 4.0,\n        \"endless\": 0,\n        \"cpu_ms_median\": 7941.172,\n        \"cpu_ms_total\": 7941.172\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "semver",
+      "profile": "O1g1+x6+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "ffb9c042bb6e385bf914bb323d25d6a2e7f3c742009ad6592cd75fb3e25cbc24",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g1+x6+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "semver",
+      "profile": "O2g1+x7+o3",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "ab70012e2636b8a3483ee2b84cbef29033ac3c55249405f2b90fecf4d0a59571",
+      "bytecode_sha256": "0d4effc4c62bfb85feb4877dc0c985e1717bf79999ce32cbd84f44b0cbf66fe7",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g1+x7+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.002162247801607009,\n        \"size\": 0.37541325693552946,\n        \"locals\": 7.1945945945945935,\n        \"nesting\": 0.0,\n        \"endless\": 0,\n        \"cpu_ms_median\": 9081.612,\n        \"cpu_ms_total\": 9081.612\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "semver",
+      "profile": "O0g2+x6+o2",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "a83383f4f67f899544018b4dc82264cdfa9119461df953b2c3ef9631e9cef338",
+      "bytecode_sha256": "c4c03b6a0101cb2006d59b89891c0ff4c080dd6ded8b58bb41be5f8c6fdf7e7c",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g2+x6+o2\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.005194342520553619,\n        \"size\": 0.41529526670097355,\n        \"locals\": 4.298039215686274,\n        \"nesting\": 0.0,\n        \"endless\": 0,\n        \"names\": 5.737704918032787,\n        \"cpu_ms_median\": 10801.460000000001,\n        \"cpu_ms_total\": 10801.460000000001\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "semver",
+      "profile": "O1g2+x6+o3",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "61293e81ff41767400355aabde5525c62ec35abeac69330cbb0d627c8bc9052e",
+      "bytecode_sha256": "d750fc2b54a0813d5af9df61b1b1c8b911aec4583e22d72ba916ea9f70049991",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g2+x6+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.00216817843465833,\n        \"size\": 0.3716511937982959,\n        \"locals\": 6.98918918918919,\n        \"nesting\": 0.0,\n        \"endless\": 0,\n        \"names\": 21.27659574468085,\n        \"cpu_ms_median\": 9193.016,\n        \"cpu_ms_total\": 9193.016\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "semver",
+      "profile": "O2g2+x7+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "351ab11dedc33f0589d6a737efddd3e53d344c0aac0da71dd98e379e3f03ac56",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g2+x7+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "signal",
+      "profile": "O0g1+x7+o1",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "b25b30eea331195ae1106b7c5818646ce2525c0d484eb414720e69d8255caa2c",
+      "bytecode_sha256": "ef4ba88f88312b35fea1a047dad3c9ca3ce79a6f6740aa4e70740387f9b6c891",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g1+x7+o1\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.06630142452195287,\n        \"size\": 4.839038304808476,\n        \"locals\": 7.743016759776538,\n        \"nesting\": 5.0,\n        \"endless\": 0,\n        \"cpu_ms_median\": 8461.109,\n        \"cpu_ms_total\": 8461.109\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "signal",
+      "profile": "O1g1+x6+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "ffb9c042bb6e385bf914bb323d25d6a2e7f3c742009ad6592cd75fb3e25cbc24",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g1+x6+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "signal",
+      "profile": "O2g1+x7+o3",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "717a63c51049e370e74740c89889fa50c57a9032ffd218c92961c0c8c8061f74",
+      "bytecode_sha256": "23d80e309a9976b512bfbbc2dac385187cc873167fffcad371ae7e21e230d495",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g1+x7+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.002425065395073034,\n        \"size\": 0.3868566495891302,\n        \"locals\": 6.774193548387097,\n        \"nesting\": -1.0,\n        \"endless\": 0,\n        \"cpu_ms_median\": 8696.396999999999,\n        \"cpu_ms_total\": 8696.396999999999\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "signal",
+      "profile": "O0g2+x6+o2",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "6620722088d62bdac97e9cf3343f079dcafc51e3ee61e2caa0631a4b0c565b83",
+      "bytecode_sha256": "c48267c52856e3392f0501ca17d83b27c968331726a9682642c9cadc5b959fae",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g2+x6+o2\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.006603656947845593,\n        \"size\": 0.4346397295232907,\n        \"locals\": 4.7637795275590555,\n        \"nesting\": 4.0,\n        \"endless\": 0,\n        \"names\": 8.19672131147541,\n        \"cpu_ms_median\": 12058.055,\n        \"cpu_ms_total\": 12058.055\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "signal",
+      "profile": "O1g2+x6+o3",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "7dd77547d56edad17ff236755ed7a7f35046c0380055015ccf02c22e28997899",
+      "bytecode_sha256": "1da282b10fcd7a0b9744e6482221ccdfa4054ee8ecbe47937cb4e9e1a0fc3f19",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g2+x6+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.0024353712433367036,\n        \"size\": 0.38098788130177913,\n        \"locals\": 6.559139784946236,\n        \"nesting\": -1.0,\n        \"endless\": 0,\n        \"names\": 31.914893617021278,\n        \"cpu_ms_median\": 9250.83,\n        \"cpu_ms_total\": 9250.83\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "signal",
+      "profile": "O2g2+x7+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "351ab11dedc33f0589d6a737efddd3e53d344c0aac0da71dd98e379e3f03ac56",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g2+x7+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "t",
+      "profile": "O0g1+x7+o1",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "fe8f18882a016e286db2f2ab783adb41e3bcb4658706b854c0702d2afe30fd46",
+      "bytecode_sha256": "dbefe4c8e5e817a7848769d99608ac65b76201accba79c2c2bdc9579e8efb2c0",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g1+x7+o1\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 55.07018566131592,\n        \"size\": 1.0693310717693205,\n        \"locals\": 8.675977653631284,\n        \"nesting\": 0.0,\n        \"endless\": 1,\n        \"cpu_ms_median\": 5432.084,\n        \"cpu_ms_total\": 5432.084\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "t",
+      "profile": "O1g1+x6+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "ffb9c042bb6e385bf914bb323d25d6a2e7f3c742009ad6592cd75fb3e25cbc24",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g1+x6+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "t",
+      "profile": "O2g1+x7+o3",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "aaf60341714b0f04de065f853a40abde9db06f18180045de0eaa3cfd8dbde34d",
+      "bytecode_sha256": "07111db25b8b5756551e8802b4f4f2dc4073ebd6a2b256f6d36517c4952fff4a",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g1+x7+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.005568689084611833,\n        \"size\": 0.33605012453189825,\n        \"locals\": 6.586021505376343,\n        \"nesting\": -1.0,\n        \"endless\": 1,\n        \"cpu_ms_median\": 15365.342,\n        \"cpu_ms_total\": 15365.342\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "t",
+      "profile": "O0g2+x6+o2",
+      "official_verdict": "refused",
+      "local_verdict": "pass",
+      "raw_sha256": "508e97b3a4de7ff6b2e0c9796dfd8c44ef009fcd2af100197fbc9dcded06b251",
+      "bytecode_sha256": "be6bbdd431ce0f34d1aaa7283c7f700a7561b07523596b546b198b5e0eebdc72",
+      "reused_same_tree": true,
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g2+x6+o2\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.003090242898906581,\n        \"size\": 0.36952289591738846,\n        \"locals\": 3.4629629629629624,\n        \"nesting\": -1.0,\n        \"endless\": 0,\n        \"names\": 6.504065040650407,\n        \"cpu_ms_median\": 22587.743,\n        \"cpu_ms_total\": 22587.743\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "t",
+      "profile": "O1g2+x6+o3",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "9e5c38f1a53229cd45752e292c1f670e99c58d52ca25f948ef0a60975905eda2",
+      "bytecode_sha256": "3e614121a95ca42c4ccafff5d0762abf707f5e8070dcb9e200d469b385470023",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g2+x6+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.005576548574026674,\n        \"size\": 0.3341670888587352,\n        \"locals\": 6.311827956989247,\n        \"nesting\": -1.0,\n        \"endless\": 0,\n        \"names\": 19.148936170212767,\n        \"cpu_ms_median\": 15091.44,\n        \"cpu_ms_total\": 15091.44\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "t",
+      "profile": "O2g2+x7+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "351ab11dedc33f0589d6a737efddd3e53d344c0aac0da71dd98e379e3f03ac56",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g2+x7+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "tableutil",
+      "profile": "O0g1+x7+o1",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "f38570dbd8ef7fa69343577b67f775a62eae7eaafbc957c754631c2b91e57d9a",
+      "bytecode_sha256": "c7f5365c40991e615fb3476c4315f641c149b96841f72487baec65145d44afb8",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g1+x7+o1\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 64.9634599685669,\n        \"size\": 1.1895267983508706,\n        \"locals\": 4.216346153846154,\n        \"nesting\": 1.0,\n        \"endless\": 0,\n        \"cpu_ms_median\": 4228.031,\n        \"cpu_ms_total\": 4228.031\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "tableutil",
+      "profile": "O1g1+x6+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "ffb9c042bb6e385bf914bb323d25d6a2e7f3c742009ad6592cd75fb3e25cbc24",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g1+x6+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "tableutil",
+      "profile": "O2g1+x7+o3",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "fe63fddcbf281656c437567cdff96903eb0d6806124eb5545bd650cb367f08d3",
+      "bytecode_sha256": "1d1c5027c38114eacdc3393950ae0e7999ae98e53be7f92d8ce33432d9c3a3e8",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g1+x7+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.008663108746986836,\n        \"size\": 0.3511386048798188,\n        \"locals\": 7.197860962566846,\n        \"nesting\": -1.0,\n        \"endless\": 0,\n        \"cpu_ms_median\": 11131.626,\n        \"cpu_ms_total\": 11131.626\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "tableutil",
+      "profile": "O0g2+x6+o2",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "ea8316c419f8e84c565fed6101fd2cf22f42e64c095f0857b18fd02a76b8678f",
+      "bytecode_sha256": "06d8f7ac3508ad364d2aae7b798e5a7ebcd36f0d7cbd8d4cd2f55ff210ede77c",
+      "reused_same_tree": true,
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g2+x6+o2\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.004785032433574088,\n        \"size\": 0.38054673096440605,\n        \"locals\": 4.029850746268656,\n        \"nesting\": 0.0,\n        \"endless\": 0,\n        \"names\": 8.130081300813007,\n        \"cpu_ms_median\": 15395.163,\n        \"cpu_ms_total\": 15395.163\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "tableutil",
+      "profile": "O1g2+x6+o3",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "4d67640840c5cc45190c23f9f34a1cb49eca96e84f8e282664e486d3c8382620",
+      "bytecode_sha256": "6667ff6eceb00750235ada28e569d46469770fe157c01a4ea6a0d6870a909fb8",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g2+x6+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.008694215648574755,\n        \"size\": 0.3463044356136644,\n        \"locals\": 6.764705882352941,\n        \"nesting\": -1.0,\n        \"endless\": 1,\n        \"names\": 21.27659574468085,\n        \"cpu_ms_median\": 12777.316,\n        \"cpu_ms_total\": 12777.316\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "tableutil",
+      "profile": "O2g2+x7+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "351ab11dedc33f0589d6a737efddd3e53d344c0aac0da71dd98e379e3f03ac56",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g2+x7+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "tween",
+      "profile": "O0g1+x7+o1",
+      "official_verdict": "pass",
+      "local_verdict": "pass",
+      "raw_sha256": "9d420a9dfc609fba95bb30447218a51ccbe6180dbd626786ae64044b279f57ad",
+      "bytecode_sha256": "c37ceaa038b4a4e281edc35d79449150378206b84bf0685b8d441b16f160c77f",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g1+x7+o1\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 69.55132484436035,\n        \"size\": 1.077529819161216,\n        \"locals\": 4.195729537366548,\n        \"nesting\": 0.0,\n        \"endless\": 1,\n        \"cpu_ms_median\": 4849.229,\n        \"cpu_ms_total\": 4849.229\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "tween",
+      "profile": "O1g1+x6+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "ffb9c042bb6e385bf914bb323d25d6a2e7f3c742009ad6592cd75fb3e25cbc24",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g1+x6+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    },
+    {
+      "case": "tween",
+      "profile": "O2g1+x7+o3",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "a4f205bb5314941636206806bc2a45af345038502fa0916b5fd46613bbd5654e",
+      "bytecode_sha256": "17b0a8687504a01f3eaeb6f7bffabbf7ff90ff772484f9f394b690c40a6e5fd3",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g1+x7+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.0009553440577292349,\n        \"size\": 0.33926145802013435,\n        \"locals\": 6.4240837696335085,\n        \"nesting\": -1.0,\n        \"endless\": 0,\n        \"cpu_ms_median\": 14648.435,\n        \"cpu_ms_total\": 14648.435\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "tween",
+      "profile": "O0g2+x6+o2",
+      "official_verdict": "refused",
+      "local_verdict": "pass",
+      "raw_sha256": "915458b199959f2205823657451b448cb588afe5f4fe69e02ed14b2595308455",
+      "bytecode_sha256": "a276ebecd1dd9315aa4a0565ccc714ad6cbef7ddc6339bff7e4a346258e9976d",
+      "reused_same_tree": true,
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O0g2+x6+o2\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.0075843039667233825,\n        \"size\": 0.376870144477295,\n        \"locals\": 4.563492063492063,\n        \"nesting\": 2.0,\n        \"endless\": 0,\n        \"names\": 10.655737704918032,\n        \"cpu_ms_median\": 19309.953,\n        \"cpu_ms_total\": 19309.953\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "tween",
+      "profile": "O1g2+x6+o3",
+      "official_verdict": "decompile_failed",
+      "local_verdict": "pass",
+      "raw_sha256": "da696e16ae02801e7caf9faa09e119d769a6113820bd498047d0fa65627e95d1",
+      "bytecode_sha256": "9b7c8a6f27c2ee6ba5dbe2a9e075fb92f342297e8abc9f621f294174b6284407",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O1g2+x6+o3\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"pass\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {},\n  \"quality\": {\n    \"round_trips\": 1,\n    \"by_decompiler\": {\n      \"luvex\": {\n        \"round_trips\": 1,\n        \"similarity\": 0.0009575991498422809,\n        \"size\": 0.33610761038999815,\n        \"locals\": 6.12565445026178,\n        \"nesting\": -1.0,\n        \"endless\": 1,\n        \"names\": 14.893617021276595,\n        \"cpu_ms_median\": 14642.943000000001,\n        \"cpu_ms_total\": 14642.943000000001\n      }\n    }\n  }\n}"
+    },
+    {
+      "case": "tween",
+      "profile": "O2g2+x7+o4",
+      "official_verdict": "unusable",
+      "local_verdict": "unusable",
+      "raw_sha256": "351ab11dedc33f0589d6a737efddd3e53d344c0aac0da71dd98e379e3f03ac56",
+      "stock_report_utf8": "{\n  \"generator\": \"typed-v3\",\n  \"cases\": 1,\n  \"profiles\": [\n    \"O2g2+x7+o4\"\n  ],\n  \"totals\": {\n    \"luvex\": {\n      \"unusable\": 1\n    }\n  },\n  \"by_profile\": {},\n  \"failures\": {}\n}"
+    }
+  ]
+}
