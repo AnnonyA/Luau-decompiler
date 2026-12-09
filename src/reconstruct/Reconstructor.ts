@@ -963,7 +963,8 @@ class SourceBuilder {
         statements.push(...this.emitLoop(preparedLoop, visited));
         current = this.loopFollow(preparedLoop);
         if (activeLoop && preparedLoop !== activeLoop && current === activeLoop.header &&
-            current !== requestedStop && current !== stop) {
+            ((current !== requestedStop && current !== stop) ||
+             this.preparedDirectlyResumesOuter(block, preparedLoop, activeLoop))) {
           // A completed inner loop can return directly to the outer test.
           // Keep that continue in this arm; other arms can own a shared tail.
           statements.push({kind: "continue"});
@@ -1910,6 +1911,25 @@ class SourceBuilder {
       id=b.fallthrough;
     }
     return id;
+  }
+
+  /** A join marker can coincide with a real loop-transfer instruction.
+   * In a branch with its own continuation, falling through would execute
+   * the other region instead of returning to the enclosing dispatcher. */
+  private preparedDirectlyResumesOuter(prep: BasicBlock, inner: NaturalLoop, outer: NaturalLoop): boolean {
+    if (inner.kind !== "numeric-for" || inner.backEdges.length !== 1 || outer.kind !== "infinite" ||
+        this.loopTails.has(outer) || !outer.blocks.includes(prep.id) ||
+        !inner.blocks.every(id => outer.blocks.includes(id))) return false;
+    const cfg=this.ir.cfg, latch=cfg.blocks[inner.latch];
+    const prepare=prep.instructions.at(-1), step=latch?.instructions.at(-1);
+    if (prepare?.opcode!==Opcode.FORNPREP || step?.opcode!==Opcode.FORNLOOP || prepare.a!==step.a ||
+        prep.branch===undefined || latch?.fallthrough===undefined) return false;
+    const resumes = (id:number) => followPureJumps(cfg,id)===outer.header;
+    if (!resumes(prep.branch) || !resumes(latch.fallthrough)) return false;
+    const body=new Set(inner.blocks);
+    // Only pure adapters may intervene; a post-loop callback, copy, or
+    // other effect must still be emitted in its original arm.
+    return inner.blocks.every(id=>cfg.blocks[id]!.successors.every(next=>body.has(next)||resumes(next)));
   }
 
   private preparedLoop(block: BasicBlock): NaturalLoop | undefined {
