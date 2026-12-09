@@ -520,6 +520,25 @@ export function joinCopiedNumericCallBody(proto:Prototype,children:readonly Prot
     if(child?.kind!=="closure"||children[child.protoId]?.numUpvalues!==0)return;
     return {b,body,tail:through(b.successors[0])};
   };
+  const capturedLane = (id: number | undefined, base: number) => {
+    const b = id === undefined ? undefined : cfg.blocks[id];
+    if (!b || b.successors.length !== 1) return;
+    const end = b.instructions.at(-1);
+    const body = end?.opcode === Opcode.JUMP ? b.instructions.slice(0,-1) : b.instructions;
+    if (body.length !== 5 || b.instructions.some(i=>covered(i.pc))) return;
+    const [load, mul, closure, cell, index] = body;
+    if (!load || !mul || !closure || !cell || !index ||
+        load.opcode !== Opcode.LOADK || proto.constants[load.constantIndex??-1]?.kind !== "number" ||
+        mul.opcode !== Opcode.MUL || mul.b !== base+2 || mul.c !== load.a ||
+        closure.opcode !== Opcode.NEWCLOSURE ||
+        children[proto.childProtoIds[closure.d]??-1]?.numUpvalues !== 2 ||
+        cell.opcode !== Opcode.CAPTURE || cell.capture?.type !== CaptureType.REF || cell.capture.source !== mul.a ||
+        index.opcode !== Opcode.CAPTURE || index.capture?.type !== CaptureType.VAL || index.capture.source !== base+2 ||
+        new Set([load.a,mul.a,closure.a]).size !== 3 ||
+        [load.a,mul.a,closure.a].some(r=>r>=base&&r<=base+2)) return;
+    return { b, body, tail: through(b.successors[0]), cell: mul.a, closure: closure.a };
+
+  };
   const terminalByEntry=new Map<number, ReturnType<typeof buildControlFlowGraph>["blocks"]>();
   for(const b of cfg.blocks) {
     const i=b.instructions.at(-1);
@@ -547,6 +566,28 @@ export function joinCopiedNumericCallBody(proto:Prototype,children:readonly Prot
           const delta=cfg.blocks[next]!.startPc-test.pc-1;
           if(delta>=-32768&&delta<=32767) {
             words??=proto.code.slice();words[test.pc]=encodeAd(Opcode.JUMP,0,delta);
+            continue;
+          }
+        }
+      }
+    }
+    const capturedA=capturedLane(chooser.fallthrough,prep.a), capturedB=capturedLane(chooser.branch,prep.a);
+    if(capturedA&&capturedB&&capturedA.b!==capturedB.b&&capturedA.tail!==undefined&&capturedA.tail===capturedB.tail&&capturedA.cell===capturedB.cell&&capturedA.body.length===capturedB.body.length&&
+       capturedA.body.every((i,j)=>i.rawWord===capturedB.body[j]!.rawWord&&i.aux===capturedB.body[j]!.aux)) {
+      const tail=cfg.blocks[capturedA.tail]!, [store,close,step]=tail.instructions;
+      const exit=through(tail.fallthrough);
+      if (tail.instructions.length===3 &&
+          store?.opcode===Opcode.SETTABLE && store.a===capturedA.closure && store.c===prep.a+2 &&
+          store.b!==capturedA.closure && store.b!==capturedA.cell &&
+          !(store.b>=prep.a&&store.b<=prep.a+2) && !covered(store.pc) &&
+          close?.opcode===Opcode.CLOSEUPVALS && close.a===capturedA.cell &&
+          step?.opcode===Opcode.FORNLOOP && step.a===prep.a && !covered(close.pc) && !covered(step.pc) &&
+          exit!==undefined && exit===through(blockAt(prep.jumpTarget)?.id)) {
+        const hit=through(tail.branch);
+        if(hit===capturedA.b.id||hit===capturedB.b.id) {
+          const delta=cfg.blocks[hit]!.startPc-test.pc-1;
+          if(delta>=-32768&&delta<=32767) {
+            words??=proto.code.slice(); words[test.pc]=encodeAd(Opcode.JUMP,0,delta);
             continue;
           }
         }
