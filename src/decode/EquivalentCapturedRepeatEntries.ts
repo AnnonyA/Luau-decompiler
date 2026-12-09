@@ -31,11 +31,16 @@ export function shareEquivalentScalarLoopEntries(proto: Prototype): Prototype {
   return proto;
 }
 
-function shareSelector(proto: Prototype, mode: "captured" | "scalar"): Prototype {
-  const scalar = mode === "scalar";
+export function shareEquivalentGuardedConstructorEntry(proto: Prototype): Prototype {
+  return shareSelector(proto, "constructor");
+}
+
+function shareSelector(proto: Prototype, mode: "captured" | "scalar" | "constructor"): Prototype {
+  const scalar = mode === "scalar", constructor = mode === "constructor";
   const ops = proto.instructions;
   if (proto.locals.length || proto.feedback.length || ops.length > 1200 || proto.maxStackSize > 80 ||
-      (!scalar && !ops.some(i => i.opcode === Opcode.NAMECALL))) return proto;
+      (mode === "captured" && !ops.some(i => i.opcode === Opcode.NAMECALL)) ||
+      (constructor && !ops.some(i => i.opcode === Opcode.SETLIST && i.c > 0))) return proto;
   const byPc = new Map(ops.map((i, n) => [i.pc, { i, next: ops[n + 1]?.pc }]));
   const captured = [...new Set(ops.filter(i => i.capture?.type === CaptureType.REF).map(i => i.capture!.source))].sort((a, b) => a - b);
   if ((!scalar && !captured.length) || captured.length > 8) return proto;
@@ -50,7 +55,7 @@ function shareSelector(proto: Prototype, mode: "captured" | "scalar"): Prototype
       i.a === prep.a && i.jumpTarget === select.jumpTarget && i.pc + i.width === prep.jumpTarget);
     if (paired.length === 1) numericPreps.set(select.pc, prep);
   }
-  if (!polls.size && !numericPreps.size) return proto;
+  if (!constructor && !polls.size && !numericPreps.size) return proto;
   const pinned = ops.flatMap(i => i.jumpTarget !== undefined &&
     (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT)
     ? [[i.pc, i.jumpTarget] as const] : []);
@@ -61,6 +66,14 @@ function shareSelector(proto: Prototype, mode: "captured" | "scalar"): Prototype
     if (block.unreachable || !select || !truthJump(select.opcode) || select.jumpTarget === undefined ||
         select.jumpTarget <= select.pc || block.fallthrough === undefined || block.fallthrough === block.branch ||
         protectedPc(select.pc)) return false;
+    if (constructor) {
+      const ix = byPc.get(select.pc)?.i;
+      if (!ix) return false;
+      const pos = ops.indexOf(ix), before = ops[pos - 1];
+      return block.instructions.length >= 2 && (before?.opcode === Opcode.LOADK || before?.opcode === Opcode.LOADN) &&
+        select.jumpTarget - select.pc <= 50 &&
+        ops.slice(pos+1,pos+45).some(op => op.opcode === Opcode.SETLIST && op.c > 0);
+    }
     const prep = numericPreps.get(select.pc);
     if (prep) return block.predecessors.length === 1 && block.instructions.length === 1 &&
       cfg.blocks[block.predecessors[0]!]!.instructions.at(-1) === prep;
@@ -87,7 +100,7 @@ function shareSelector(proto: Prototype, mode: "captured" | "scalar"): Prototype
       if (pc === proto.code.length) continue;
       const key = `${pc}:${JSON.stringify([...facts].sort((a, b) => a[0] - b[0]))}`;
       if (seen.has(key)) continue;
-      if (seen.size >= (scalar ? 480 : 192) || facts.size > 16) return false;
+      if (seen.size >= (scalar || constructor ? 480 : 192) || facts.size > 16) return false;
       const point = byPc.get(pc);
       if (!point) return false;
       seen.add(key);
@@ -103,7 +116,7 @@ function shareSelector(proto: Prototype, mode: "captured" | "scalar"): Prototype
           (i.call?.argumentCount === "multret" && slot >= a) ||
           (opcode === Opcode.RETURN && b === 0 && slot >= a) ||
           (opcode === Opcode.SETLIST && c === 0 && slot >= b)))) return false;
-      if (a === slot && (scalarWrites.has(opcode) || scalar && [Opcode.GETTABLE, Opcode.GETTABLEKS, Opcode.GETTABLEN, Opcode.GETGLOBAL].includes(opcode))) continue;
+      if (a === slot && (scalarWrites.has(opcode) || (scalar || constructor) && [Opcode.GETTABLE, Opcode.GETTABLEKS, Opcode.GETTABLEN, Opcode.GETGLOBAL, Opcode.CONCAT].includes(opcode))) continue;
       const known = facts.get(a), moved = facts.get(b);
       for (const def of i.defs) facts.delete(def);
       if (opcode === Opcode.MOVE && moved !== undefined) facts.set(a, moved);
@@ -128,7 +141,7 @@ function shareSelector(proto: Prototype, mode: "captured" | "scalar"): Prototype
   for (const candidate of candidates) {
     const select = candidate.instructions.at(-1)!, direct = cfg.blocks[candidate.fallthrough!]!.startPc;
     const recurring = select.jumpTarget!;
-    const symbols = new Map<string, number>();
+    const symbols = new Map<string, number>(), knownTruth = new Map<number, boolean>();
     const term = (...atoms: (string | number)[]): number => {
       const key = JSON.stringify(atoms), found = symbols.get(key);
       if (found !== undefined) return found;
@@ -167,14 +180,28 @@ function shareSelector(proto: Prototype, mode: "captured" | "scalar"): Prototype
         let target = next;
         switch (opcode) {
           case Opcode.NOP: break;
-          case Opcode.LOADN: write(a, term("number", d)); break;
-          case Opcode.LOADNIL: write(a, term("nil")); break;
-          case Opcode.LOADK: case Opcode.LOADKX: write(a, term("constant", i.constantIndex!)); break;
+          case Opcode.LOADN: {
+            const v = term("number",d); knownTruth.set(v,true); write(a,v); break;
+          }
+          case Opcode.LOADNIL: {
+            const v = term("nil"); knownTruth.set(v,false); write(a,v); break;
+          }
+          case Opcode.LOADB: {
+            if (!constructor || c !== 0) return;
+            const v = term("boolean",b===0?0:1); knownTruth.set(v,b!==0); write(a,v); break;
+          }
+          case Opcode.LOADK: case Opcode.LOADKX: {
+            const v = term("constant", i.constantIndex!), k = proto.constants[i.constantIndex ?? -1];
+            if (k?.kind === "number" || k?.kind === "string") knownTruth.set(v,true);
+            else if (k?.kind === "nil") knownTruth.set(v,false);
+            else if (k?.kind === "boolean") knownTruth.set(v,k.value);
+            write(a,v); break;
+          }
           case Opcode.MOVE: write(a, read(b)); break;
           case Opcode.JUMP: target = i.jumpTarget; break;
           case Opcode.JUMPIF: case Opcode.JUMPIFNOT: {
             const condition = read(a);
-            let certain = truth.get(condition);
+            let certain = constructor ? knownTruth.get(condition) ?? truth.get(condition) : truth.get(condition);
             if (certain === undefined) {
               const to = opcode === Opcode.JUMPIF ? i.jumpTarget : next;
               if (to === undefined || truth.size > 6) return;
@@ -206,13 +233,27 @@ function shareSelector(proto: Prototype, mode: "captured" | "scalar"): Prototype
             for (let r = a + 1; r < values.length; ++r) values[r] = term("call-slot", called, r, read(r));
             write(a, called); break;
           }
+          case Opcode.SETLIST: {
+            if (!constructor || !c || c > 9 || b+c-1>values.length || i.aux === undefined) return;
+            effect("fixed-list", [read(a), i.aux, ...Array.from({length:c-1},(_,j)=>read(b+j))],false);
+            break;
+          }
           case Opcode.NEWCLOSURE: {
             if (scalar) return;
-            const cap = next === undefined ? undefined : byPc.get(next);
-            if (!cap || cap.i.capture?.type !== CaptureType.REF || cap.next === undefined ||
-                protectedPc(cap.i.pc) || byPc.get(cap.next)?.i.opcode === Opcode.CAPTURE) return;
-            write(a, effect("ref-closure", [d, cap.i.capture.source, read(cap.i.capture.source)], false));
-            target = cap.next; break;
+            let capturePc = next;
+            const pack: number[] = [d]; let refs = 0;
+            while (capturePc !== undefined) {
+              const cap = byPc.get(capturePc);
+              if (cap?.i.opcode !== Opcode.CAPTURE) break;
+              if (protectedPc(cap.i.pc) || !cap.i.capture || cap.i.capture.source === a || pack.length > (constructor ? 12 : 1) ||
+                cap.i.capture.type !== CaptureType.REF && (!constructor || cap.i.capture.type !== CaptureType.VAL)) return;
+              if (cap.i.capture.type === CaptureType.REF) refs++;
+              pack.push(cap.i.capture.type,cap.i.capture.source,read(cap.i.capture.source));
+              capturePc = cap.next;
+            }
+            if (!refs || capturePc === undefined) return;
+            write(a,effect("ref-closure",pack,false));
+            target = capturePc; break;
           }
           case Opcode.NEWTABLE: if (scalar) return; write(a, effect("table", [b, i.aux!], false)); break;
           default: return;
@@ -242,7 +283,8 @@ function shareSelector(proto: Prototype, mode: "captured" | "scalar"): Prototype
         if ([...x.truth].some(([key, value]) => y.truth.has(key) && y.truth.get(key) !== value)) return true;
         matched = true;
         if (x.effects.length !== y.effects.length || x.effects.some((e, n) => e !== y.effects[n]) ||
-            (!scalar && !x.effects.some(e => e.startsWith('["ref-closure",')))) return false;
+            (!scalar && !x.effects.some(e => e.startsWith('["ref-closure",'))) ||
+            (constructor && !x.effects.some(e => e.startsWith('["fixed-list",')))) return false;
         return x.values.every((value, slot) => {
           if (value === y.values[slot]) return true;
           if (!scratch.has(slot)) scratch.set(slot, scratch.size < 3 && scratchUnused(stop, slot));
