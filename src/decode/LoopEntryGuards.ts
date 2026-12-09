@@ -25,9 +25,7 @@ export function splitLoopEntryGuards(proto: Prototype): Prototype {
 
 function splitLoopEntryGuardsImpl(proto:Prototype,checkMirrored:boolean):Prototype {
   const insns = proto.instructions;
-  // Appending the guard must not expose it via an old fallthrough or end-of-code edge.
-  if (proto.locals.length || proto.feedback.length || insns.at(-1)?.opcode !== Opcode.RETURN ||
-      insns.some(i => i.jumpTarget === proto.code.length) ||
+  if (proto.locals.length || proto.feedback.length ||
       !insns.some(i => i.jumpTarget !== undefined && i.jumpTarget <= i.pc)) return proto;
   const cfg = buildControlFlowGraph(proto);
   const protectedPcs = new Set<number>();
@@ -44,6 +42,10 @@ function splitLoopEntryGuardsImpl(proto:Prototype,checkMirrored:boolean):Prototy
     // repeat does not suppress unrelated loop repairs in the same prototype.
     if(mirrored!==proto)return splitLoopEntryGuardsImpl(mirrored,false);
   }
+  // In-place joins above keep all physical exit PCs. Only a rewrite
+  // that appends code must reject a former fallthrough or end edge.
+  if (insns.at(-1)?.opcode !== Opcode.RETURN ||
+      insns.some(i => i.jumpTarget === proto.code.length)) return proto;
   let words: number[] | undefined;
   const origins: number[] = [];
   for (const component of components) {
