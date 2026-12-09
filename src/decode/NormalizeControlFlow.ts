@@ -42,7 +42,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const ready = restoreLiteralFirstWhileTest(shareRepeatParityEntry(shareRefGuardReentry(sharePeeledRepeatContinue(recoverCapturedLoopScratch(threadLiteralLatchEntry(shareStepLessPrepExit(foldStepLessLiteralPrep(shared))))), module.prototypes)));
     const linked = splitLinearOpenConsumer(shareUpvalueLoopHeader(shareKnownFirstRepeatGuard(shareRepeatTableTail(shareNumericLatchTests(linkInvariantNumericGuard(factorCompleteOpenArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes)))))))));
     const callBodies = joinCopiedNumericCallBody(restoreFirstCapturedRepeatGuard(restoreKnownRepeatBreakTest(threadFirstNumericComparison(splitLoopEntryGuards(shareLengthLoopHeader(shareLoopLengthSetup(shareCallSetupPrefix(shareLiteralCounterEntry(shareRefResetRepeat(sharePollingLoopEntry(shareInlinedLoopExitGuard(shareInitialCapturedTableCell(linked))), module.prototypes))))))))));
-    const normalized = restorePeeledCapturedWhileEntry(joinCopiedNumericPrepStepAdapters(callBodies), module.prototypes);
+    const normalized = discardZeroTripSplitNumericPrep(joinPeeledRepeatBodyThroughPoll(restorePeeledCapturedWhileEntry(joinCopiedNumericPrepStepAdapters(callBodies), module.prototypes)));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
@@ -5227,4 +5227,159 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
     locals: proto.locals.map(local => ({ ...local, startPc: boundary(local.startPc), endPc: boundary(local.endPc) })),
     feedback: proto.feedback.map(item => ({ ...item, pc: newPc(item.pc) ?? boundary(item.pc) })),
   };
+}
+
+/** Reuse a copied first repeat-body packet only when its register operations
+ * and both ordered destinations agree. The same physical poll is retained. */
+export function joinPeeledRepeatBodyThroughPoll(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length || !proto.instructions.some(i => i.opcode === Opcode.JUMPBACK))
+    return proto;
+  const cfg = buildControlFlowGraph(proto), cyclic = findCyclicBlocks(cfg);
+  const pinned = new Set<number>();
+  for (const i of proto.instructions) if (i.jumpTarget !== undefined &&
+      (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT))
+    for (let pc=i.pc; pc<=i.jumpTarget; pc++) pinned.add(pc);
+  const ordinary = (id: number | undefined): number | undefined => {
+    const seen = new Set<number>();
+    while (id !== undefined && seen.size < 7 && !seen.has(id)) {
+      const b = cfg.blocks[id]!;
+      if (!b.instructions.every(i => i.opcode === Opcode.JUMP || i.opcode === Opcode.NOP)) return id;
+      if (b.successors.length !== 1 || b.instructions.some(i => pinned.has(i.pc))) return undefined;
+      seen.add(id); id = b.successors[0];
+    }
+    return undefined;
+  };
+  const matched = new Set<number>([Opcode.JUMPIFLE, Opcode.JUMPIFLT, Opcode.JUMPIFNOTLE, Opcode.JUMPIFNOTLT]);
+  let facts: Map<number, Facts> | undefined;
+  let code: Uint32Array | undefined;
+  for (const entry of cfg.blocks) {
+    if (entry.unreachable || cyclic.has(entry.id) || entry.predecessors.length !== 1) continue;
+    const selector = cfg.blocks[entry.predecessors[0]!]!;
+    if (selector.unreachable || selector.fallthrough !== entry.id || selector.branch === undefined) continue;
+    const select = selector.instructions.at(-1);
+    if (!select || pinned.has(select.pc) || (select.opcode !== Opcode.JUMPIF && select.opcode !== Opcode.JUMPIFNOT)) continue;
+    const dest = ordinary(selector.branch);
+    if (dest === undefined || !cyclic.has(dest)) continue;
+    const repeat = cfg.blocks[dest]!;
+    const a = entry.instructions, b = repeat.instructions;
+    if (a.length !== b.length || a.length < 3 || a.length > 12 ||
+        [...a,...b].some(i => pinned.has(i.pc))) continue;
+    const [first] = a, test = a.at(-1)!, canonical = b.at(-1)!;
+    if (first?.opcode !== Opcode.ADDK || first.a !== first.b || proto.constants[first.c]?.kind !== "number" ||
+        !matched.has(test.opcode) || test.opcode !== canonical.opcode ||
+        test.a !== canonical.a || test.aux !== canonical.aux ||
+        (test.a !== first.a && test.aux !== first.a) ||
+        !a.slice(0,-1).every((i,n) => i.jumpTarget === undefined && i.rawWord === b[n]!.rawWord && i.aux === b[n]!.aux &&
+          (i.opcode === Opcode.ADDK || i.opcode === Opcode.LOADN || i.opcode === Opcode.LOADK ||
+           i.opcode === Opcode.NEWCLOSURE || i.opcode === Opcode.CAPTURE))) continue;
+    const poll = ordinary(entry.fallthrough), exit = ordinary(entry.branch);
+    if (poll === undefined || exit === undefined || poll === exit ||
+        poll !== ordinary(repeat.fallthrough) || exit !== ordinary(repeat.branch)) continue;
+    const p = cfg.blocks[poll]!;
+    if (p.instructions.length !== 1 || p.instructions[0]?.opcode !== Opcode.JUMPBACK || p.branch !== repeat.id) continue;
+    facts ??= constantsAt(proto, undefined, true);
+    if (typeof facts.get(select.pc)?.get(first.a) !== "number") continue;
+    const offset = repeat.startPc - entry.startPc - 1;
+    if (offset < -32768 || offset > 32767) continue;
+    code ??= proto.code.slice();
+    code[entry.startPc] = encodeAd(Opcode.JUMP,0,offset);
+  }
+  if (!code) return proto;
+  const instructions = decodeCodeStream(code,proto.constants.length);
+  for (const [index,i] of instructions.entries()) i.originalPc = proto.instructions[index]!.originalPc ?? i.pc;
+  return {...proto,code,instructions};
+}
+
+/** A shuffled numeric loop can have distinct prep and step entries. If its
+ * numeric operands prove zero trips, retain only the existing exit edge.
+ * Leave normal, already-structured loops alone. */
+export function discardZeroTripSplitNumericPrep(proto: Prototype): Prototype {
+  if (proto.feedback.length || !proto.instructions.some(i => i.opcode === Opcode.FORNPREP)) return proto;
+  const ops = proto.instructions, cfg = buildControlFlowGraph(proto);
+  const pinned = new Set<number>();
+  for (const i of ops) if (i.jumpTarget !== undefined &&
+      (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT))
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  const steps = new Map<number, number[]>();
+  for (const block of cfg.blocks) {
+    const step = block.instructions.at(-1);
+    if (!block.unreachable && step?.opcode === Opcode.FORNLOOP) {
+      const group = steps.get(step.a) ?? [];
+      group.push(block.id);
+      steps.set(step.a, group);
+    }
+  }
+  const ordinary = (id: number | undefined): number | undefined => {
+    const seen = new Set<number>();
+    while (id !== undefined && seen.size < 7 && !seen.has(id)) {
+      const b = cfg.blocks[id]!;
+      if (!b.instructions.every(i => i.opcode === Opcode.JUMP || i.opcode === Opcode.NOP)) return id;
+      if (b.successors.length !== 1 || b.instructions.some(i => pinned.has(i.pc))) return undefined;
+      seen.add(id); id = b.successors[0];
+    }
+    return undefined;
+  };
+  const byPc = new Map(ops.map(i => [i.pc, i]));
+  const sharedOrCopiedExit = (left: number | undefined, right: number): boolean => {
+    if (left === undefined) return false;
+    const next = (pc: number): DecodedInstruction | undefined => {
+      const seen = new Set<number>();
+      while (seen.size < 7 && !seen.has(pc) && !pinned.has(pc)) {
+        seen.add(pc);
+        const op = byPc.get(pc);
+        if (op?.opcode === Opcode.NOP) pc += op.width;
+        else if (op?.opcode === Opcode.JUMP && op.jumpTarget !== undefined) pc = op.jumpTarget;
+        else return op;
+      }
+      return undefined;
+    };
+    let a = cfg.blocks[left]!.startPc, b = cfg.blocks[right]!.startPc;
+    // The normal exit may join another lane midway through its copy.
+    // Compare actual operations and convergence, not block boundaries.
+    for (let depth = 0; depth < 8; depth++) {
+      if (a === b) return true;
+      const x = next(a), y = next(b);
+      if (!x || !y) return false;
+      if (x === y) return true;
+      if (x.jumpTarget !== undefined || x.rawWord !== y.rawWord || x.aux !== y.aux ||
+          (x.opcode !== Opcode.GETGLOBAL && x.opcode !== Opcode.GETIMPORT && x.opcode !== Opcode.LOADN &&
+           x.opcode !== Opcode.LOADK && x.opcode !== Opcode.MOVE)) return false;
+      a = x.pc + x.width;
+      b = y.pc + y.width;
+    }
+    return false;
+  };
+  let dom: ReturnType<typeof computeDominators> | undefined, code: Uint32Array | undefined;
+  for (const block of cfg.blocks) {
+    const [lo, mid, hi, prep] = block.instructions.slice(-4);
+    if (block.unreachable || prep?.opcode !== Opcode.FORNPREP || prep.jumpTarget === undefined ||
+        prep.jumpTarget <= prep.pc || block.fallthrough === undefined || block.branch === undefined) continue;
+    const values = new Map<number, number>();
+    for (const load of [lo, mid, hi]) {
+      if (!load || pinned.has(load.pc) ||
+          (load.opcode !== Opcode.LOADN && load.opcode !== Opcode.LOADK && load.opcode !== Opcode.LOADKX)) break;
+      const value = resultOf(load, new Map(), proto);
+      if (typeof value !== "number" || !Number.isFinite(value)) break;
+      values.set(load.a, value);
+    }
+    const [limit, step, index] = [values.get(prep.a), values.get(prep.a + 1), values.get(prep.a + 2)];
+    if (pinned.has(prep.pc) || limit === undefined || step === undefined || index === undefined ||
+        (step > 0 ? index <= limit : limit <= index)) continue;
+    const body = ordinary(block.fallthrough), exit = ordinary(block.branch);
+    if (body === undefined || exit === undefined || body === exit) continue;
+    const candidates = (steps.get(prep.a) ?? []).filter(id => sharedOrCopiedExit(ordinary(cfg.blocks[id]!.fallthrough), exit));
+    if (candidates.length !== 1) continue;
+    const latch = cfg.blocks[candidates[0]!]!, next = ordinary(latch.branch);
+    if (next === undefined || next === body || next === exit) continue;
+    dom ??= computeDominators(cfg);
+    if (!dom.dominates(block.id, latch.id) || !dom.dominates(block.id, next)) continue;
+    // Luau's number-only FORNPREP does not coerce values or poll. Its
+    // comparison is false with these values, so the body cannot execute.
+    code ??= proto.code.slice();
+    code[prep.pc] = encodeAd(Opcode.JUMP, 0, prep.jumpTarget - prep.pc - 1);
+  }
+  if (!code) return proto;
+  const instructions = decodeCodeStream(code, proto.constants.length);
+  for (const [index,i] of instructions.entries()) i.originalPc = proto.instructions[index]!.originalPc ?? i.pc;
+  return {...proto,code,instructions};
 }
