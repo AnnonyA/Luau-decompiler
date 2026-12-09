@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {joinCopiedNumericCallBody,joinCopiedNumericPrepStepAdapters} from '../src/decode/LoopEntryGuards.ts';
+import {joinCopiedNumericCallBody,joinCopiedNumericPrepStepAdapters,shareCopiedRepeatCounterEntry} from '../src/decode/LoopEntryGuards.ts';
 import {encodeE} from '../src/decode/Opcode.ts';
 import {abc,ad,decode,Opcode,proto,strings} from './helpers.ts';
 
@@ -102,4 +102,30 @@ it.each(['same captured prefix','capture by reference','different counter source
     expect(output.instructions.find(i=>i.pc===4)?.opcode).toBe(n.JUMP);
     expect(output.instructions.find(i=>i.pc===4)?.jumpTarget).toBe(11);
     expect(output.instructions.find(i=>i.pc===18)?.jumpTarget).toBe(4);
+  });
+
+it.each(['exact replicas','different increment','observable adapter','no polling latch','different nil slot'] as const)(
+  'joins the copied initial repeat prefix only when it keeps the same poll and counter (%s)',variant=>{
+    const n=Opcode;
+    const {module}=decode(proto({numParams:1, constants:[1,2].map(value=>({kind:'number',value})),instructions:[
+      ad(n.LOADN,1,0),
+      ad(n.JUMPIF,0,3), // 1 -> 5
+      abc(n.ADDK,1,1,0),abc(n.LOADNIL,2,0,0),
+      variant==='observable adapter'?encodeE(n.JUMPX,2):ad(n.JUMP,0,2), // 4 -> 7
+      abc(n.ADDK,1,1,variant==='different increment'?1:0),
+      abc(n.LOADNIL,variant==='different nil slot'?3:2,0,0),
+      ad(n.LOADN,3,2),ad(n.JUMPIFLE,3,2),1, // 8 -> 11
+      ad(variant==='no polling latch'?n.JUMP:n.JUMPBACK,0,-6),
+      abc(n.RETURN,1,2,0),
+    ]}));
+    const input=module.prototypes[module.mainProtoId]!;
+    const output=shareCopiedRepeatCounterEntry(input);
+    if(variant!=='exact replicas'){
+      expect(output).toBe(input);
+      return;
+    }
+    expect(output.instructions.find(i=>i.pc===1)?.opcode).toBe(n.JUMP);
+    expect(output.instructions.find(i=>i.pc===1)?.jumpTarget).toBe(5);
+    expect(output.instructions.find(i=>i.pc===10)?.opcode).toBe(n.JUMPBACK);
+    expect(output.instructions.find(i=>i.pc===10)?.jumpTarget).toBe(5);
   });

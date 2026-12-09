@@ -1,6 +1,6 @@
 import { buildControlFlowGraph } from "../cfg/ControlFlowGraph.js";
 import { findCyclicComponents } from "../cfg/Cycles.js";
-import { decodeCodeStream } from "./DecodedInstruction.js";
+import { decodeCodeStream, type DecodedInstruction } from "./DecodedInstruction.js";
 import { CaptureType, encodeAd, encodeE, isFastCall, Opcode } from "./Opcode.js";
 import { lineAt, type Prototype } from "./Prototype.js";
 
@@ -287,4 +287,47 @@ export function joinCopiedNumericPrepStepAdapters(proto:Prototype):Prototype {
   const rebuilt=decodeCodeStream(words,proto.constants.length);
   for(const i of rebuilt)i.originalPc=code[index.get(i.pc)!]?.originalPc??i.pc;
   return {...proto,code:words,instructions:rebuilt};
+}
+
+/** An initial chooser can direct entries through two copies of the same
+ * counter/body prefix. The poll returns to only one copy; selecting that one
+ * on the initial route restores the actual loop header without moving it. */
+export function shareCopiedRepeatCounterEntry(proto:Prototype):Prototype {
+  const ops=proto.instructions;
+  if(proto.locals.length||proto.feedback.length||!ops.some(i=>i.opcode===Opcode.JUMPBACK))return proto;
+  const cfg=buildControlFlowGraph(proto);
+  const protectedWindows=ops.flatMap(i=>i.jumpTarget!==undefined &&
+    (isFastCall(i.opcode)||i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT)
+    ? [[i.pc,i.jumpTarget] as const] : []);
+  const covered=(pc:number)=>protectedWindows.some(([lo,hi])=>lo<=pc&&pc<=hi);
+  const packets=new Map<number,{tail:number; body:readonly DecodedInstruction[]}>();
+  for(const b of cfg.blocks){
+    if(b.unreachable||b.successors.length!==1||b.instructions.some(i=>covered(i.pc)))continue;
+    const a=b.instructions.at(-1)?.opcode===Opcode.JUMP?b.instructions.slice(0,-1):b.instructions;
+    if(a.length!==2||a[0]?.opcode!==Opcode.ADDK||a[0].a!==a[0].b||
+       proto.constants[a[0].c]?.kind!=="number"||a[1]?.opcode!==Opcode.LOADNIL||a[0].a===a[1].a)continue;
+    packets.set(b.id,{tail:b.successors[0]!,body:a});
+  }
+  let code:Uint32Array|undefined;
+  for(const b of cfg.blocks){
+    const test=b.instructions.at(-1);
+    if(b.unreachable||!test||(test.opcode!==Opcode.JUMPIF&&test.opcode!==Opcode.JUMPIFNOT)||
+       covered(test.pc)||b.branch===undefined||b.fallthrough===undefined||b.branch===b.fallthrough)continue;
+    const arms=[b.branch,b.fallthrough], x=packets.get(arms[0]!), y=packets.get(arms[1]!);
+    if(!x||!y||x.tail!==y.tail||x.tail<=b.id||
+       !x.body.every((i,n)=>i.rawWord===y.body[n]!.rawWord&&i.aux===y.body[n]!.aux))continue;
+    const canonical=arms.filter(id=>cfg.blocks[id]!.predecessors.some(pred=>{
+      const src=cfg.blocks[pred]!;
+      return !src.unreachable&&src.branch===id&&src.startPc>=cfg.blocks[x.tail]!.startPc&&
+        src.instructions.at(-1)?.opcode===Opcode.JUMPBACK;
+    }));
+    if(canonical.length!==1)continue;
+    const to=cfg.blocks[canonical[0]!]!.startPc, delta=to-test.pc-1;
+    if(delta<0||delta>32767)continue;
+    code??=proto.code.slice(); code[test.pc]=encodeAd(Opcode.JUMP,0,delta);
+  }
+  if(!code)return proto;
+  const instructions=decodeCodeStream(code,proto.constants.length);
+  for(const [index,i] of instructions.entries())i.originalPc=ops[index]!.originalPc??i.pc;
+  return {...proto,code,instructions};
 }
