@@ -229,6 +229,10 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
    return a-b;
   }).slice(0,4);
   for(const frontier of frontiers){
+   // An open call consumes or establishes the implicit VM top. The
+   // symbolic register/effect model does not prove the open-call boundary.
+   const call=at(frontier)?.call;
+   if(call?.argumentCount==="multret"||call?.resultCount==="multret")continue;
    const guarded=[...x,...y].some(pc=>pc<frontier&&at(pc)?.opcode===Opcode.JUMPIFNOTLT);
    const one=explore(a,lower,frontier,numeric?prep.a+2:undefined,guarded),two=explore(b,lower,frontier,numeric?prep.a+2:undefined,guarded);
    if(!one||!two)continue;
