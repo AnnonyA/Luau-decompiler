@@ -1,3 +1,4 @@
+import {shareMirroredScalarLiteral} from "./MirroredScalarLiteral.js";
 import {shareOpenVarargInputs} from "./SharedOpenVarargInputs.js";
 import {findCyclicBlocks} from "../cfg/Cycles.js";
 import {computePostDominators} from "../cfg/Dominators.js";
@@ -23,7 +24,7 @@ const numericKey = (value:number) => "n:"+(Object.is(value,-0)?"-0":String(value
 /** Match the complete ordered trace of both initial loop adapters. Ignore a
  * different scratch only if all feasible following paths kill it before use. */
 export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
- proto=shareOpenVarargInputs(proto);
+ proto=shareMirroredScalarLiteral(shareOpenVarargInputs(proto));
  const ops=proto.instructions;
  if(proto.locals.length||proto.feedback.length||ops.length>2000||
     !ops.some((i,n)=>i.opcode===Opcode.JUMPBACK||(i.opcode===Opcode.FORNPREP&&ops[n+1]&&truthJump(ops[n+1]!))))return proto;
