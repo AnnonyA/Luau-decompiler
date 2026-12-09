@@ -1,7 +1,7 @@
 import {expect,it} from 'vitest';
 import {joinCopiedNumericCallBody,joinCopiedNumericPrepStepAdapters,shareCopiedRepeatCounterEntry,shareCopiedRepeatCounterTest,shareRepeatBodyWithCopiedChecks,splitPeeledNumericLatch} from '../src/decode/LoopEntryGuards.ts';
 import {encodeE} from '../src/decode/Opcode.ts';
-import {abc,ad,decode,Opcode,proto,strings} from './helpers.ts';
+import {abc,ad,decode,Opcode,proto,strings,importConst} from './helpers.ts';
 
 it.each(['equal call','different global','different value','polling tail'] as const)(
   'rejoins a copied numeric call body only for the same native effects (%s)',variant=>{
@@ -258,3 +258,29 @@ it.each(['same checked body','different store','different threshold','different 
     expect(output.instructions.find(i=>i.pc===25)?.opcode).toBe(n.JUMPBACK);
     expect(output.instructions.find(i=>i.pc===25)?.jumpTarget).toBe(14);
   });
+
+it.each(["same packet","different fast constant","different fallback","different arity","extra poll"] as const)(
+ "joins identical typed FASTCALL bodies while preserving the native fallback and latch (%s)", variant=>{
+  const n=Opcode;
+  const {module}=decode(proto({numParams:1,maxStackSize:10,
+   constants:[{kind:"number",value:1},...strings("rawequal"),importConst(["rawequal"]),
+    {kind:"number",value:2},...strings("other"),importConst(["other"])],
+   instructions:[
+    ad(n.LOADN,2,3),ad(n.LOADN,3,1),ad(n.LOADN,4,1),ad(n.FORNPREP,2,20),ad(n.JUMPIF,0,9), // 3->24, 4->14
+    abc(n.LOADB,8,0,0),abc(n.FASTCALL2K,51,8,4),0,ad(n.LOADK,9,0),
+    ad(n.GETIMPORT,7,2),0x40100000,abc(n.CALL,7,3,2),abc(n.MOVE,6,7,0),
+    ad(variant==="extra poll"?n.JUMPBACK:n.JUMP,0,9), // 13->23
+    abc(n.LOADB,8,0,0),abc(n.FASTCALL2K,51,8,4),variant==="different fast constant"?3:0,
+    ad(n.LOADK,9,variant==="different fast constant"?3:0),
+    ad(n.GETIMPORT,7,variant==="different fallback"?5:2),variant==="different fallback"?0x40400000:0x40100000,
+    abc(n.CALL,7,3,variant==="different arity"?3:2),abc(n.NOP,0,0,0),abc(n.MOVE,6,7,0),
+    ad(n.FORNLOOP,2,-10),abc(n.RETURN,6,2,0), // 23->14
+  ]}));
+  const input=module.prototypes[module.mainProtoId]!;
+  const output=joinCopiedNumericCallBody(input,module.prototypes);
+  if(variant!=="same packet"){expect(output).toBe(input);return;}
+  expect(output.instructions.find(i=>i.pc===4)).toMatchObject({opcode:n.JUMP,jumpTarget:14});
+  expect(output.instructions.find(i=>i.pc===15)).toMatchObject({opcode:n.FASTCALL2K,jumpTarget:21});
+  expect(output.instructions.find(i=>i.pc===23)).toMatchObject({opcode:n.FORNLOOP,jumpTarget:14});
+  expect([...output.code.slice(5)]).toEqual([...input.code.slice(5)]);
+ });

@@ -128,6 +128,28 @@ export function joinCopiedNumericCallBody(proto:Prototype,children:readonly Prot
       !a.slice(0,-1).every(i=>setup.has(i.opcode)))return;
     return {b,body:a,tail:through(b.successors[0])};
   };
+  const fastOps = new Set([Opcode.FASTCALL1,Opcode.FASTCALL2,Opcode.FASTCALL2K,Opcode.FASTCALL3]);
+  const protectedLane = (id: number | undefined, base: number) => {
+    const b = id === undefined ? undefined : cfg.blocks[id];
+    if (!b || b.successors.length !== 1) return;
+    const last = b.instructions.at(-1);
+    if (last?.opcode === Opcode.JUMP && covered(last.pc)) return;
+    const a = last?.opcode === Opcode.JUMP ? b.instructions.slice(0,-1) : b.instructions;
+    const fast = a.filter(i => fastOps.has(i.opcode));
+    if (a.length < 3 || a.length > 18 || fast.length !== 1) return;
+    const builtin = fast[0]!;
+    if (a.some(i => i !== builtin && i.jumpTarget !== undefined ||
+        i.defs.some(r => r >= base && r <= base+2))) return;
+    const fallback = a.find(i => i.pc+i.width === builtin.jumpTarget);
+    if (!fallback || fallback.pc <= builtin.pc || fallback.opcode !== Opcode.CALL ||
+        fallback.b === 0 || fallback.c === 0) return;
+    if (!a.every(i => i === builtin || i === fallback ||
+        (i.pc < fallback.pc ? setup.has(i.opcode) : i.opcode === Opcode.NOP || i.opcode === Opcode.MOVE))) return;
+    // The only special window in this lane is the same explicit native
+    // fast/fallback packet. Both copies still own their original CALL.
+    if (protect.some(([lo,hi]) => lo !== builtin.pc && lo <= a.at(-1)!.pc && hi >= a[0]!.pc)) return;
+    return {b,body:a.filter(i=>i.opcode!==Opcode.NOP),tail:through(b.successors[0])};
+  };
   // Some first-iteration copies end before the call: the bytecode joins
   // those argument setups into a single continuation that owns the call.
   const prefix=(id:number|undefined,base:number)=>{
@@ -189,7 +211,8 @@ export function joinCopiedNumericCallBody(proto:Prototype,children:readonly Prot
         }
       }
     }
-    const x=lane(chooser.fallthrough), y=lane(chooser.branch);
+    const x=lane(chooser.fallthrough)??protectedLane(chooser.fallthrough,prep.a),
+      y=lane(chooser.branch)??protectedLane(chooser.branch,prep.a);
     if(!x||!y||x.b===y.b||x.tail===undefined||x.tail!==y.tail||x.body.length!==y.body.length||
        !x.body.every((i,j)=>i.rawWord===y.body[j]!.rawWord&&i.aux===y.body[j]!.aux))continue;
     const latch=cfg.blocks[x.tail]!, step=latch.instructions[0];
