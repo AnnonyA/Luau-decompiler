@@ -16,7 +16,7 @@ const deadOps = new Set([...killers,...typedFast,Opcode.FASTCALL,Opcode.FASTPCAL
  Opcode.JUMPIFEQ,Opcode.JUMPIFNOTEQ,Opcode.JUMPXEQKN,Opcode.JUMPXEQKNIL,Opcode.JUMPXEQKB,Opcode.JUMPXEQKS,
  Opcode.FORNPREP,Opcode.FORNLOOP,Opcode.FORGPREP,Opcode.FORGPREP_INEXT,Opcode.FORGPREP_NEXT,Opcode.FORGLOOP,Opcode.CALL,Opcode.CALLFB,Opcode.RETURN,Opcode.SETLIST,
  Opcode.SETTABLE,Opcode.SETTABLEN,Opcode.SETTABLEKS,Opcode.GETVARARGS,Opcode.MOD,Opcode.MODK,
- Opcode.NEWCLOSURE,Opcode.DUPCLOSURE,Opcode.CAPTURE,Opcode.CLOSEUPVALS,Opcode.NEWTABLE,Opcode.DUPTABLE,Opcode.LENGTH,Opcode.CONCAT]);
+ Opcode.DIVRK,Opcode.NEWCLOSURE,Opcode.DUPCLOSURE,Opcode.CAPTURE,Opcode.CLOSEUPVALS,Opcode.NEWTABLE,Opcode.DUPTABLE,Opcode.LENGTH,Opcode.CONCAT]);
 const truthJump = (i:DecodedInstruction) => i.opcode===Opcode.JUMPIF||i.opcode===Opcode.JUMPIFNOT;
 const numericKey = (value:number) => "n:"+(Object.is(value,-0)?"-0":String(value));
 
@@ -173,7 +173,15 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
       o.opcode===Opcode.SETLIST&&o.c===0?o.b:o.opcode===Opcode.RETURN&&o.b===0?o.a:undefined;
     if(open!==undefined&&reg>=open){
      let n=(byPc.get(pc)??0)-1, ignored=0;
-     while(ignored<4&&ops[n]?.opcode===Opcode.NOP){n--;ignored++;}
+     // Closing captured cells does not change the VM top. The watched
+     // scratch is already proved uncaptured; preserve the actual close.
+     // The subsequent packet check also requires the same CFG block
+     // and forbids a foreign entry after the true producer.
+     let close=false;
+     while(ignored<4&&(ops[n]?.opcode===Opcode.NOP||
+       o.opcode===Opcode.RETURN&&!close&&ops[n]?.opcode===Opcode.CLOSEUPVALS)){
+      close ||= ops[n]?.opcode===Opcode.CLOSEUPVALS;n--;ignored++;
+     }
      const prev=genericOpenProducer(ops[n-1],o)??ops[n];
      if(!prev||cfg.blockOfPc.get(prev.pc)!==cfg.blockOfPc.get(pc)||prev.a<open||prev.a>reg||
         (prev.call?.resultCount!=="multret"&&(prev.opcode!==Opcode.GETVARARGS||prev.b!==0)))return false;
@@ -235,6 +243,63 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
   };
   const result=prove();deadCache.set(key,result);return result;
  };
+ // Compare two copies of a pure numeric parity decision. Stop at
+ // the identical physical body on each outcome; captured writes and
+ // other effects stay in those original bodies.
+ const splitParity=(from:number,end:number,index:number,headWord:number,boundaries:Set<number>,lower:number)=>{
+  type Route={pc:number; registers:string[]; facts:Map<string,boolean>};
+  const result:Route[]=[], origin=initial.slice();
+  origin[index]="num:index";
+  const work:[number,string[],Map<string,boolean>,Set<number>][]=[[from,origin,new Map(),new Set()]];
+  let fuel=96;
+  while(work.length){
+   const [pc,old,facts,seen]=work.pop()!;
+   if(--fuel<0||result.length>8||seen.has(pc)||pc<lower||pc>end)return;
+   const op=at(pc); if(!op||covered(op))return;
+   if(boundaries.has(pc)){result.push({pc,registers:old,facts});continue;}
+   if(![Opcode.MODK,Opcode.LOADN,Opcode.LOADK,Opcode.LOADKX,Opcode.MOVE,
+        Opcode.JUMP,Opcode.JUMPIF,Opcode.JUMPIFNOT,Opcode.JUMPIFEQ,Opcode.JUMPIFNOTEQ].includes(op.opcode)){
+    return;
+   }
+   const advance=next(op), registers=old.slice(), trace=new Set(seen).add(pc);
+   if(op.defs.some(r=>refs.has(r))||op.uses.some(r=>refs.has(r)))return;
+   if(op.opcode===Opcode.MODK){
+    const k=proto.constants[op.c];
+    if(op.rawWord!==headWord||op.b!==index||k?.kind!=="number"||!Number.isFinite(k.value)||k.value===0)return;
+    registers[op.a]="num:mod";
+   }else if(op.opcode===Opcode.LOADN||op.opcode===Opcode.LOADK||op.opcode===Opcode.LOADKX){
+    const k=op.opcode===Opcode.LOADN?op.d:proto.constants[op.constantIndex??-1];
+    const n=typeof k==="number"?k:k?.kind==="number"?k.value:undefined;
+    if(n===undefined||!Number.isFinite(n))return;
+    registers[op.a]=numericKey(n);
+   }else if(op.opcode===Opcode.MOVE){
+    registers[op.a]=registers[op.b]!;
+   }else if(truthJump(op)||op.opcode===Opcode.JUMPIFEQ||op.opcode===Opcode.JUMPIFNOTEQ){
+    const left=registers[op.a];
+    if(left===undefined||advance===undefined||op.jumpTarget===undefined)return;
+    let key=left, known:boolean|undefined;
+    const truth=truthJump(op);
+    if(truth){
+     if(left.startsWith("n:")||left.startsWith("num:"))known=true;
+    }else{
+     const right=registers[op.aux??-1];
+     if(!right||![left,right].every(v=>v.startsWith("n:")||v.startsWith("num:")))return;
+     key="eq:"+JSON.stringify([left,right].sort());
+     if(left.startsWith("n:")&&right.startsWith("n:"))known=Number(left.slice(2))===Number(right.slice(2));
+    }
+    known??=facts.get(key);
+    for(const yes of known===undefined?[true,false]:[known]){
+     const dest=yes===(op.opcode===Opcode.JUMPIF||op.opcode===Opcode.JUMPIFEQ)?op.jumpTarget:advance;
+     work.push([dest,registers,new Map(facts).set(key,yes),trace]);
+    }
+    continue;
+   }
+   const dest=op.opcode===Opcode.JUMP?op.jumpTarget:advance;
+   if(dest===undefined)return;
+   work.push([dest,registers,facts,trace]);
+  }
+  return result.length?result:undefined;
+ };
  let code:Uint32Array|undefined;
  findPrep: for(const [n,prep] of ops.entries()){
   const numeric=prep.opcode===Opcode.FORNPREP;
@@ -254,6 +319,30 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
    if(cyclic.has(entry.id))continue;
   }
   const latch=latches[0]!, target=latch.jumpTarget!, limit=latch.pc+1;
+  if(numeric){
+   const first=at(a),second=at(b);
+   if(first?.opcode===Opcode.MODK&&second?.opcode===Opcode.MODK&&first.rawWord===second.rawWord&&
+      first.b===prep.a+2&&limit-Math.min(a,b)<=80){
+    const canonical=at(target)!;
+    const literal=at(next(canonical)), cond=literal&&at(next(literal)), route=cond&&at(next(cond));
+    const exits=new Set<number>();
+    if(cond&&(cond.opcode===Opcode.JUMPIFEQ||cond.opcode===Opcode.JUMPIFNOTEQ)&&
+      cond.jumpTarget!==undefined&&route?.opcode===Opcode.JUMP&&route.jumpTarget!==undefined){
+     exits.add(cond.jumpTarget);exits.add(route.jumpTarget);
+    }
+    const p=splitParity(a,latch.pc,prep.a+2,first.rawWord,exits,Math.min(a,b)),q=splitParity(b,latch.pc,prep.a+2,first.rawWord,exits,Math.min(a,b));
+    if(exits.size===2&&p&&q&&new Set(p.map(x=>x.pc)).size===2&&new Set(q.map(x=>x.pc)).size===2){
+     const consistent=(u:typeof p[number],v:typeof q[number])=>[...u.facts].every(([k,x])=>!v.facts.has(k)||v.facts.get(k)===x);
+     const pairs=p.flatMap(u=>q.filter(v=>consistent(u,v)).map(v=>[u,v] as const));
+     const same=pairs.length&&p.every(u=>pairs.some(([x])=>u===x))&&q.every(u=>pairs.some(([,y])=>u===y))&&
+       pairs.every(([u,v])=>u.pc===v.pc&&u.registers.every((x,r)=>x===v.registers[r]||deadAfter(u.pc,r)));
+     const offset=target-test.pc-1;
+     if(same&&offset>=0&&offset<=32767){
+      code??=proto.code.slice();code[test.pc]=encodeAd(Opcode.JUMP,0,offset);break findPrep;
+     }
+    }
+   }
+  }
   // Both copies can reach two different shared continuations: a
   // guarded continue at the native latch and the actual closure body.
   // Compare that whole primitive multiply/copy prefix and prove scratch
