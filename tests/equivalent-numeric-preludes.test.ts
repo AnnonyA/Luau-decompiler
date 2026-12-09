@@ -162,8 +162,8 @@ it.each(["private scratch", "fast argument", "open fast argument", "unknown buil
   expect([...output.code.slice(13)]).toEqual([...input.code.slice(13)]);
  });
 
-const guardedProductFixture=(variant:string)=>{
- const n=Opcode,scratch=9;
+const guardedProductFixture=(variant:string,opens=false)=>{
+ const n=Opcode,scratch=variant==="fixed fast argument"?7:9;
  return decode(proto({numParams:2,maxStackSize:10,
   constants:[{kind:"number",value:2},{kind:"number",value:3},...strings("table","insert"),importConst(["table","insert"])],
   instructions:[
@@ -174,6 +174,13 @@ const guardedProductFixture=(variant:string)=>{
    abc(n.MULK,6,4,0),ad(n.JUMPXEQKN,4,3),0, // 13->17
    ad(variant==="extra poll"?n.JUMPBACK:n.JUMP,0,-7),abc(n.NOP), // 15->9
    ad(n.FORNLOOP,2,-6), // 17->12
+   ...(opens?[
+    abc(n.MOVE,8,1),abc(n.CALL,8,1,variant==="fixed producer"?2:0),
+    abc(n.FASTCALL,52,0,2), // 20->24, after real fallback CALL 23
+    variant==="different fallback"?abc(n.GETGLOBAL,6):ad(n.GETIMPORT,6,4),
+    variant==="different fallback"?2:0x80200c00,
+    abc(n.CALL,6,0,1),
+   ]:[]),
    abc(n.RETURN,variant==="scratch read"?scratch:6,2),
   ],
  })).module;
@@ -184,6 +191,16 @@ it.each(["same product","different product","different continue","extra poll","s
   const module=guardedProductFixture(variant),input=module.prototypes[module.mainProtoId]!;
   const output=joinEquivalentNumericPreludes(input);
   if(variant!=="same product"){expect(output).toBe(input);return;}
+  expect(output.instructions.find(i=>i.pc===4)).toMatchObject({opcode:Opcode.JUMP,jumpTarget:12});
+  expect([...output.code.slice(5)]).toEqual([...input.code.slice(5)]);
+ },
+);
+
+it.each(["owned open pack","fixed fast argument","fixed producer","different fallback"] as const)(
+ "checks the exact open fast/fallback window before dropping entry scratch (%s)",variant=>{
+  const module=guardedProductFixture(variant,true),input=module.prototypes[module.mainProtoId]!;
+  const output=joinEquivalentNumericPreludes(input);
+  if(variant!=="owned open pack"){expect(output).toBe(input);return;}
   expect(output.instructions.find(i=>i.pc===4)).toMatchObject({opcode:Opcode.JUMP,jumpTarget:12});
   expect([...output.code.slice(5)]).toEqual([...input.code.slice(5)]);
  },

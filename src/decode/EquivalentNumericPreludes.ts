@@ -10,7 +10,7 @@ const arithmetic = new Set([Opcode.ADD,Opcode.ADDK,Opcode.SUB,Opcode.SUBK,Opcode
 const killers = new Set([...arithmetic,Opcode.MOVE,Opcode.LOADN,Opcode.LOADK,Opcode.LOADKX,
   Opcode.LOADB,Opcode.LOADNIL,Opcode.GETIMPORT,Opcode.GETGLOBAL,Opcode.GETTABLE,Opcode.GETTABLEN,Opcode.GETTABLEKS,Opcode.LENGTH]);
 const typedFast = new Set([Opcode.FASTCALL1,Opcode.FASTCALL2,Opcode.FASTCALL2K,Opcode.FASTCALL3]);
-const deadOps = new Set([...killers,...typedFast,Opcode.FASTPCALL,Opcode.NOP,Opcode.JUMP,Opcode.JUMPBACK,Opcode.JUMPX,
+const deadOps = new Set([...killers,...typedFast,Opcode.FASTCALL,Opcode.FASTPCALL,Opcode.NOP,Opcode.JUMP,Opcode.JUMPBACK,Opcode.JUMPX,
  Opcode.JUMPIF,Opcode.JUMPIFNOT,Opcode.JUMPIFLE,Opcode.JUMPIFLT,Opcode.JUMPIFNOTLE,Opcode.JUMPIFNOTLT,
  Opcode.JUMPIFEQ,Opcode.JUMPIFNOTEQ,Opcode.JUMPXEQKN,Opcode.JUMPXEQKNIL,Opcode.JUMPXEQKB,Opcode.JUMPXEQKS,
  Opcode.FORNPREP,Opcode.FORNLOOP,Opcode.FORGPREP,Opcode.FORGPREP_INEXT,Opcode.FORGPREP_NEXT,Opcode.FORGLOOP,Opcode.CALL,Opcode.CALLFB,Opcode.RETURN,Opcode.SETLIST,
@@ -135,6 +135,20 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
    guardRegisters.add(op.b);changed=true;
   }
  }
+ // A generic native fast call and its ordinary fallback consume the
+ // same explicit open-result producer. Prove the actual single import
+ // shim; never infer the VM top through an arbitrary fallback setup.
+ const genericOpenProducer=(fast:DecodedInstruction|undefined,call:DecodedInstruction)=>{
+  if(fast?.opcode!==Opcode.FASTCALL||call.opcode!==Opcode.CALL||call.call?.argumentCount!=="multret"||
+     fast.jumpTarget!==call.pc+call.width)return;
+  const setup=at(next(fast)), producer=ops[(byPc.get(fast.pc)??0)-1];
+  if(!producer||producer.call?.resultCount!=="multret"||setup?.opcode!==Opcode.GETIMPORT||
+     setup.a!==call.a||next(setup)!==call.pc||producer.a<call.a+1)return;
+  const owner=cfg.blockOfPc.get(call.pc);
+  if(owner===undefined||[producer.pc,fast.pc,setup.pc].some(pc=>cfg.blockOfPc.get(pc)!==owner)||
+     ops.some(i=>i.jumpTarget!==undefined&&i.jumpTarget>producer.pc&&i.jumpTarget<=call.pc))return;
+  return producer;
+ };
  const deadCache=new Map<string,boolean>();
  const deadAfter=(start:number,reg:number):boolean=>{
   const key=start+":"+reg;
@@ -158,7 +172,7 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
     if(open!==undefined&&reg>=open){
      let n=(byPc.get(pc)??0)-1, ignored=0;
      while(ignored<4&&ops[n]?.opcode===Opcode.NOP){n--;ignored++;}
-     const prev=ops[n];
+     const prev=genericOpenProducer(ops[n-1],o)??ops[n];
      if(!prev||cfg.blockOfPc.get(prev.pc)!==cfg.blockOfPc.get(pc)||prev.a<open||prev.a>reg||
         (prev.call?.resultCount!=="multret"&&(prev.opcode!==Opcode.GETVARARGS||prev.b!==0)))return false;
      // A protected-call join may start with NOPs. Do not accept a
@@ -184,7 +198,12 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
      const target=o.jumpTarget, callIndex=target===undefined?undefined:byPc.get(target);
      const call=callIndex===undefined?undefined:ops[callIndex-1];
      const protectedCall=o.opcode===Opcode.FASTPCALL;
-     if((!typedFast.has(o.opcode)&&!protectedCall)||target===undefined||!call?.call||fall===undefined)return false;
+     const generic=o.opcode===Opcode.FASTCALL;
+     if((!typedFast.has(o.opcode)&&!protectedCall&&!generic)||target===undefined||!call?.call||fall===undefined)return false;
+     if(generic){
+      const producer=genericOpenProducer(o,call);
+      if(!producer||call.uses.includes(reg)||reg>=call.a+1&&reg<producer.a)return false;
+     }
      const optimistic=new Map(out);
      if(protectedCall){
       // The success edge consumes the fallback CALL's argument window without
