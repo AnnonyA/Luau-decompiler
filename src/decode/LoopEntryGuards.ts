@@ -435,3 +435,64 @@ export function shareCopiedRepeatCounterTest(proto:Prototype):Prototype {
  for(const [i,x] of instructions.entries())x.originalPc=ops[i]!.originalPc??x.pc;
  return {...proto,code,instructions};
 }
+
+/** Merge equivalent first and stepped repeat bodies when both copied check
+ * chains reach the same one native poll or the same exit. */
+export function shareRepeatBodyWithCopiedChecks(proto:Prototype):Prototype {
+ const ops=proto.instructions;
+ if(proto.locals.length||proto.feedback.length||!ops.some(i=>i.opcode===Opcode.JUMPBACK))return proto;
+ const cfg=buildControlFlowGraph(proto);
+ const windows=ops.flatMap(i=>i.jumpTarget!==undefined&&(isFastCall(i.opcode)||
+   i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT)?[[i.pc,i.jumpTarget] as const]:[]);
+ const covered=(i:DecodedInstruction)=>windows.some(([a,b])=>a<=i.pc&&i.pc<=b);
+ const allowed=new Set([Opcode.ADDK,Opcode.LOADN,Opcode.LOADK,Opcode.LENGTH,Opcode.SETTABLE]);
+ const through=(id:number|undefined):number|undefined=>{
+  const seen=new Set<number>();
+  while(id!==undefined&&!seen.has(id)&&seen.size<5){
+   const b=cfg.blocks[id]!;
+   if(!b.instructions.every(i=>i.opcode===Opcode.NOP||i.opcode===Opcode.JUMP))return id;
+   if(b.successors.length!==1||b.instructions.some(covered))return undefined;
+   seen.add(id);id=b.successors[0];
+  }
+ };
+ const checked=(id:number|undefined,counter:number)=>{
+  if(id===undefined)return;
+  const b=cfg.blocks[id]!, t=b.instructions[0];
+  if(b.instructions.length!==1||t?.opcode!==Opcode.JUMPXEQKN||t.a!==counter||covered(t))return;
+  const fall=through(b.fallthrough),branch=through(b.branch);
+  if(fall===undefined||branch===undefined||fall===branch)return;
+  return {t,fall,branch};
+ };
+ let code:Uint32Array|undefined;
+ for(const latch of cfg.blocks){
+  if(latch.unreachable||latch.instructions.length!==1||latch.instructions[0]?.opcode!==Opcode.JUMPBACK||
+     latch.branch===undefined||latch.instructions.some(covered))continue;
+  const repeat=cfg.blocks[latch.branch]!, first=repeat.instructions[0], cmp=repeat.instructions.at(-1);
+  if(repeat.instructions.length<4||repeat.instructions.length>10||!first||first.opcode!==Opcode.ADDK||
+     first.a!==first.b||proto.constants[first.c]?.kind!=="number"||cmp?.opcode!==Opcode.JUMPIFNOTLT||
+     repeat.instructions.some(covered)||!repeat.instructions.slice(0,-1).every(i=>allowed.has(i.opcode)&&i.jumpTarget===undefined))continue;
+  const repeatExit=through(repeat.branch), tail=checked(through(repeat.fallthrough),first.a);
+  if(!tail||repeatExit===undefined||tail.branch!==repeatExit||tail.fall!==latch.id)continue;
+  const selectors=repeat.predecessors.map(id=>cfg.blocks[id]!).filter(b=>{
+   if(b.unreachable||b.id===latch.id||b.branch!==repeat.id||b.fallthrough===undefined)return false;
+   const i=b.instructions.at(-1);
+   return i!==undefined&&!covered(i)&&(i.opcode===Opcode.JUMPIF||i.opcode===Opcode.JUMPIFNOT);
+  });
+  for(const select of selectors){
+   const begin=through(select.fallthrough); if(begin===undefined||begin===repeat.id||begin>repeat.id)continue;
+   const initial=cfg.blocks[begin]!, test=initial.instructions.at(-1);
+   if(initial.instructions.length!==repeat.instructions.length||test?.opcode!==cmp.opcode||
+      test.a!==cmp.a||test.aux!==cmp.aux||through(initial.branch)!==repeatExit||initial.instructions.some(covered)||
+      !initial.instructions.slice(0,-1).every((i,j)=>i.rawWord===repeat.instructions[j]!.rawWord&&i.aux===repeat.instructions[j]!.aux))continue;
+   const check=checked(through(initial.fallthrough),first.a);
+   if(!check||check.t.aux!==tail.t.aux||check.fall!==tail.fall||check.branch!==tail.branch)continue;
+   const replacement=jump(Opcode.JUMP,initial.startPc,repeat.startPc);
+   if(replacement===undefined)continue;
+   code??=proto.code.slice(); code[initial.startPc]=replacement;
+  }
+ }
+ if(!code)return proto;
+ const instructions=decodeCodeStream(code,proto.constants.length);
+ for(const [i,o] of instructions.entries())o.originalPc=ops[i]!.originalPc??o.pc;
+ return {...proto,code,instructions};
+}

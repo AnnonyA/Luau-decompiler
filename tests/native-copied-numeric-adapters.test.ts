@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {joinCopiedNumericCallBody,joinCopiedNumericPrepStepAdapters,shareCopiedRepeatCounterEntry,shareCopiedRepeatCounterTest,splitPeeledNumericLatch} from '../src/decode/LoopEntryGuards.ts';
+import {joinCopiedNumericCallBody,joinCopiedNumericPrepStepAdapters,shareCopiedRepeatCounterEntry,shareCopiedRepeatCounterTest,shareRepeatBodyWithCopiedChecks,splitPeeledNumericLatch} from '../src/decode/LoopEntryGuards.ts';
 import {encodeE} from '../src/decode/Opcode.ts';
 import {abc,ad,decode,Opcode,proto,strings} from './helpers.ts';
 
@@ -231,4 +231,30 @@ it.each(['same comparison', 'different threshold', 'different taken destination'
     expect(output.instructions.find(i=>i.pc===1)?.jumpTarget).toBe(7);
     expect(output.instructions.find(i=>i.pc===15)?.opcode).toBe(n.JUMPBACK);
     expect(output.instructions.find(i=>i.pc===15)?.jumpTarget).toBe(7);
+  });
+
+it.each(['same checked body','different store','different threshold','different exit','extra poll'] as const)(
+  'shares only equivalent repeat bodies with two matching checks and one poll (%s)',variant=>{
+    const n=Opcode;
+    const prefix=(initial:boolean)=>[
+      abc(n.ADDK,1,1,0),abc(n.LENGTH,5,2,0),abc(n.ADDK,6,5,0),ad(n.LOADK,7,1),
+      abc(n.SETTABLE,7,2,initial&&variant==='different store'?5:6),
+    ];
+    const {module}=decode(proto({numParams:1,maxStackSize:8,constants:[
+      {kind:'number',value:1},{kind:'string',value:'r'},{kind:'number',value:2},{kind:'number',value:3},
+    ],instructions:[
+      ad(n.LOADN,1,0),ad(n.JUMPIF,0,12), // 1 -> 14
+      ...prefix(true),ad(n.JUMPIFNOTLT,0,19),4, // 7 -> 27
+      ad(n.JUMPXEQKN,1,variant==='different exit'?18:17),variant==='different threshold'?3:2, // 9 -> 27
+      variant==='extra poll'?encodeE(n.JUMPX,13):ad(n.JUMP,0,13),abc(n.NOP,0,0,0),abc(n.NOP,0,0,0), // 11 -> 25
+      ...prefix(false),ad(n.JUMPIFNOTLT,0,7),4, // 19 -> 27
+      ad(n.JUMPXEQKN,1,5),2,ad(n.JUMP,0,1),abc(n.NOP,0,0,0), // 21 -> 27, 23 -> 25
+      ad(n.JUMPBACK,0,-12),abc(n.NOP,0,0,0),abc(n.RETURN,1,2,0),abc(n.RETURN,0,1,0), // 25 -> 14
+    ]}));
+    const input=module.prototypes[module.mainProtoId]!;
+    const output=shareRepeatBodyWithCopiedChecks(input);
+    if(variant!=='same checked body'){expect(output).toBe(input);return;}
+    expect(output.instructions.find(i=>i.pc===2)?.jumpTarget).toBe(14);
+    expect(output.instructions.find(i=>i.pc===25)?.opcode).toBe(n.JUMPBACK);
+    expect(output.instructions.find(i=>i.pc===25)?.jumpTarget).toBe(14);
   });
