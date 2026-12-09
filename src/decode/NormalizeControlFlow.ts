@@ -3486,6 +3486,23 @@ export function shareOpenListLanes(proto: Prototype): Prototype {
       if (last?.opcode === Opcode.JUMPX || last?.opcode === Opcode.JUMPBACK) return undefined;
       const jump = last?.opcode === Opcode.JUMP;
       const end = block.instructions.length - (jump ? 1 : 0);
+      let tail = end;
+      // A second constructor may begin immediately after the open append.
+      // These byte-identical operations must stay ordered after the producer.
+      while (tail > 1 && end - tail < 5) {
+        const op = block.instructions[tail - 1]!;
+        if (op.opcode !== Opcode.NEWTABLE && op.opcode !== Opcode.MOVE &&
+            op.opcode !== Opcode.LOADN && op.opcode !== Opcode.LOADK && op.opcode !== Opcode.LOADKX) break;
+        tail--;
+      }
+      const producer = block.instructions[tail - 2], consumer = block.instructions[tail - 1];
+      if (producer?.opcode === Opcode.CALL && producer.b > 0 && producer.c === 0 &&
+          consumer?.opcode === Opcode.SETLIST && consumer.c === 0 && consumer.b === producer.a && consumer.a < consumer.b &&
+          (!jump || !pinned.has(last!.pc))) {
+        const packet = block.instructions.slice(tail - 2, end);
+        if (!packet.some((op,n) => pinned.has(op.pc) || n > 0 && targets.has(op.pc)))
+          return {start: producer, jump, fixed: true, key: packet.flatMap(i => [i.rawWord, i.aux]).join(":")};
+      }
       if (end < 7) return undefined;
       const packet = block.instructions.slice(end - 7, end);
       const [lookup, arg, pack, call, append, subscript, read] = packet;
@@ -3497,16 +3514,18 @@ export function shareOpenListLanes(proto: Prototype): Prototype {
           read.b !== append.a || read.c !== subscript.a ||
           (jump && pinned.has(last!.pc)) || packet.some((op, n) => pinned.has(op.pc) || (n > 0 && targets.has(op.pc))))
         return undefined;
-      return {lookup, jump, key: packet.flatMap(i => [i.rawWord, i.aux]).join(":")};
+      return {start: lookup, jump, fixed: false, key: packet.flatMap(i => [i.rawWord, i.aux]).join(":")};
     };
     const a = read(join.predecessors[0]!), b = read(join.predecessors[1]!);
-    if (!a || !b || a.jump === b.jump || a.key !== b.key) continue;
-    const [copy, home] = a.jump ? [a.lookup, b.lookup] : [b.lookup, a.lookup];
+    if (!a || !b || a.fixed !== b.fixed || (!a.fixed && a.jump === b.jump) || a.key !== b.key) continue;
+    const [copy, home] = a.jump === b.jump
+      ? (a.start.pc < b.start.pc ? [a.start, b.start] : [b.start, a.start])
+      : (a.jump ? [a.start, b.start] : [b.start, a.start]);
     const distance = home.pc - copy.pc - 1;
     if (distance < -32768 || distance > 32767) continue;
     code ??= proto.code.slice();
     code[copy.pc] = encodeAd(Opcode.JUMP, 0, distance);
-    code[copy.pc + 1] = encodeAbc(Opcode.NOP, 0, 0, 0);
+    if (copy.width === 2) code[copy.pc + 1] = encodeAbc(Opcode.NOP, 0, 0, 0);
   }
   if (!code) return proto;
   const origins = new Map(proto.instructions.map(i => [i.pc, i.originalPc ?? i.pc]));
