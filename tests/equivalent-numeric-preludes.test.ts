@@ -1,5 +1,7 @@
 import { expect, it } from "vitest";
 import { joinEquivalentNumericPreludes } from "../src/decode/EquivalentNumericPreludes.ts";
+import { decodeBytecode } from "../src/decode/Decoder.ts";
+import { writeBytecode } from "../src/decode/BytecodeWriter.ts";
 import { encodeE } from "../src/decode/Opcode.ts";
 import { abc, ad, decode, Opcode, proto, strings, importConst } from "./helpers.ts";
 
@@ -135,3 +137,27 @@ it("preserves the open result and its consumer at the identical numeric-loop fro
  expect(output.instructions.find(i=>i.pc===13)?.call?.resultCount).toBe("multret");
  expect([...output.code.slice(13)]).toEqual([...input.code.slice(13)]);
 });
+
+it.each(["private scratch", "fast argument", "open fast argument", "unknown builtin", "later read"] as const)(
+ "keeps both protected call paths when proving entry scratch dead (%s)", variant=>{
+  const n=Opcode;
+  const fixture=proto({numParams:2,maxStackSize:10,constants:strings("pcall"),instructions:[
+   ad(n.LOADN,2,3),ad(n.LOADN,3,1),ad(n.LOADN,4,1),
+   abc(n.NEWTABLE,8,0,0),0,
+   ad(n.FORNPREP,2,15),ad(n.JUMPIF,0,4), // 5->21; 6->11
+   abc(n.MOVE,6,1,0),ad(n.LOADN,9,1),ad(n.JUMP,0,3),abc(n.NOP,0,0,0), // 9->13
+   abc(n.MOVE,6,1,0),ad(n.LOADN,9,2),
+   abc(n.FASTPCALL,variant==="unknown builtin"?2:0,1,2), // 13->17
+   abc(n.GETGLOBAL,5,0,0),0,
+   abc(n.CALL,5,variant==="fast argument"?5:variant==="open fast argument"?0:2,0),
+   abc(n.NOP,0,0,0),abc(n.SETLIST,8,5,0),1,
+   ad(n.FORNLOOP,2,-10), // 20->11
+   abc(n.RETURN,variant==="later read"?9:8,2,0),
+  ]});
+  const {module}=decodeBytecode(writeBytecode(fixture,{version:14,typesVersion:1}),{opcodeEncoding:"official"});
+  const input=module.prototypes[module.mainProtoId]!;
+  const output=joinEquivalentNumericPreludes(input);
+  if(variant!=="private scratch"){expect(output).toBe(input);return;}
+  expect(output.instructions.find(i=>i.pc===6)).toMatchObject({opcode:n.JUMP,jumpTarget:11});
+  expect([...output.code.slice(13)]).toEqual([...input.code.slice(13)]);
+ });

@@ -10,12 +10,12 @@ const arithmetic = new Set([Opcode.ADD,Opcode.ADDK,Opcode.SUB,Opcode.SUBK,Opcode
 const killers = new Set([...arithmetic,Opcode.MOVE,Opcode.LOADN,Opcode.LOADK,Opcode.LOADKX,
   Opcode.LOADB,Opcode.LOADNIL,Opcode.GETIMPORT,Opcode.GETGLOBAL,Opcode.GETTABLE,Opcode.GETTABLEN,Opcode.GETTABLEKS,Opcode.LENGTH]);
 const typedFast = new Set([Opcode.FASTCALL1,Opcode.FASTCALL2,Opcode.FASTCALL2K,Opcode.FASTCALL3]);
-const deadOps = new Set([...killers,...typedFast,Opcode.NOP,Opcode.JUMP,Opcode.JUMPBACK,Opcode.JUMPX,
+const deadOps = new Set([...killers,...typedFast,Opcode.FASTPCALL,Opcode.NOP,Opcode.JUMP,Opcode.JUMPBACK,Opcode.JUMPX,
  Opcode.JUMPIF,Opcode.JUMPIFNOT,Opcode.JUMPIFLE,Opcode.JUMPIFLT,Opcode.JUMPIFNOTLE,Opcode.JUMPIFNOTLT,
  Opcode.JUMPIFEQ,Opcode.JUMPIFNOTEQ,Opcode.JUMPXEQKN,Opcode.JUMPXEQKNIL,Opcode.JUMPXEQKB,Opcode.JUMPXEQKS,
  Opcode.FORNPREP,Opcode.FORNLOOP,Opcode.FORGPREP,Opcode.FORGPREP_INEXT,Opcode.FORGPREP_NEXT,Opcode.FORGLOOP,Opcode.CALL,Opcode.CALLFB,Opcode.RETURN,Opcode.SETLIST,
  Opcode.SETTABLE,Opcode.SETTABLEN,Opcode.SETTABLEKS,Opcode.GETVARARGS,Opcode.MOD,Opcode.MODK,
- Opcode.NEWCLOSURE,Opcode.DUPCLOSURE,Opcode.CAPTURE,Opcode.CLOSEUPVALS,Opcode.NEWTABLE,Opcode.LENGTH,Opcode.CONCAT]);
+ Opcode.NEWCLOSURE,Opcode.DUPCLOSURE,Opcode.CAPTURE,Opcode.CLOSEUPVALS,Opcode.NEWTABLE,Opcode.DUPTABLE,Opcode.LENGTH,Opcode.CONCAT]);
 const truthJump = (i:DecodedInstruction) => i.opcode===Opcode.JUMPIF||i.opcode===Opcode.JUMPIFNOT;
 const numericKey = (value:number) => "n:"+(Object.is(value,-0)?"-0":String(value));
 
@@ -156,9 +156,15 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
     const open=o.call?.argumentCount==="multret"?o.a+1:
       o.opcode===Opcode.SETLIST&&o.c===0?o.b:o.opcode===Opcode.RETURN&&o.b===0?o.a:undefined;
     if(open!==undefined&&reg>=open){
-     const prev=ops[(byPc.get(pc)??0)-1];
+     let n=(byPc.get(pc)??0)-1, ignored=0;
+     while(ignored<4&&ops[n]?.opcode===Opcode.NOP){n--;ignored++;}
+     const prev=ops[n];
      if(!prev||cfg.blockOfPc.get(prev.pc)!==cfg.blockOfPc.get(pc)||prev.a<open||prev.a>reg||
         (prev.call?.resultCount!=="multret"&&(prev.opcode!==Opcode.GETVARARGS||prev.b!==0)))return false;
+     // A protected-call join may start with NOPs. Do not accept a
+     // separate entry that could bring an unrelated open pack.
+     if(ignored&&ops.some(i=>i.jumpTarget!==undefined&&i.jumpTarget>prev.pc&&i.jumpTarget<=pc&&
+        !(i.opcode===Opcode.FASTPCALL&&i.pc<prev.pc&&i.jumpTarget===prev.pc+prev.width)))return false;
     }
     if(o.opcode===Opcode.RETURN||(killers.has(o.opcode)&&o.a===reg&&o.defs.length===1&&o.defs[0]===reg))continue;
     const out=o.opcode===Opcode.CONCAT?new Map<number,boolean>():new Map(incoming);
@@ -177,8 +183,16 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
     if(isFastCall(o.opcode)){
      const target=o.jumpTarget, callIndex=target===undefined?undefined:byPc.get(target);
      const call=callIndex===undefined?undefined:ops[callIndex-1];
-     if(!typedFast.has(o.opcode)||target===undefined||!call?.call||fall===undefined)return false;
+     const protectedCall=o.opcode===Opcode.FASTPCALL;
+     if((!typedFast.has(o.opcode)&&!protectedCall)||target===undefined||!call?.call||fall===undefined)return false;
      const optimistic=new Map(out);
+     if(protectedCall){
+      // The success edge consumes the fallback CALL's argument window without
+      // executing its setup, and can move values inside that window.
+      if(o.a>1||call.opcode!==Opcode.CALL||o.pc>=call.pc||call.uses.includes(reg)||
+         call.call.argumentCount==="multret"&&reg>=call.call.argumentBase)return false;
+      for(const r of optimistic.keys())if(r>=call.a)optimistic.delete(r);
+     }
      for(const r of call.defs)optimistic.delete(r);
      forgetOpen(call,optimistic);
      todo.push([target,optimistic],[fall,out]); continue;
