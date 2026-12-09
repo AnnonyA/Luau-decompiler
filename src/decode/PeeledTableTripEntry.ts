@@ -137,3 +137,50 @@ export function sharePeeledTableTripEntry(proto:Prototype):Prototype {
   }
   return proto;
 }
+
+/** A first-trip selector may choose between two identical private list
+ * allocations leading to the same inner iterator. Keep the exact iterator
+ * and both native step instructions, and send the first trip to the
+ * existing recurrent arm only if its entire allocation packet matches. */
+export function shareCopiedListTripEntry(proto:Prototype):Prototype {
+  const ops=proto.instructions;
+  if(proto.locals.length||proto.feedback.length||ops.length>1500)return proto;
+  const where=new Map(ops.map((i,n)=>[i.pc,n]));
+  const targets=new Set(ops.flatMap(i=>i.jumpTarget===undefined?[]:[i.jumpTarget]));
+  const windows=ops.flatMap(i=>i.jumpTarget!==undefined&&(isFastCall(i.opcode)||i.opcode===Opcode.FINCONSTRUCT||i.opcode===Opcode.LOADB)?
+    [[i.pc,i.jumpTarget] as const]:[]);
+  const pinned=(i:DecodedInstruction)=>windows.some(([a,b])=>a<=i.pc&&i.pc<=b);
+  const tableOps=(idx:number, base:number)=>{
+    const p=ops.slice(idx,idx+5);
+    const [table,one,two,list,state]=p;
+    if(!table||!one||!two||!list||!state||table.opcode!==Opcode.NEWTABLE||
+       one.opcode!==Opcode.LOADK||two.opcode!==Opcode.LOADK||list.opcode!==Opcode.SETLIST||
+       list.a!==table.a||list.b!==one.a||two.a!==one.a+1||list.c!==3||list.aux!==1||
+       state.opcode!==Opcode.LOADNIL||state.a!==table.a+1||table.a<=base+2||
+       p.some(i=>pinned(i)||i.defs.some(r=>r<=base+2))||p.slice(1).some(i=>targets.has(i.pc)))return;
+    return p;
+  };
+  for(const [n,prep] of ops.entries()){
+    const guard=ops[n+1];
+    if(prep.opcode!==Opcode.FORNPREP||prep.jumpTarget===undefined||!guard||!truthJump(guard.opcode)||
+       guard.jumpTarget===undefined||targets.has(guard.pc)||pinned(guard))continue;
+    const idx=where.get(guard.jumpTarget);
+    if(idx!==n+8)continue;
+    const a=tableOps(n+2,prep.a),b=tableOps(idx,prep.a), transfer=ops[idx-1], join=ops[idx+5], iterator=ops[idx+6];
+    if(!a||!b||!transfer||!join||!iterator||transfer.opcode!==Opcode.JUMP||transfer.jumpTarget!==join.pc||
+       pinned(transfer)||join.opcode!==Opcode.LOADNIL||join.a!==b[0]!.a+2||
+       iterator.opcode!==Opcode.FORGPREP||iterator.a!==b[0]!.a||
+       !a.every((i,j)=>i.rawWord===b[j]!.rawWord&&i.aux===b[j]!.aux))continue;
+    const step=ops.find(i=>i.pc>iterator.pc&&i.opcode===Opcode.FORNLOOP&&i.a===prep.a&&
+      i.jumpTarget===guard.jumpTarget&&i.pc+i.width===prep.jumpTarget);
+    if(!step||pinned(step))continue;
+    const offset=guard.jumpTarget-guard.pc-1;
+    if(offset<0||offset>32767)continue;
+    const code=proto.code.slice();
+    code[guard.pc]=encodeAd(Opcode.JUMP,0,offset);
+    const instructions=decodeCodeStream(code,proto.constants.length);
+    for(const [i,op] of instructions.entries())op.originalPc=ops[i]!.originalPc??op.pc;
+    return {...proto,code,instructions};
+  }
+  return proto;
+}

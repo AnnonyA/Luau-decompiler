@@ -1,4 +1,4 @@
-import { sharePeeledTableTripEntry } from "./PeeledTableTripEntry.js";
+import { shareCopiedListTripEntry, sharePeeledTableTripEntry } from "./PeeledTableTripEntry.js";
 import { retainProvenNumericSkip } from "./ZeroTripNumericEntry.js";
 import { shareMirroredLengthLatch } from "./MirroredLengthLatch.js";
 import { sharePeeledNumericTripEntry } from "./PeeledNumericTripEntry.js";
@@ -32,6 +32,7 @@ function jump(op: Opcode, from: number, to: number): number | undefined {
  * body dominates the remaining cycle. Effects in the body are never copied. */
 export function splitLoopEntryGuards(proto: Prototype): Prototype {
   proto = sharePeeledTableTripEntry(proto);
+  proto = shareCopiedListTripEntry(proto);
   proto = retainProvenNumericSkip(proto);
   proto = shareMirroredLengthLatch(proto);
   proto = shareEquivalentLengthEntry(proto);
