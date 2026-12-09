@@ -63,7 +63,10 @@ export function decodeBytecode(input: Uint8Array | ArrayBuffer, options: DecodeO
 
   // Large homogeneous number pools use a compact, separately bounded
   // representation. An explicitly supplied constant count remains a hard cap.
-  const numericPoolBudget = { remaining: options.limits?.maxConstantsPerPrototype === undefined ? 1 << 20 : 0 };
+  const numericPoolBudget: PackedNumericBudget = {
+    remaining: options.limits?.maxConstantsPerPrototype === undefined ? PACKED_NUMERIC_BYTES : 0,
+    entries: PACKED_NUMERIC_BYTES / Int32Array.BYTES_PER_ELEMENT,
+  };
   // Track retained over-cap raw code module-wide. The old PC Set was
   // transient (one prototype at a time), so credit only the largest
   // validation-index saving, never the sum of savings across prototypes.
@@ -160,7 +163,7 @@ function readPrototype(
   strings: string[],
   limits: SafetyLimits,
   encoding: OpcodeEncodingState,
-  numericPoolBudget: { remaining: number },
+  numericPoolBudget: PackedNumericBudget,
   auxStorageBudget: { used: number; transientCredit: number } | undefined,
 ): Prototype {
   let protoSize = 0;
@@ -333,14 +336,19 @@ function countFramedOperations(
   return pc === words ? instructions : undefined;
 }
 
+const PACKED_NUMERIC_BYTES = 1 << 20;
+type PackedNumericBudget = { remaining: number; entries: number };
+
 /** Check the entire fixed-width layout before allocating. Never admit
  * oversized mixed pools, template payloads, or a cross-prototype read. */
 function readPackedNumericPool(
-  reader: BytecodeReader, count: number, protoEnd: number, budget: { remaining: number },
+  reader: BytecodeReader, count: number, protoEnd: number, budget: PackedNumericBudget,
 ): LuauConstant[] | undefined {
   const wire = count * 9, start = reader.offset;
   let stored = count * Float64Array.BYTES_PER_ELEMENT;
-  if (count * Int32Array.BYTES_PER_ELEMENT > budget.remaining ||
+  // Preserve the old aggregate entry ceiling even for more compact values.
+  if (count > budget.entries ||
+      count * Int16Array.BYTES_PER_ELEMENT > budget.remaining ||
       wire > reader.remaining || start + wire > protoEnd) return;
   const bytes = reader.bytes;
   for (let i = 0; i < count; i++) {
@@ -364,37 +372,44 @@ function readPackedNumericPool(
     for (let i = 0; i < count; i++) {
       if (!isNarrow(wireNumber(i))) {
         stored += spillBytes;
-        if (stored > budget.remaining) return;
+        if (stored > budget.remaining) break;
         spillCount++;
       }
     }
-    const narrow = new Int32Array(count);
-    const spillIndices = new Uint32Array(spillCount);
-    const spill = new Float64Array(spillCount);
-    let next = 0;
-    for (let i = 0; i < count; i++) {
-      const n = wireNumber(i);
-      if (isNarrow(n)) narrow[i] = n;
-      else {
-        narrow[i] = spillMarker;
-        spillIndices[next] = i;
-        spill[next++] = n;
+    if (stored > budget.remaining) {
+      const packed = packNumericLanes(view, count, budget.remaining);
+      if (!packed) return;
+      ({ stored, readNumber } = packed);
+    } else {
+      const narrow = new Int32Array(count);
+      const spillIndices = new Uint32Array(spillCount);
+      const spill = new Float64Array(spillCount);
+      let next = 0;
+      for (let i = 0; i < count; i++) {
+        const n = wireNumber(i);
+        if (isNarrow(n)) narrow[i] = n;
+        else {
+          narrow[i] = spillMarker;
+          spillIndices[next] = i;
+          spill[next++] = n;
+        }
       }
+      readNumber = i => {
+        const n = narrow[i]!;
+        if (n !== spillMarker) return n;
+        let lo = 0, hi = spillCount;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (spillIndices[mid]! < i) lo = mid + 1;
+          else hi = mid;
+        }
+        return spill[lo]!;
+      };
     }
-    readNumber = i => {
-      const n = narrow[i]!;
-      if (n !== spillMarker) return n;
-      let lo = 0, hi = spillCount;
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1;
-        if (spillIndices[mid]! < i) lo = mid + 1;
-        else hi = mid;
-      }
-      return spill[lo]!;
-    };
   }
   reader.skipTo(start + wire);
   budget.remaining -= stored;
+  budget.entries -= count;
   // The engine's consumers retain indexed access and the ordinary array
   // iteration protocol without retaining a boxed object for each entry.
   const target = new Array<LuauConstant>(count);
@@ -422,6 +437,74 @@ function readPackedNumericPool(
     deleteProperty: () => false,
     preventExtensions: () => false,
   });
+}
+
+/** Fallback for pools whose exact values need fewer bytes than int32+spill.
+ * The first pass sizes all backing buffers; no candidate is allocated until
+ * its complete retained cost is known. Three ranks every 32 entries bound
+ * indexed reads to at most 31 preceding tags. The fourth rank is implied. */
+function packNumericLanes(view: DataView, count: number, budget: number):
+  { stored: number; readNumber: (index: number) => number } | undefined {
+  const width = [2, 3, 4, 8] as const;
+  const laneFor = (value: number) => {
+    if (!Object.is(value | 0, value)) return 3;
+    if (value >= -0x8000 && value <= 0x7fff) return 0;
+    return value >= -0x800000 && value <= 0x7fffff ? 1 : 2;
+  };
+  const tagSize = Math.ceil(count / 4);
+  const rankSize = Math.ceil(count / 32) * 3;
+  let stored = tagSize + rankSize * Uint32Array.BYTES_PER_ELEMENT;
+  const counts = [0, 0, 0, 0];
+  for (let i = 0; i < count; i++) {
+    const lane = laneFor(view.getFloat64(i * 9 + 1, true));
+    stored += width[lane];
+    if (stored > budget) return;
+    counts[lane]!++;
+  }
+
+  const tags = new Uint8Array(tagSize);
+  const ranks = new Uint32Array(rankSize);
+  const i16 = new Int16Array(counts[0]!);
+  const i24 = new Uint8Array(counts[1]! * 3);
+  const i32 = new Int32Array(counts[2]!);
+  const f64 = new DataView(new ArrayBuffer(counts[3]! * 8));
+  const positions = [0, 0, 0, 0];
+  for (let i = 0; i < count; i++) {
+    if ((i & 31) === 0) {
+      const rank = (i >>> 5) * 3;
+      for (let lane = 0; lane < 3; lane++) ranks[rank + lane] = positions[lane]!;
+    }
+    const offset = i * 9 + 1;
+    const value = view.getFloat64(offset, true);
+    const lane = laneFor(value);
+    tags[i >>> 2] = tags[i >>> 2]! | (lane << ((i & 3) * 2));
+    const j = positions[lane]!++;
+    if (lane === 0) i16[j] = value;
+    else if (lane === 1) {
+      i24[3 * j] = value & 0xff;
+      i24[3 * j + 1] = (value >>> 8) & 0xff;
+      i24[3 * j + 2] = (value >>> 16) & 0xff;
+    } else if (lane === 2) i32[j] = value;
+    else {
+      // Copy wire bits directly, including any NaN payload and signed zero.
+      f64.setUint32(8 * j, view.getUint32(offset, true), true);
+      f64.setUint32(8 * j + 4, view.getUint32(offset + 4, true), true);
+    }
+  }
+  const tagAt = (i: number) => (tags[i >>> 2]! >>> ((i & 3) * 2)) & 3;
+  return { stored, readNumber(i) {
+    const lane = tagAt(i);
+    const start = i & ~31;
+    const rank = (i >>> 5) * 3;
+    let j = lane === 3 ? start - ranks[rank]! - ranks[rank + 1]! - ranks[rank + 2]! : ranks[rank + lane]!;
+    for (let k = start; k < i; k++) if (tagAt(k) === lane) j++;
+    switch (lane) {
+      case 0: return i16[j]!;
+      case 1: return (i24[3 * j]! << 8 | i24[3 * j + 1]! << 16 | i24[3 * j + 2]! << 24) >> 8;
+      case 2: return i32[j]!;
+      default: return f64.getFloat64(8 * j, true);
+    }
+  }};
 }
 
 function readConstant(reader: BytecodeReader, strings: string[], prior: LuauConstant[], limits: SafetyLimits): LuauConstant {

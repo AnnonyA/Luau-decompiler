@@ -76,6 +76,52 @@ describe("packed large numeric constant pools", () => {
     expect(pool.at(-1)).toEqual({kind:"number",value:159_957});
   });
 
+  it("reads indexed exact values from all four lanes without retaining the input", () => {
+    const boundary = [-0x800001, -0x800000, -32769, -32768, 32767, 32768,
+      0x7fffff, 0x800000, -0x80000000, 0x7fffffff, -0, Number.MIN_VALUE, Math.PI, Infinity, -Infinity, -NaN];
+    // Mostly int24 values plus roughly 8,900 full-width numbers. The
+    // int32+spill representation cannot fit that mix in 1 MiB.
+    const values: WrittenConstant[] = Array.from({length:249_001}, (_, i) =>
+      ({ kind:"number", value:i%28 === 0 ? i+0.125 : -400_000+i }));
+    for (const [i,value] of boundary.entries()) {
+      values[30 + i*31] = {kind:"number",value};
+      values[values.length-1-i] = {kind:"number",value};
+    }
+    // Put both signed lane seams on each side of a rank-block boundary.
+    for (const [i,value] of [-0x800000, -32769, -32768, 32768, 0x7fffff, 0x800000].entries()) {
+      values[61 + i] = {kind:"number",value};
+    }
+    const bytecode = chunk(frame(values, [abc(Opcode.LOADKX,0), values.length-1, abc(Opcode.RETURN,0,2)]));
+    const decoded = decodeBytecode(bytecode).module.prototypes[0]!.constants;
+    expect(decompile(bytecode)).toMatchObject({ok:true,source:"return -8388609\n"});
+    bytecode.fill(0);
+    const firstDifference = values.findIndex((expected,i) => {
+      const got = decoded[i];
+      return expected.kind !== "number" || got?.kind !== "number" || !Object.is(got.value, expected.value);
+    });
+    expect(firstDifference).toBe(-1);
+    expect(() => decodeBytecode(chunk(frame(values,[ret()])), {
+      limits:{maxConstantsPerPrototype:100_000},
+    })).toThrow(/constant count 249001 exceeds limit 100000/);
+  });
+
+  it("charges compact lanes against the shared byte budget", () => {
+    const numbers = (count:number, valueAt:(i:number)=>number): WrittenConstant[] =>
+      Array.from({length:count}, (_, i) => ({kind:"number",value:valueAt(i)}));
+    const first = frame(numbers(138_000,i => i < 1_000 ? i+0.25 : i),[ret()]);
+    const fits = frame(numbers(122_000,i => i+90_000),[ret()]);
+    expect(decodeBytecode(chunk(first,fits)).module.prototypes[1]?.constants.at(-1))
+      .toEqual({kind:"number",value:211_999});
+    // This pool fits the remaining 484,576 bytes on payload alone (442,000)
+    // and the combined count is legal. Tags and rank tables push it over.
+    const tooManyBytes = frame(numbers(124_000,i => i < 14_000 ? i+0.25 : i+90_000),[ret()]);
+    expect(() => decodeBytecode(chunk(first,tooManyBytes)))
+      .toThrow(/constant count 124000 exceeds limit 100000/);
+    const tooManyEntries = frame(numbers(130_000,i => i%32768),[ret()]);
+    expect(() => decodeBytecode(chunk(first,tooManyEntries)))
+      .toThrow(/constant count 130000 exceeds limit 100000/);
+  });
+
   it("does not relax an explicit entry count", () => {
     const input = chunk(frame(pool(), [ret()]));
     expect(() => decodeBytecode(input, {limits:{maxConstantsPerPrototype:100_000}}))
