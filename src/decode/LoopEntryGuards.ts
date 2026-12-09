@@ -1,3 +1,5 @@
+import { shareMirroredFixedCallGuard } from "./MirroredFixedCallGuard.js";
+import { shareKnownNumericPretest } from "./KnownNumericPretest.js";
 import { shareMirroredNilCounterEntry } from "./MirroredNilCounterEntries.js";
 import { shareEquivalentCapturedRepeatEntry, shareEquivalentScalarLoopEntries } from "./EquivalentCapturedRepeatEntries.js";
 import { buildControlFlowGraph } from "../cfg/ControlFlowGraph.js";
@@ -22,6 +24,8 @@ function jump(op: Opcode, from: number, to: number): number | undefined {
  * its latch test. Split off just the initial test on the checked edge, so the
  * body dominates the remaining cycle. Effects in the body are never copied. */
 export function splitLoopEntryGuards(proto: Prototype): Prototype {
+  proto = shareMirroredFixedCallGuard(proto);
+  proto = shareKnownNumericPretest(proto);
   return splitLoopEntryGuardsImpl(shareEquivalentScalarLoopEntries(shareEquivalentCapturedRepeatEntry(shareMirroredNilCounterEntry(proto))),true);
 }
 
