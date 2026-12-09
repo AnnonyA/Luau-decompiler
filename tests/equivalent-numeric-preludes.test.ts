@@ -76,3 +76,24 @@ it.each(["same numeric condition", "different threshold", "extra poll", "possibl
     expect(output.instructions.find(i=>i.pc===4)?.jumpTarget).toBe(11);
     expect(output.instructions.find(i=>i.pc===19)?.jumpTarget).toBe(11);
   });
+
+it.each(["same repeat prelude", "different length operand", "extra poll in body", "scratch returned"] as const)(
+  "checks repeat entry effects while leaving the native poll in place (%s)", variant=>{
+    const n=Opcode, observed=variant==="scratch returned";
+    const {module}=decode(proto({numParams:1,maxStackSize:9,instructions:[
+      ad(n.LOADN,1,0),ad(n.JUMPIFNOT,0,6), // 1 -> 8
+      ad(n.LOADN,3,1),abc(n.ADD,1,1,3),abc(n.LENGTH,6,2,0),ad(n.LOADN,7,1),
+      variant==="extra poll in body"?encodeE(n.JUMPX,7):ad(n.JUMP,0,7),abc(n.NOP,0,0,0),
+      ad(n.LOADN,3,1),abc(n.ADD,1,1,3),abc(n.LENGTH,6,variant==="different length operand"?0:2,0),ad(n.LOADN,7,2),
+      ad(n.JUMP,0,1),abc(n.NOP,0,0,0), // 12 -> 14
+      observed?abc(n.MOVE,8,7,0):abc(n.MOVE,7,6,0),
+      ad(n.LOADN,4,3),ad(n.JUMPIFLE,4,2),1,ad(n.JUMPBACK,0,-11),abc(n.RETURN,observed?8:1,2,0),
+    ]}));
+    const input=module.prototypes[module.mainProtoId]!;
+    const output=joinEquivalentNumericPreludes(input);
+    if(variant!=="same repeat prelude"){expect(output).toBe(input);return;}
+    expect(output.instructions.find(i=>i.pc===1)?.opcode).toBe(n.JUMP);
+    expect(output.instructions.find(i=>i.pc===1)?.jumpTarget).toBe(8);
+    expect(output.instructions.find(i=>i.pc===18)?.opcode).toBe(n.JUMPBACK);
+    expect(output.instructions.find(i=>i.pc===18)?.jumpTarget).toBe(8);
+  });

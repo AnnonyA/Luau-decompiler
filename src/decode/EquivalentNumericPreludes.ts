@@ -1,3 +1,4 @@
+import {findCyclicBlocks} from "../cfg/Cycles.js";
 import {computePostDominators} from "../cfg/Dominators.js";
 import {buildControlFlowGraph} from "../cfg/ControlFlowGraph.js";
 import {decodeCodeStream,type DecodedInstruction} from "./DecodedInstruction.js";
@@ -23,9 +24,10 @@ const numericKey = (value:number) => "n:"+(Object.is(value,-0)?"-0":String(value
 export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
  const ops=proto.instructions;
  if(proto.locals.length||proto.feedback.length||ops.length>2000||
-    !ops.some((i,n)=>i.opcode===Opcode.FORNPREP&&ops[n+1]&&truthJump(ops[n+1]!)))return proto;
+    !ops.some((i,n)=>i.opcode===Opcode.JUMPBACK||(i.opcode===Opcode.FORNPREP&&ops[n+1]&&truthJump(ops[n+1]!))))return proto;
  const cfg=buildControlFlowGraph(proto);
  let postdom:ReturnType<typeof computePostDominators>|undefined;
+ let cyclic:ReadonlySet<number>|undefined;
  const byPc=new Map(ops.map((o,n)=>[o.pc,n]));
  const at=(pc:number|undefined)=>pc===undefined?undefined:ops[byPc.get(pc)??-1];
  const next=(i:DecodedInstruction)=>at(i.pc+i.width)?.pc;
@@ -37,7 +39,7 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
   if(covered(i)||(i.opcode!==Opcode.MOVE&&i.uses.some(r=>refs.has(r)))||i.defs.some(r=>refs.has(r)))return false;
   return truthJump(i)||i.opcode===Opcode.JUMPIFNOTLT||i.opcode===Opcode.JUMPX||i.opcode===Opcode.NOP||i.opcode===Opcode.JUMP||i.opcode===Opcode.MOVE||
    i.opcode===Opcode.LOADN||i.opcode===Opcode.LOADK||i.opcode===Opcode.LOADKX||
-   i.opcode===Opcode.SUBK||i.opcode===Opcode.GETTABLE||i.opcode===Opcode.GETTABLEN||i.opcode===Opcode.GETIMPORT;
+   i.opcode===Opcode.ADD||i.opcode===Opcode.LENGTH||i.opcode===Opcode.SUBK||i.opcode===Opcode.GETTABLE||i.opcode===Opcode.GETTABLEN||i.opcode===Opcode.GETIMPORT;
  };
  const bound=(pc:number,lower:number,limit:number)=>{
   const found=new Set<number>(), todo=[pc];
@@ -59,8 +61,8 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
   return "e:"+id;
  };
  const initial=Array.from({length:proto.maxStackSize},(_,i)=>"r:"+i);
- const explore=(start:number,lower:number,end:number,counter:number,guarded:boolean):Frontier[]|undefined=>{
-  const startRegs=initial.slice();startRegs[counter]="q:"+counter;
+ const explore=(start:number,lower:number,end:number,counter:number|undefined,guarded:boolean):Frontier[]|undefined=>{
+  const startRegs=initial.slice();if(counter!==undefined)startRegs[counter]="q:"+counter;
   const variants:Frontier[]=[];
   const work:[number,string[],string[],Map<string,boolean>,Set<number>][]=[[start,startRegs,[],new Map(),new Set()]];
   let budget=guarded?512:144;
@@ -106,11 +108,11 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
     if(o.constantIndex===undefined||o.aux===undefined||proto.constants[o.constantIndex]?.kind!=="import")return;
     effects=[...trace,JSON.stringify([o.opcode,o.constantIndex,o.aux])];
     regs[o.a]=effectName(effects);
-   } else if(o.opcode===Opcode.SUBK||o.opcode===Opcode.GETTABLE||o.opcode===Opcode.GETTABLEN){
+   } else if(o.opcode===Opcode.ADD||o.opcode===Opcode.LENGTH||o.opcode===Opcode.SUBK||o.opcode===Opcode.GETTABLE||o.opcode===Opcode.GETTABLEN){
     const k=proto.constants[o.c];
     if(o.opcode===Opcode.SUBK&&(k?.kind!=="number"||!Number.isFinite(k.value)))return;
     const operand=o.opcode===Opcode.SUBK?numericKey(k?.kind==="number"?k.value:NaN):
-     o.opcode===Opcode.GETTABLEN?"field:"+(o.c+1):regs[o.c];
+     o.opcode===Opcode.GETTABLEN?"field:"+(o.c+1):o.opcode===Opcode.LENGTH?"none":regs[o.c];
     effects=[...trace,JSON.stringify([o.opcode,regs[o.b],operand])];
     regs[o.a]=effectName(effects);
    }
@@ -196,16 +198,22 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
  };
  let code:Uint32Array|undefined;
  findPrep: for(const [n,prep] of ops.entries()){
-  const test=ops[n+1];
-  if(prep.opcode!==Opcode.FORNPREP||!test||!truthJump(test)||covered(test)||refs.has(test.a))continue;
+  const numeric=prep.opcode===Opcode.FORNPREP;
+  const test=numeric?ops[n+1]:prep;
+  if(!test||!truthJump(test)||covered(test)||refs.has(test.a))continue;
   const entry=cfg.blocks[cfg.blockOfPc.get(test.pc)??-1];
-  if(!entry||entry.unreachable||entry.instructions.length!==1||entry.predecessors.length!==1||
-     cfg.blocks[entry.predecessors[0]!]!.instructions.at(-1)!==prep)continue;
+  if(!entry||entry.unreachable||entry.instructions.at(-1)!==test)continue;
+  if(numeric&&(entry.instructions.length!==1||entry.predecessors.length!==1||
+     cfg.blocks[entry.predecessors[0]!]!.instructions.at(-1)!==prep))continue;
   const a=next(test),b=test.jumpTarget;
   if(a===undefined||b===undefined||a===b||b<=test.pc)continue;
-  const latches=ops.slice(n+2,n+180).filter(i=>i.opcode===Opcode.FORNLOOP&&i.a===prep.a&&
+  const latches=ops.slice(n+1,n+180).filter(i=>(numeric?i.opcode===Opcode.FORNLOOP&&i.a===prep.a:i.opcode===Opcode.JUMPBACK)&&
    (i.jumpTarget===a||i.jumpTarget===b)&&!cfg.blocks[cfg.blockOfPc.get(i.pc)??-1]?.unreachable);
   if(latches.length!==1)continue;
+  if(!numeric){
+   cyclic??=findCyclicBlocks(cfg);
+   if(cyclic.has(entry.id))continue;
+  }
   const latch=latches[0]!, target=latch.jumpTarget!, limit=latch.pc+1;
   const lower=Math.min(a,b);
   const x=bound(a,lower,limit),y=bound(b,lower,limit);
@@ -218,7 +226,7 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
   }).slice(0,4);
   for(const frontier of frontiers){
    const guarded=[...x,...y].some(pc=>pc<frontier&&at(pc)?.opcode===Opcode.JUMPIFNOTLT);
-   const one=explore(a,lower,frontier,prep.a+2,guarded),two=explore(b,lower,frontier,prep.a+2,guarded);
+   const one=explore(a,lower,frontier,numeric?prep.a+2:undefined,guarded),two=explore(b,lower,frontier,numeric?prep.a+2:undefined,guarded);
    if(!one||!two)continue;
    const compatible=(left:Frontier,right:Frontier)=>[...left.truth].every(([k,v])=>!right.truth.has(k)||right.truth.get(k)===v);
    const match=(left:Frontier,right:Frontier)=>left.trace.length===right.trace.length&&
