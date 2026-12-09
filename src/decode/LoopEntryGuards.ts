@@ -167,17 +167,42 @@ function joinMirroredRepeatEntry(proto:Prototype,cfg:ReturnType<typeof buildCont
       return !b.unreachable&&poll?.opcode===Opcode.JUMPBACK&&b.branch!==undefined&&inside.has(b.branch)
         ? [cfg.blocks[b.branch]!.startPc] : [];
     });
+    const plain=entries.length===0;
+    if(plain){
+      // A laid-out repeat can use an ordinary adapter rather than a
+      // JUMPBACK. Accept the unique backward bridge owned by a real
+      // length-based terminating latch, not an arbitrary internal jump.
+      for(const id of component){
+        const bridge=cfg.blocks[id]!;
+        const go=bridge.instructions.length===1?bridge.instructions[0]:undefined;
+        const pred=bridge.predecessors.length===1?cfg.blocks[bridge.predecessors[0]!]:undefined;
+        const test=pred?.instructions.at(-1), len=pred?.instructions.at(-2);
+        if(go?.opcode===Opcode.JUMP&&go.jumpTarget!==undefined&&go.jumpTarget<go.pc&&
+           bridge.branch!==undefined&&inside.has(bridge.branch)&&pred&&inside.has(pred.id)&&
+           pred.successors.length===2&&pred.successors.some(s=>!inside.has(s))&&
+           (test?.opcode===Opcode.JUMPIFLE||test?.opcode===Opcode.JUMPIFNOTLE)&&
+           len?.opcode===Opcode.LENGTH&&(test.a===len.a||test.aux===len.a)&&!protectedPcs.has(go.pc)) {
+          entries.push(cfg.blocks[bridge.branch]!.startPc);
+        }
+      }
+    }
     if(entries.length!==1)continue;
     const head=entries[0]!;
     const header=cfg.blocks[cfg.blockOfPc.get(head)??-1];
     if(!header)continue;
-    for(const pred of header.predecessors){
-      if(inside.has(pred)||cfg.blocks[pred]!.unreachable)continue;
-      const choose=cfg.blocks[pred]!.instructions.at(-1);
+    const entryIndex=ops.indexOf(header.instructions[0]!);
+    const choosers=plain?ops.slice(Math.max(0,entryIndex-32),entryIndex):header.predecessors.flatMap(pred=>{
+      const b=cfg.blocks[pred]!;
+      if(inside.has(pred)||b.unreachable)return [];
+      const i=b.instructions.at(-1);return i?[i]:[];
+    });
+    for(const choose of choosers){
       if(!choose||choose.opcode!==Opcode.JUMPIF&&choose.opcode!==Opcode.JUMPIFNOT)continue;
       const home=cfg.blockOfPc.get(choose.pc), branch=choose.jumpTarget, fall=choose.pc+choose.width;
-      if(home===undefined||inside.has(home)||protectedPcs.has(choose.pc)||branch===undefined||
-         branch!==head&&fall!==head||branch===fall||branch<=choose.pc||Math.abs(branch-fall)>100)continue;
+      if(home===undefined||inside.has(home)||cfg.blocks[home]?.unreachable||
+         cfg.blocks[home]?.instructions.at(-1)!==choose||
+         protectedPcs.has(choose.pc)||branch===undefined||
+         !plain&&branch!==head&&fall!==head||branch===fall||branch<=choose.pc||Math.abs(branch-fall)>100)continue;
       const trim=(start:number)=>{
         let pc=start;
         for(let n=0;n<5;n++){
@@ -218,7 +243,7 @@ function joinMirroredRepeatEntry(proto:Prototype,cfg:ReturnType<typeof buildCont
         active.delete(key);
         return result;
       };
-      if(!equivalent(fall,branch)||!common)continue;
+      if(!(plain?equivalent(fall,head)&&equivalent(branch,head):equivalent(fall,branch))||!common)continue;
       const word=jump(Opcode.JUMP,choose.pc,head);
       if(word===undefined)continue;
       const code=proto.code.slice();code[choose.pc]=word;
