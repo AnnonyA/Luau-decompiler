@@ -5093,7 +5093,8 @@ function isInert(opcode: Opcode): boolean {
 // additional predecessors become executable; unknown branches retain both arms.
 function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>, retainNumericJoin = false,
   freshTableTruth = false, numericTruthQueries?: Map<number, number>): Map<number, Facts> {
-  const insns = proto.instructions, byPc = new Map(insns.map((insn, index) => [insn.pc, index]));
+  const insns = proto.instructions, byPc = new Map<number, number>();
+  for (let i = 0; i < insns.length; i++) byPc.set(insns[i]!.pc, i);
   // An immediately consumed empty allocation has no alias, keys, or
   // metatable. Follow only a unique, ordinary incoming path through
   // layout adapters; no operation may publish or populate the table.
@@ -5172,7 +5173,9 @@ function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>, re
       }
       const previous = incoming.get(target);
       let changed = previous === undefined;
-      if (previous === undefined) incoming.set(target, new Map(edgeState));
+      // With a single successor this freshly constructed map has no other
+      // owner. A join may mutate it later, so multiple edges still copy.
+      if (previous === undefined) incoming.set(target, edges.length === 1 ? edgeState : new Map(edgeState));
       else for (const [register, value] of previous) {
         const incomingValue=edgeState.get(register);
         if (incomingValue!==undefined && same(value,incomingValue)) continue;
@@ -5185,6 +5188,79 @@ function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>, re
     }
   }
   return budget < 0 ? new Map() : incoming;
+}
+
+/** A large, strictly linear fixed-arity packet has one incoming state per
+ * instruction and no merge. Consume facts at the use site, then solve the
+ * same dead-result transfer once backwards instead of building two worklists. */
+function linearDeadResults(proto: Prototype): { dead: Set<number>; instructions: DecodedInstruction[] } | undefined {
+  const ops = proto.instructions;
+  if (ops.length < 1024 || ops.at(-1)?.opcode !== Opcode.RETURN) return;
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i]!;
+    if (op.jumpTarget !== undefined) return;
+    switch (op.opcode) {
+      case Opcode.RETURN: if (i !== ops.length - 1 || op.b === 0) return; break;
+      case Opcode.CALL: if (op.b === 0 || op.c === 0) return; break;
+      case Opcode.SETLIST: if (op.c === 0) return; break;
+      case Opcode.LOADB: if (op.c !== 0) return; break;
+      case Opcode.NOP: case Opcode.MOVE: case Opcode.LOADNIL: case Opcode.LOADN:
+      case Opcode.LOADK: case Opcode.LOADKX: case Opcode.MINUS: case Opcode.ADD:
+      case Opcode.SUB: case Opcode.MUL: case Opcode.DIV: case Opcode.MOD:
+      case Opcode.NEWTABLE: case Opcode.GETTABLE:
+        break;
+      default: return;
+    }
+  }
+  // The allowlist cannot capture a register or consume an open result.
+  const facts: Facts = new Map(), captured = new Set<number>();
+  const pure = new Uint8Array(ops.length), instructions = [...ops];
+  const debugByRegister = new Map<number, Prototype["locals"][number][]>();
+  for (const local of proto.locals) {
+    const intervals = debugByRegister.get(local.register) ?? [];
+    intervals.push(local);
+    debugByRegister.set(local.register, intervals);
+  }
+  const debugVisible = (register: number, pc: number): boolean =>
+    debugByRegister.get(register)?.some(local => local.startPc <= pc && pc <= local.endPc) ?? false;
+  const int = (value: Known | undefined): value is number =>
+    typeof value === "number" && Number.isSafeInteger(value) && !Object.is(value, -0);
+  for (let i = 0; i < ops.length; i++) {
+    let op = ops[i]!;
+    let folded: number | undefined;
+    if (op.opcode === Opcode.MINUS || op.opcode === Opcode.ADD || op.opcode === Opcode.SUB || op.opcode === Opcode.MOD) {
+      const lhs = facts.get(op.b), rhs = facts.get(op.c);
+      if (int(lhs)) {
+        if (op.opcode === Opcode.MINUS && lhs !== 0) folded = -lhs;
+        else if (int(rhs)) {
+          if (op.opcode === Opcode.ADD) folded = lhs + rhs;
+          if (op.opcode === Opcode.SUB) folded = lhs - rhs;
+          // Exact nonnegative integer remainder only.
+          if (op.opcode === Opcode.MOD && lhs >= 0 && lhs <= 0x7fffffff && rhs > 0 && rhs <= 0x7fffffff) {
+            folded = lhs % rhs;
+          }
+        }
+      }
+    }
+    if (int(folded) && folded >= -32768 && folded <= 32767 &&
+        !debugVisible(op.a, op.pc) && !op.uses.some(register => debugVisible(register, op.pc))) {
+      // LOADN and these arithmetic instructions are one word.
+      op = { ...op, opcode: Opcode.LOADN, mnemonic: "LOADN", rawWord: encodeAd(Opcode.LOADN, op.a, folded),
+        d: folded, uses: [] };
+      instructions[i] = op;
+    }
+    if (op.defs.length === 1 &&
+        (op.opcode === Opcode.MOVE || resultOf(op, facts, proto) !== unknown)) pure[i] = 1;
+    transfer(op, facts, proto, captured);
+  }
+  const live = new Set<number>(), dead = new Set<number>();
+  for (let i = ops.length - 1; i >= 0; i--) {
+    const op = instructions[i]!;
+    if (pure[i] && !live.has(op.a)) { dead.add(op.pc); continue; }
+    for (const reg of op.defs) live.delete(reg);
+    for (const reg of op.uses) live.add(reg);
+  }
+  return { dead, instructions };
 }
 
 /** Remove only dead register computations proved free of heap/frame effects.
@@ -5384,7 +5460,8 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
       }
     }
   }
-  const facts = allocationSuffixesOnly ? undefined : constantsAt(proto, joinedDivisions);
+  const linearDead = allocationSuffixesOnly ? undefined : linearDeadResults(proto);
+  const facts = allocationSuffixesOnly || linearDead !== undefined ? undefined : constantsAt(proto, joinedDivisions);
   if (facts?.size === 0) return proto;
   const original = proto.instructions;
   let numericFacts: Map<number,Facts>|undefined;
@@ -5407,7 +5484,7 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
   // Keep the prep (including its zero-trip exit and conversion errors).
   let directTargets: Set<number> | undefined;
   let pcToIndex: Map<number, number> | undefined;
-  const rewritten = facts === undefined ? [...original] : original.map((insn, at) => {
+  const rewritten = linearDead?.instructions ?? (facts === undefined ? [...original] : original.map((insn, at) => {
     let decision = branchOf(insn,facts.get(insn.pc)??new Map(),proto);
     const prep = original[at - 1];
     if (decision === undefined && !proto.locals.length && !proto.feedback.length &&
@@ -5467,8 +5544,8 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
       return { ...insn, opcode: Opcode.MOVE, rawWord: encodeAbc(Opcode.MOVE, insn.a, insn.b, 0) };
     }
     return insn;
-  });
-  const dead = facts === undefined ? new Set<number>() : deadResults(proto, rewritten, facts, joinedDivisions);
+  }));
+  const dead = linearDead?.dead ?? (facts === undefined ? new Set<number>() : deadResults(proto, rewritten, facts, joinedDivisions));
   for (let index = 0; index < rewritten.length; index++) {
     const insn = rewritten[index]!;
     if (dead.has(insn.pc)) rewritten[index] = { ...insn, opcode: Opcode.NOP, rawWord: 0, width: 1, aux: undefined,

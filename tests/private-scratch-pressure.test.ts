@@ -66,3 +66,40 @@ print(value, public, made, seen, shortSeen)
 it("keeps low-pressure frames as ordinary locals",()=>{
   expect(analyzeBindings(sample(20).body).bindings.some(b=>/^luvexScratch/.test(b.name))).toBe(false);
 });
+
+it("releases closed numeric staging locals in a wide constructor without moving observable reads",()=>{
+  const constant=(n:number,depth:number):Expression=>depth===0?lit(n):{
+    kind:"binary",op:"+",left:constant(n,depth-1),right:constant(0,depth-1),
+  };
+  const count=4_100;
+  const statements:Statement[]=[local("observable",call("produce")),
+    {kind:"function-decl",local:true,name:"captured",params:[],isVararg:false,
+      body:block([{kind:"return",values:[ident("observable")]}])},
+  ];
+  for(let i=1;i<=count;i++)statements.push(local("entry"+i,constant(i,6)));
+  statements.push(effect("mark"),{kind:"return",values:[
+    {kind:"table",fields:Array.from({length:count},(_,i)=>({value:ident("entry"+(i+1))}))},
+    call("captured"),call("tail"),
+  ]});
+  const result=boundLocalLifetimes(chunk(statements),{foldSingleUseTemps:false});
+  const bindings=analyzeBindings(result.body).bindings;
+  expect(bindings.some(b=>/^entry\d+$/.test(b.name))).toBe(false);
+  expect(bindings.find(b=>b.name==="observable")).toMatchObject({captured:true});
+  const vm=process.env.LUVEX_NATIVE_LUAU;if(!vm)return;
+  const d=mkdtempSync(join(tmpdir(),"luvex-wide-constants-"));
+  try{
+    const file=join(d,"run.luau");
+    writeFileSync(file,`
+local seen={}
+local function produce() table.insert(seen,"produce"); return "retained", "discarded" end
+local function mark() table.insert(seen,"mark") end
+local function tail() table.insert(seen,"tail"); return "first", "second" end
+local rows,held,a,b=(function()
+${printLuau(result)}
+end)()
+assert(#rows==${count} and rows[1]==1 and rows[${count}]==${count})
+print(held,a,b,table.concat(seen,","))
+`);
+    expect(execFileSync(vm,[file],{encoding:"utf8",timeout:5000})).toBe("retained\tfirst\tsecond\tproduce,mark,tail\n");
+  }finally{rmSync(d,{recursive:true,force:true});}
+});

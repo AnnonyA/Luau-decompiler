@@ -576,13 +576,13 @@ function releasePrivateLiteralRows(body:Block):void {
   });
 }
 
-function identifierOccurrences(body:Block):Map<object,number>|undefined {
+function identifierOccurrences(body:Block, closed?:ReadonlySet<object>):Map<object,number>|undefined {
   const visits=new Map<object,number>();
   const pending:unknown[]=[body];
   let budget=500_000;
   while(pending.length){
     const node=pending.pop();
-    if(!node||typeof node!=='object')continue;
+    if(!node||typeof node!=='object'||closed?.has(node))continue;
     if(--budget<0)return;
     if((node as {kind?:string}).kind==='identifier')visits.set(node,(visits.get(node)??0)+1);
     // Walk each edge. Shared parents can use the same identifier node at
@@ -602,17 +602,27 @@ function releaseClosedIntegerLocals(body: Block):void {
   if(pressure<=190)return;
   const replacements=new Map<object,object>(), removed=new Set<Statement>();
   const {bindings}=analyzeBindings(body);
-  // A shared identifier node may occur at multiple resolutions. Reject all
-  // substitutions involving that node, even when one binding is eligible.
-  const visits=identifierOccurrences(body);
-  if(!visits)return;
+  const closed=new Set<Expression>();
+  const candidates:{binding:LexicalBinding;declaration:Statement;value:number}[]=[];
   for(const binding of bindings){
     const declaration=binding.declaration;
     if(binding.scope!==body||declaration.kind!=='local'||declaration.names.length!==1||
        declaration.values.length!==1||declaration.types?.[0]!==undefined||
-       binding.captured||binding.writes.length||binding.reads.some(r=>r.declarationRoot||visits.get(r.node)!==1))continue;
-    const value=exactInteger(declaration.values[0]!,12);
+       binding.captured||binding.writes.length)continue;
+    const initializer=declaration.values[0]!;
+    const value=exactInteger(initializer,12);
     if(value===undefined)continue;
+    closed.add(initializer);
+    candidates.push({binding,declaration,value});
+  }
+  if(!candidates.length)return;
+  // A proved closed numeric expression contains no identifier occurrences.
+  // The same guard still counts the rest of the tree, including descendants
+  // in other scopes where a shared identifier could resolve differently.
+  const visits=identifierOccurrences(body,closed);
+  if(!visits)return;
+  for(const {binding,declaration,value} of candidates){
+    if(binding.reads.some(r=>r.declarationRoot||visits.get(r.node)!==1))continue;
     removed.add(declaration);
     for(const ref of binding.reads)replacements.set(ref.node,{kind:'literal',value});
   }

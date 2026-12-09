@@ -1,0 +1,27 @@
+{
+  "generator": "typed-v3",
+  "cases": 1,
+  "profiles": [
+    "O0g2+x6+o2"
+  ],
+  "totals": {
+    "luvex": {
+      "recompile_failed": 1
+    }
+  },
+  "by_profile": {
+    "luvex": {
+      "O0g2+x6+o2": 1
+    }
+  },
+  "failures": {
+    "luvex": [
+      {
+        "case": "bump",
+        "profile": "O0g2+x6+o2",
+        "kind": "recompile_failed",
+        "detail": "syntax error: 1346: Out of local registers when trying to allocate luvexValue198: exceeded limit 200"
+      }
+    ]
+  }
+}

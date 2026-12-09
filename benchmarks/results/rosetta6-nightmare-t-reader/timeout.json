@@ -1,0 +1,27 @@
+{
+  "generator": "typed-v3",
+  "cases": 1,
+  "profiles": [
+    "O0g2+x6+o2"
+  ],
+  "totals": {
+    "luvex": {
+      "decompile_failed": 1
+    }
+  },
+  "by_profile": {
+    "luvex": {
+      "O0g2+x6+o2": 1
+    }
+  },
+  "failures": {
+    "luvex": [
+      {
+        "case": "t",
+        "profile": "O0g2+x6+o2",
+        "kind": "decompile_failed",
+        "detail": "timeout"
+      }
+    ]
+  }
+}

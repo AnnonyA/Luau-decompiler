@@ -61,8 +61,18 @@ export function decodeBytecode(input: Uint8Array | ArrayBuffer, options: DecodeO
   const prototypes: Prototype[] = [];
   const encoding: OpcodeEncodingState = { value: options.opcodeEncoding ?? "auto" };
 
+  // Large homogeneous number pools use a compact, separately bounded
+  // representation. An explicitly supplied constant count remains a hard cap.
+  const numericPoolBudget = { remaining: options.limits?.maxConstantsPerPrototype === undefined ? 1 << 20 : 0 };
+  // Track retained over-cap raw code module-wide. The old PC Set was
+  // transient (one prototype at a time), so credit only the largest
+  // validation-index saving, never the sum of savings across prototypes.
+  // An explicit instruction limit keeps its raw-word meaning.
+  const auxStorageBudget = options.limits?.maxInstructionsPerPrototype === undefined
+    ? {used: 0, transientCredit: 0}
+    : undefined;
   for (let id = 0; id < protoCount; id++) {
-    prototypes.push(readPrototype(reader, id, version, typesVersion, strings, limits, encoding));
+    prototypes.push(readPrototype(reader, id, version, typesVersion, strings, limits, encoding, numericPoolBudget, auxStorageBudget));
   }
   if (encoding.value === "roblox") {
     profile.notes.push("Roblox opcode encoding was detected and normalized");
@@ -150,6 +160,8 @@ function readPrototype(
   strings: string[],
   limits: SafetyLimits,
   encoding: OpcodeEncodingState,
+  numericPoolBudget: { remaining: number },
+  auxStorageBudget: { used: number; transientCredit: number } | undefined,
 ): Prototype {
   let protoSize = 0;
   let protoStart = reader.offset;
@@ -176,17 +188,45 @@ function readPrototype(
     }
   }
 
-  const codeSize = reader.boundedVarint(limits.maxInstructionsPerPrototype, "instruction count");
+  const codeSize = reader.varint();
+  if (codeSize > limits.maxInstructionsPerPrototype) {
+    const maxOperations = limits.maxInstructionsPerPrototype;
+    const operations = auxStorageBudget && version >= 12 && encoding.value === "official"
+      ? countFramedOperations(reader, codeSize, protoStart + protoSize, maxOperations)
+      : undefined;
+    if (!auxStorageBudget || operations === undefined) {
+      throw new BytecodeError("limit", `instruction count ${codeSize} exceeds limit ${maxOperations}`, reader.offset);
+    }
+    const wordBytes = Uint32Array.BYTES_PER_ELEMENT;
+    const extra = (codeSize - maxOperations) * wordBytes;
+    // Account for the prior PC index at only one 32-bit unit per occupied
+    // slot (no Set/table overhead); charge the entire replacement bitmap.
+    const credit = Math.max(auxStorageBudget.transientCredit, operations * wordBytes - jumpBitmapBytes(codeSize));
+    if (auxStorageBudget.used + extra > 256 * 1024 + credit) {
+      throw new BytecodeError("limit", `instruction count ${codeSize} exceeds limit ${maxOperations}`, reader.offset);
+    }
+    auxStorageBudget.used += extra;
+    auxStorageBudget.transientCredit = credit;
+  }
   let code: Uint32Array = new Uint32Array(codeSize);
   for (let i = 0; i < codeSize; i++) {
     code[i] = reader.u32();
   }
   code = normalizeInstructionStream(code, id, encoding);
 
-  const constantCount = reader.boundedVarint(limits.maxConstantsPerPrototype, "constant count");
-  const constants: LuauConstant[] = [];
-  for (let i = 0; i < constantCount; i++) {
-    constants.push(readConstant(reader, strings, constants, limits));
+  const constantCount = reader.varint();
+  let constants: LuauConstant[];
+  if (constantCount > limits.maxConstantsPerPrototype) {
+    const packed = version >= 12 && readPackedNumericPool(reader, constantCount, protoStart + protoSize, numericPoolBudget);
+    if (!packed) {
+      throw new BytecodeError("limit", `constant count ${constantCount} exceeds limit ${limits.maxConstantsPerPrototype}`, reader.offset);
+    }
+    constants = packed;
+  } else {
+    constants = [];
+    for (let i = 0; i < constantCount; i++) {
+      constants.push(readConstant(reader, strings, constants, limits));
+    }
   }
 
   const childCount = reader.boundedVarint(limits.maxChildPrototypes, "child prototype count");
@@ -273,6 +313,115 @@ function readPrototype(
     feedback,
     cost,
   };
+}
+
+/** Count opcode boundaries in the encoded frame; raw AUX data never starts
+ * an instruction and may contain arbitrary low-byte values. The ordinary
+ * decoder still validates operands, references, and proto metadata. */
+function countFramedOperations(
+  reader: BytecodeReader, words: number, frameEnd: number, instructionsLimit: number,
+): number | undefined {
+  const start = reader.offset;
+  if (frameEnd > reader.bytes.length || start + words * Uint32Array.BYTES_PER_ELEMENT >= frameEnd) return;
+  let instructions = 0;
+  let pc = 0;
+  while (pc < words) {
+    const opcode = reader.bytes[start + pc * 4]!;
+    if (!opcodeDescriptor(opcode) || ++instructions > instructionsLimit) return;
+    pc += instructionWidth(opcode);
+  }
+  return pc === words ? instructions : undefined;
+}
+
+/** Check the entire fixed-width layout before allocating. Never admit
+ * oversized mixed pools, template payloads, or a cross-prototype read. */
+function readPackedNumericPool(
+  reader: BytecodeReader, count: number, protoEnd: number, budget: { remaining: number },
+): LuauConstant[] | undefined {
+  const wire = count * 9, start = reader.offset;
+  let stored = count * Float64Array.BYTES_PER_ELEMENT;
+  if (count * Int32Array.BYTES_PER_ELEMENT > budget.remaining ||
+      wire > reader.remaining || start + wire > protoEnd) return;
+  const bytes = reader.bytes;
+  for (let i = 0; i < count; i++) {
+    if (bytes[start + i * 9] !== ConstantTag.NUMBER) return;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset + start, wire);
+  const wireNumber = (i: number): number => view.getFloat64(i * 9 + 1, true);
+  let readNumber: (i: number) => number;
+  if (stored <= budget.remaining) {
+    const values = new Float64Array(count);
+    for (let i = 0; i < count; i++) values[i] = wireNumber(i);
+    readNumber = i => values[i]!;
+  } else {
+    // Try exact int32 storage plus a sorted spill for uncommon full-width
+    // values. Object.is deliberately excludes -0 from the int32 lane.
+    const spillMarker = -0x80000000;
+    const isNarrow = (n: number) => n !== spillMarker && Object.is(n | 0, n);
+    const spillBytes = Uint32Array.BYTES_PER_ELEMENT + Float64Array.BYTES_PER_ELEMENT;
+    stored = count * Int32Array.BYTES_PER_ELEMENT;
+    let spillCount = 0;
+    for (let i = 0; i < count; i++) {
+      if (!isNarrow(wireNumber(i))) {
+        stored += spillBytes;
+        if (stored > budget.remaining) return;
+        spillCount++;
+      }
+    }
+    const narrow = new Int32Array(count);
+    const spillIndices = new Uint32Array(spillCount);
+    const spill = new Float64Array(spillCount);
+    let next = 0;
+    for (let i = 0; i < count; i++) {
+      const n = wireNumber(i);
+      if (isNarrow(n)) narrow[i] = n;
+      else {
+        narrow[i] = spillMarker;
+        spillIndices[next] = i;
+        spill[next++] = n;
+      }
+    }
+    readNumber = i => {
+      const n = narrow[i]!;
+      if (n !== spillMarker) return n;
+      let lo = 0, hi = spillCount;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (spillIndices[mid]! < i) lo = mid + 1;
+        else hi = mid;
+      }
+      return spill[lo]!;
+    };
+  }
+  reader.skipTo(start + wire);
+  budget.remaining -= stored;
+  // The engine's consumers retain indexed access and the ordinary array
+  // iteration protocol without retaining a boxed object for each entry.
+  const target = new Array<LuauConstant>(count);
+  const index = (key: PropertyKey) => {
+    if (typeof key !== "string") return -1;
+    const i = Number(key);
+    return i >= 0 && i < count && Number.isInteger(i) && String(i) === key ? i : -1;
+  };
+  const at = (i: number): LuauConstant => ({kind: "number", value: readNumber(i)});
+  return new Proxy(target, {
+    get(array, key, receiver) {
+      const i = index(key);
+      return i < 0 ? Reflect.get(array, key, receiver) : at(i);
+    },
+    has(array, key) { return index(key) >= 0 || Reflect.has(array, key); },
+    getOwnPropertyDescriptor(array, key) {
+      const i = index(key);
+      return i < 0 ? Reflect.getOwnPropertyDescriptor(array, key) : {
+        value: at(i), writable: false, configurable: true, enumerable: true,
+      };
+    },
+    ownKeys: () => [...Array.from({length: count}, (_, i) => String(i)), "length"],
+    set: () => false,
+    defineProperty: () => false,
+    deleteProperty: () => false,
+    preventExtensions: () => false,
+  });
 }
 
 function readConstant(reader: BytecodeReader, strings: string[], prior: LuauConstant[], limits: SafetyLimits): LuauConstant {
@@ -476,6 +625,10 @@ function countFollowingCaptures(code: Uint32Array, start: number): number {
   return count;
 }
 
+function jumpBitmapBytes(words: number): number {
+  return Math.ceil(words / 8);
+}
+
 function validateReferences(prototypes: Prototype[], _strings: string[], profile: BytecodeProfile): void {
   for (const proto of prototypes) {
     // DUPTABLE templates contain indices of string constants. The
@@ -507,7 +660,17 @@ function validateReferences(prototypes: Prototype[], _strings: string[], profile
     // Instructions carrying AUX consume two words; the second word is data,
     // not a valid jump destination. Preserve real instruction boundaries for
     // both ordinary branches and optimized FASTCALL skip targets.
-    const instructionStarts = new Set(proto.instructions.map((insn) => insn.pc));
+    let instructionStarts: Uint8Array | undefined;
+    const isInstructionStart = (pc: number): boolean => {
+      if (!instructionStarts) {
+        instructionStarts = new Uint8Array(jumpBitmapBytes(proto.code.length));
+        for (const {pc: start} of proto.instructions) {
+          const slot = start >>> 3;
+          instructionStarts[slot] = instructionStarts[slot]! | (1 << (start & 7));
+        }
+      }
+      return (instructionStarts[pc >>> 3]! & (1 << (pc & 7))) !== 0;
+    };
     // The Luau closure constructors (NEWCLOSURE and DUPCLOSURE) may
     // each be followed by a capture list. Recover the child from either
     // the prototype table or the DUPCLOSURE constant before checking arity.
@@ -575,7 +738,7 @@ function validateReferences(prototypes: Prototype[], _strings: string[], profile
         if (target < 0 || target > proto.code.length) {
           throw new BytecodeError("jump", `prototype ${proto.id} pc ${insn.pc} jumps outside the function`);
         }
-        if (target !== proto.code.length && !instructionStarts.has(target)) {
+        if (target !== proto.code.length && !isInstructionStart(target)) {
           throw new BytecodeError(
             "jump-boundary",
             `prototype ${proto.id} pc ${insn.pc} jumps to pc ${target} inside an instruction's AUX word`,
