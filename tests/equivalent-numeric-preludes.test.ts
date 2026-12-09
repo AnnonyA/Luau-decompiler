@@ -117,3 +117,21 @@ it.each(["first reference read", "later reference read", "different receiver"] a
     expect(output.instructions.find(i=>i.pc===4)?.jumpTarget).toBe(10);
     expect(output.instructions.find(i=>i.pc===15)?.jumpTarget).toBe(10);
   });
+
+it("preserves the open result and its consumer at the identical numeric-loop frontier",()=>{
+ const n=Opcode;
+ const {module}=decode(proto({numParams:2,maxStackSize:9,instructions:[
+  ad(n.LOADN,2,3),ad(n.LOADN,3,1),ad(n.LOADN,4,1),
+  abc(n.NEWTABLE,7,0,0),0,
+  ad(n.FORNPREP,2,11),ad(n.JUMPIF,0,3), // 5->17, 6->10
+  abc(n.MOVE,5,1,0),ad(n.LOADN,6,3),ad(n.JUMP,0,3), // 9->13
+  abc(n.MOVE,5,1,0),ad(n.LOADN,6,3),ad(n.JUMP,0,0),
+  abc(n.CALL,5,2,0),abc(n.SETLIST,7,5,0),1,
+  ad(n.FORNLOOP,2,-7),abc(n.RETURN,7,2,0), // 16->10
+ ]}));
+ const input=module.prototypes[module.mainProtoId]!;
+ const output=joinEquivalentNumericPreludes(input);
+ expect(output.instructions.find(i=>i.pc===6)).toMatchObject({opcode:n.JUMP,jumpTarget:10});
+ expect(output.instructions.find(i=>i.pc===13)?.call?.resultCount).toBe("multret");
+ expect([...output.code.slice(13)]).toEqual([...input.code.slice(13)]);
+});
