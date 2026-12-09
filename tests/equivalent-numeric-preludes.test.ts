@@ -56,3 +56,23 @@ it.each(["same imported name", "different imported name", "poll on backward rout
     expect(output.instructions.find(i=>i.pc===13)?.jumpTarget).toBe(9);
     expect(output.instructions.find(i=>i.pc===15)?.jumpTarget).toBe(10);
   });
+
+it.each(["same numeric condition", "different threshold", "extra poll", "possibly metamethod"] as const)(
+  "pairs only path-feasible outcomes of the same native counter comparison (%s)", variant=>{
+    const n=Opcode, lhs=variant==="possibly metamethod"?1:4;
+    const {module}=decode(proto({numParams:2,maxStackSize:9,instructions:[
+      ad(n.LOADN,2,3),ad(n.LOADN,3,1),ad(n.LOADN,4,1),ad(n.FORNPREP,2,16),ad(n.JUMPIFNOT,0,6), // 3->20, 4->11
+      ad(n.LOADN,7,2),ad(n.JUMPIFNOTLT,lhs,3),7, // 6->10
+      ad(n.LOADN,6,1),ad(n.JUMP,0,8), // 9->18
+      variant==="extra poll"?encodeE(n.JUMPX,5):ad(n.JUMP,0,5), // 10->16
+      ad(n.LOADN,7,variant==="different threshold"?3:2),ad(n.JUMPIFNOTLT,lhs,3),7, // 12->16
+      ad(n.LOADN,6,1),ad(n.JUMP,0,2),ad(n.LOADN,6,0),ad(n.JUMP,0,0),
+      abc(n.MOVE,8,6,0),ad(n.FORNLOOP,2,-9),abc(n.RETURN,8,2,0), // 19->11
+    ]}));
+    const input=module.prototypes[module.mainProtoId]!;
+    const output=joinEquivalentNumericPreludes(input);
+    if(variant!=="same numeric condition"){expect(output).toBe(input);return;}
+    expect(output.instructions.find(i=>i.pc===4)?.opcode).toBe(n.JUMP);
+    expect(output.instructions.find(i=>i.pc===4)?.jumpTarget).toBe(11);
+    expect(output.instructions.find(i=>i.pc===19)?.jumpTarget).toBe(11);
+  });
