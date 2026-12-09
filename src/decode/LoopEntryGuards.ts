@@ -332,3 +332,106 @@ export function shareCopiedRepeatCounterEntry(proto:Prototype):Prototype {
   for(const [index,i] of instructions.entries())i.originalPc=ops[index]!.originalPc??i.pc;
   return {...proto,code,instructions};
 }
+
+/** Separate a first check that falls into a later numeric guard, including
+ * the guard's exact move bridge into the actual loop header. */
+export function splitPeeledNumericLatch(proto:Prototype):Prototype {
+ const ops=proto.instructions;
+ if(proto.locals.length||proto.feedback.length||ops.at(-1)?.opcode!==Opcode.RETURN||
+    ops.some(i=>i.jumpTarget===proto.code.length)||!ops.some(i=>i.opcode===Opcode.JUMPIFNOTLT))return proto;
+ const cfg=buildControlFlowGraph(proto);
+ const windows=ops.flatMap(i=>i.jumpTarget!==undefined&&(isFastCall(i.opcode)||
+   i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT)?[[i.pc,i.jumpTarget] as const]:[]);
+ const covered=(i:DecodedInstruction)=>windows.some(([lo,hi])=>lo<=i.pc&&i.pc<=hi);
+ for(const c of findCyclicComponents(cfg)){
+  const inside=new Set(c);
+  const external=(id:number)=>cfg.blocks[id]!.predecessors.filter(p=>!inside.has(p)&&!cfg.blocks[p]!.unreachable);
+  const entries=c.filter(id=>id===cfg.entry||external(id).length>0);
+  if(entries.length!==2||entries.includes(cfg.entry))continue;
+  for(const id of entries){
+   const g=cfg.blocks[id]!, body=entries.find(x=>x!==id)!;
+   const t=g.instructions[0];
+   if(g.instructions.length!==1||t?.opcode!==Opcode.JUMPIFNOTLT||covered(t)||
+      g.fallthrough===undefined||g.branch===undefined||!inside.has(g.fallthrough)||inside.has(g.branch))continue;
+   const bridge=cfg.blocks[g.fallthrough]!,[move,link]=bridge.instructions;
+   if(bridge.instructions.length!==2||move?.opcode!==Opcode.MOVE||link?.opcode!==Opcode.JUMP||
+      bridge.branch!==body||covered(move)||covered(link))continue;
+   const sources=external(id);
+   if(sources.length!==1)continue;
+   const e=cfg.blocks[sources[0]!]!, load=e.instructions[0];
+   if(e.instructions.length!==1||load?.opcode!==Opcode.LOADN||load.width!==1||
+      load.a!==t.aux||e.fallthrough!==g.id||covered(load))continue;
+   const start=proto.code.length, tail=start+1+t.width;
+   const enter=jump(Opcode.JUMP,load.pc,start), repeat=jump(Opcode.JUMP,tail+1,cfg.blocks[body]!.startPc),
+     outside=jump(Opcode.JUMP,tail+2,cfg.blocks[g.branch]!.startPc);
+   if(enter===undefined||repeat===undefined||outside===undefined)continue;
+   const words=Array.from(proto.code);
+   words[load.pc]=enter;
+   words.push(load.rawWord,encodeAd(t.opcode,t.a,t.width+1),t.aux!,move.rawWord,repeat,outside);
+   const origins=[load.pc,t.pc,t.pc+1,move.pc,link.pc,t.pc];
+   const code=Uint32Array.from(words), instructions=decodeCodeStream(code,proto.constants.length);
+   const src=(pc:number)=>pc<proto.code.length?pc:origins[pc-proto.code.length]!;
+   const byPc=new Map(ops.map(i=>[i.pc,i.originalPc??i.pc]));
+   for(const i of instructions)i.originalPc=byPc.get(src(i.pc))??src(i.pc);
+   const line=(pc:number)=>lineAt(proto,src(pc))??proto.lineDefined;
+   return {...proto,code,instructions,lineInfo:proto.lineInfo&&{
+    lineGapLog2:0,deltas:new Uint8Array(code.length),
+    absolute:Int32Array.from(code,(_,pc)=>line(pc)-(pc?line(pc-1):0)),
+   }};
+  }
+ }
+ return proto;
+}
+
+/** Point a split first repeat trip at its real polling header when both
+ * paths set the same counter and run the same comparison with the same exits. */
+export function shareCopiedRepeatCounterTest(proto:Prototype):Prototype {
+ const ops=proto.instructions;
+ if(proto.locals.length||proto.feedback.length||!ops.some(i=>i.opcode===Opcode.JUMPBACK))return proto;
+ const cfg=buildControlFlowGraph(proto);
+ const windows=ops.flatMap(i=>i.jumpTarget!==undefined&&(isFastCall(i.opcode)||
+   i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT)?[[i.pc,i.jumpTarget] as const]:[]);
+ const covered=(i:DecodedInstruction)=>windows.some(([lo,hi])=>lo<=i.pc&&i.pc<=hi);
+ const thread=(id:number|undefined):number|undefined=>{
+  const seen=new Set<number>();
+  while(id!==undefined&&!seen.has(id)&&seen.size<4){
+   const b=cfg.blocks[id]!;
+   if(!b.instructions.every(i=>i.opcode===Opcode.JUMP||i.opcode===Opcode.NOP))return id;
+   if(b.successors.length!==1||b.instructions.some(covered))return undefined;
+   seen.add(id); id=b.successors[0];
+  }
+ };
+ const packet=(id:number)=>{
+  const b=cfg.blocks[id]!, [add,load,test]=b.instructions;
+  if(b.unreachable||b.instructions.length!==3||add?.opcode!==Opcode.ADDK||add.a!==add.b||
+     proto.constants[add.c]?.kind!=="number"||load?.opcode!==Opcode.LOADN||
+     test?.opcode!==Opcode.JUMPIFLE||load.a===add.a||test.a!==load.a||test.aux!==add.a||
+     b.instructions.some(covered))return undefined;
+  const taken=thread(b.branch),fall=thread(b.fallthrough);
+  if(taken===undefined||fall===undefined||taken===fall)return undefined;
+  return {b,add,load,test,taken,fall};
+ };
+ let code:Uint32Array|undefined;
+ for(const b of cfg.blocks){
+  const test=b.instructions.at(-1);
+  if(b.unreachable||!test||
+     (test.opcode!==Opcode.JUMPIF&&test.opcode!==Opcode.JUMPIFNOT)||covered(test)||
+     b.branch===undefined||b.fallthrough===undefined||b.branch===b.fallthrough)continue;
+  const a=packet(b.branch),c=packet(b.fallthrough);
+  if(!a||!c||a.taken!==c.taken||a.fall!==c.fall||
+     a.add.rawWord!==c.add.rawWord||a.load.rawWord!==c.load.rawWord||
+     a.test.a!==c.test.a||a.test.aux!==c.test.aux)continue;
+  const matches=[a.b,c.b].filter(arm=>arm.predecessors.some(p=>{
+   const s=cfg.blocks[p]!;
+   return !s.unreachable&&s.branch===arm.id&&s.startPc>arm.startPc&&s.instructions.at(-1)?.opcode===Opcode.JUMPBACK;
+  }));
+  if(matches.length!==1||matches[0]!.startPc<=test.pc)continue;
+  const word=jump(Opcode.JUMP,test.pc,matches[0]!.startPc);
+  if(word===undefined)continue;
+  code??=proto.code.slice();code[test.pc]=word;
+ }
+ if(!code)return proto;
+ const instructions=decodeCodeStream(code,proto.constants.length);
+ for(const [i,x] of instructions.entries())x.originalPc=ops[i]!.originalPc??x.pc;
+ return {...proto,code,instructions};
+}

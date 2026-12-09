@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {joinCopiedNumericCallBody,joinCopiedNumericPrepStepAdapters,shareCopiedRepeatCounterEntry} from '../src/decode/LoopEntryGuards.ts';
+import {joinCopiedNumericCallBody,joinCopiedNumericPrepStepAdapters,shareCopiedRepeatCounterEntry,shareCopiedRepeatCounterTest,splitPeeledNumericLatch} from '../src/decode/LoopEntryGuards.ts';
 import {encodeE} from '../src/decode/Opcode.ts';
 import {abc,ad,decode,Opcode,proto,strings} from './helpers.ts';
 
@@ -183,4 +183,52 @@ it.each(['same append','different table','different capture','polling adapter'] 
     expect(output.instructions.find(i=>i.pc===4)?.jumpTarget).toBe(12);
     expect(output.instructions.find(i=>i.pc===18)?.jumpTarget).toBe(4);
     expect(output.instructions.find(i=>i.pc===17)?.opcode).toBe(n.SETTABLE);
+  });
+
+it.each(['first numeric check', 'polling bridge', 'nonliteral bypass'] as const)(
+  'splits a first numeric check without editing the real loop (%s)',variant=>{
+    const n=Opcode;
+    const {module}=decode(proto({numParams:1,constants:[{kind:'number',value:1}],instructions:[
+      ad(n.LOADN,1,0), ad(n.JUMPIFNOT,0,5), abc(n.MOVE,4,0,0), // 1 -> 7
+      abc(n.ADDK,1,1,0),ad(n.LOADN,3,3),ad(n.JUMP,0,2),abc(n.RETURN,0,1,0), // 5 -> 8
+      variant==='nonliteral bypass'?abc(n.MOVE,3,0,0):ad(n.LOADN,3,3),
+      ad(n.JUMPIFNOTLT,1,3),3,abc(n.MOVE,4,0,0), // 8 -> 12
+      variant==='polling bridge'?encodeE(n.JUMPX,-9):ad(n.JUMP,0,-9), // 11 -> 3
+      abc(n.RETURN,1,2,0),
+    ]}));
+    const input=module.prototypes[module.mainProtoId]!;
+    const output=splitPeeledNumericLatch(input);
+    if(variant!=='first numeric check'){
+      expect(output).toBe(input);
+      return;
+    }
+    expect(output.instructions.find(i=>i.pc===7)?.jumpTarget).toBe(13);
+    expect(output.instructions.find(i=>i.pc===8)?.jumpTarget).toBe(12);
+    expect(output.instructions.find(i=>i.pc===11)?.jumpTarget).toBe(3);
+    expect(output.instructions.find(i=>i.pc===13)?.rawWord).toBe(input.instructions.find(i=>i.pc===7)?.rawWord);
+    expect(output.instructions.find(i=>i.pc===16)?.rawWord).toBe(input.instructions.find(i=>i.pc===10)?.rawWord);
+  });
+
+it.each(['same comparison', 'different threshold', 'different taken destination', 'polling adapter'] as const)(
+  'selects a single checked repeat header only with identical continuations (%s)',variant=>{
+    const n=Opcode;
+    const {module}=decode(proto({numParams:1,constants:[{kind:'number',value:1}],instructions:[
+      ad(n.LOADN,1,0),ad(n.JUMPIFNOT,0,5), // 1 -> 7
+      abc(n.ADDK,1,1,0),ad(n.LOADN,3,3),ad(n.JUMPIFLE,3,8),1, // 4 -> 13
+      variant==='polling adapter'?encodeE(n.JUMPX,4):ad(n.JUMP,0,4), // 6 -> 11
+      abc(n.ADDK,1,1,0),ad(n.LOADN,3,variant==='different threshold'?4:3),
+      ad(n.JUMPIFLE,3,variant==='different taken destination'?4:3),1, // 9 -> 13
+      ad(n.LOADN,2,0),ad(n.JUMP,0,1),ad(n.LOADN,2,1),
+      ad(n.JUMPIF,2,1),ad(n.JUMPBACK,0,-9),abc(n.RETURN,1,2,0), // 15 -> 7
+    ]}));
+    const input=module.prototypes[module.mainProtoId]!;
+    const output=shareCopiedRepeatCounterTest(input);
+    if(variant!=='same comparison'){
+      expect(output).toBe(input);
+      return;
+    }
+    expect(output.instructions.find(i=>i.pc===1)?.opcode).toBe(n.JUMP);
+    expect(output.instructions.find(i=>i.pc===1)?.jumpTarget).toBe(7);
+    expect(output.instructions.find(i=>i.pc===15)?.opcode).toBe(n.JUMPBACK);
+    expect(output.instructions.find(i=>i.pc===15)?.jumpTarget).toBe(7);
   });
