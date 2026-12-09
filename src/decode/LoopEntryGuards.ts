@@ -1,3 +1,4 @@
+import { shareCopiedNumericCaptureEntry } from "./CopiedNumericCaptureEntry.js";
 import { shareDirectOpenCallArms, shareIdenticalNumericFastPrelude, shareOpenProducerBeforeNamecall } from "./OpenCallContinuations.js";
 import { shareCopiedOpenCompareTrip } from "./CopiedOpenCompareTrip.js";
 import { joinIndexSnapshotTrip } from "./SnapshotTripSelector.js";
@@ -37,6 +38,7 @@ export function splitLoopEntryGuards(proto: Prototype): Prototype {
   proto = sharePeeledTableTripEntry(proto);
   proto = shareCopiedListTripEntry(proto);
   proto = shareCopiedSingletonTripEntry(proto);
+  proto = shareCopiedNumericCaptureEntry(proto);
   proto = retainProvenNumericSkip(proto);
   proto = shareMirroredLengthLatch(proto);
   proto = shareEquivalentLengthEntry(proto);
