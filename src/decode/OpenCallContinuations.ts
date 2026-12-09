@@ -106,3 +106,37 @@ export function shareIdenticalNumericFastPrelude(proto: Prototype): Prototype {
   }
   return replaceSelectors(proto, edits);
 }
+
+/** Share just the fixed-input producer, not either branch's choice of callee.
+ * NAMECALL and its adjacent open CALL must remain a single protocol. */
+export function shareOpenProducerBeforeNamecall(proto: Prototype): Prototype {
+  if (proto.locals.length || proto.feedback.length) return proto;
+  const ops = proto.instructions;
+  const edits = new Map<number, number>();
+  let edges: ReturnType<typeof incoming> | undefined;
+  let pinned: DecodedInstruction[] | undefined;
+  const isNamecall = (i: DecodedInstruction) => i.opcode === Opcode.NAMECALL || i.opcode === Opcode.NAMECALLUDATA;
+  for (let n = 4; n + 1 < ops.length; n++) {
+    const method = ops[n]!, consume = ops[n+1]!, canonical = ops[n-1]!;
+    if (method.opcode !== Opcode.NAMECALL || consume.opcode !== Opcode.CALL ||
+        consume.a !== method.a || consume.b !== 0 ||
+        canonical.opcode !== Opcode.CALL || canonical.c !== 0 ||
+        canonical.b !== 1 || canonical.a !== consume.a+2 || isNamecall(ops[n-2]!)) continue;
+    // The cloned suffix is an open CALL followed by a plain forward jump
+    // around the other copy to the shared NAMECALL packet.
+    for (let j = n-3; j >= Math.max(1,n-10); j--) {
+      const transfer = ops[j]!, clone = ops[j-1]!;
+      if (transfer.opcode !== Opcode.JUMP || transfer.jumpTarget !== method.pc ||
+          clone.rawWord !== canonical.rawWord || (j > 1 && isNamecall(ops[j-2]!))) continue;
+      edges ??= incoming(ops);
+      pinned ??= ops.filter(i => i.jumpTarget !== undefined &&
+        (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT));
+      if (edges.has(clone.pc) || edges.has(transfer.pc) || edges.has(canonical.pc) ||
+          edges.get(method.pc)?.length !== 1 || edges.has(consume.pc) ||
+          pinned.some(i => i.pc <= consume.pc && i.jumpTarget! >= clone.pc)) continue;
+      edits.set(clone.pc, canonical.pc);
+      break;
+    }
+  }
+  return replaceSelectors(proto, edits);
+}
