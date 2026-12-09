@@ -1,3 +1,4 @@
+import { shareMirroredRefInitializer } from "./MirroredRefInitializer.js";
 import { shareGuardedLiteralEntry } from "./GuardedLiteralEntry.js";
 import { shareMirroredFixedCallGuard } from "./MirroredFixedCallGuard.js";
 import { splitPrivatePolledCounterLatch } from "./PrivatePolledCounterLatch.js";
@@ -27,6 +28,7 @@ function jump(op: Opcode, from: number, to: number): number | undefined {
  * body dominates the remaining cycle. Effects in the body are never copied. */
 export function splitLoopEntryGuards(proto: Prototype): Prototype {
   proto = shareGuardedLiteralEntry(proto);
+  proto = shareMirroredRefInitializer(proto);
   proto = shareEquivalentGuardedConstructorEntry(proto);
   proto = shareMirroredFixedCallGuard(proto);
   proto = shareKnownNumericPretest(proto);
