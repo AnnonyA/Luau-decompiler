@@ -373,7 +373,12 @@ export function joinCopiedNumericCallBody(proto:Prototype,children:readonly Prot
     const fallback = a.find(i => i.pc+i.width === builtin.jumpTarget);
     if (!fallback || fallback.pc <= builtin.pc || fallback.opcode !== Opcode.CALL ||
         fallback.b === 0 || fallback.c === 0) return;
-    if (!a.every(i => i === builtin || i === fallback ||
+    // An indexed transfer can be the common leading effect of both
+    // copied packets. Require the live loop index and the same explicit
+    // FASTCALL2/fallback operand slot, not a loose load in its shim.
+    const indexed = a[0]?.opcode === Opcode.GETTABLE && a[1] === builtin && builtin.opcode === Opcode.FASTCALL2 &&
+      a[0].c === base+2 && a[0].a === (builtin.aux ?? -1) && a[0].a === fallback.a+2 ? a[0] : undefined;
+    if (!a.every(i => i === builtin || i === fallback || i === indexed ||
         (i.pc < fallback.pc ? setup.has(i.opcode) : i.opcode === Opcode.NOP || i.opcode === Opcode.MOVE))) return;
     // The only special window in this lane is the same explicit native
     // fast/fallback packet. Both copies still own their original CALL.

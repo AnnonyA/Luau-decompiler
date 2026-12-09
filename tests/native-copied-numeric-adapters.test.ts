@@ -284,3 +284,25 @@ it.each(["same packet","different fast constant","different fallback","different
   expect(output.instructions.find(i=>i.pc===23)).toMatchObject({opcode:n.FORNLOOP,jumpTarget:14});
   expect([...output.code.slice(5)]).toEqual([...input.code.slice(5)]);
  });
+
+it.each(["identical index reads","different receiver","unrelated index","different builtin operand","poll"])(
+ "joins matching numeric-index reads in the native FASTCALL2 packet (%s)",variant=>{
+  const n=Opcode;
+  const {module}=decode(proto({numParams:2,maxStackSize:10,
+   constants:[...strings("table","insert"),importConst(["table","insert"])],
+   instructions:[
+    ad(n.LOADN,2,1),ad(n.LOADN,3,-1),ad(n.LOADN,4,3),ad(n.FORNPREP,2,20),ad(n.JUMPIFNOT,0,9),
+    abc(n.GETTABLE,9,1,variant==="unrelated index"?6:4),abc(n.FASTCALL2,52,5,4),9,
+    abc(n.MOVE,8,5),ad(n.GETIMPORT,7,2),0x80200400,abc(n.CALL,7,3,1),abc(n.NOP),
+    ad(variant==="poll"?n.JUMPBACK:n.JUMP,0,9),
+    abc(n.GETTABLE,9,variant==="different receiver"?0:1,variant==="unrelated index"?6:4),
+    abc(n.FASTCALL2,52,5,4),variant==="different builtin operand"?6:9,
+    abc(n.MOVE,8,5),ad(n.GETIMPORT,7,2),0x80200400,abc(n.CALL,7,3,1),abc(n.NOP),abc(n.NOP),
+    ad(n.FORNLOOP,2,-10),abc(n.RETURN,5,2),
+   ]}));
+  const before=module.prototypes[module.mainProtoId]!;
+  const after=joinCopiedNumericCallBody(before,module.prototypes);
+  if(variant!=="identical index reads"){expect(after).toBe(before);return;}
+  expect(after.instructions.find(i=>i.pc===4)).toMatchObject({opcode:n.JUMP,jumpTarget:14});
+  expect([...after.code.slice(5)]).toEqual([...before.code.slice(5)]);
+ });
