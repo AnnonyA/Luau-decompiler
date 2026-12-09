@@ -1,0 +1,191 @@
+import {buildControlFlowGraph} from "../cfg/ControlFlowGraph.js";
+import {decodeCodeStream,type DecodedInstruction} from "./DecodedInstruction.js";
+import {successors} from "./InstructionEdges.js";
+import {CaptureType,encodeAd,isFastCall,Opcode} from "./Opcode.js";
+import type {Prototype} from "./Prototype.js";
+
+const arithmetic = new Set([Opcode.ADD,Opcode.ADDK,Opcode.SUB,Opcode.SUBK,Opcode.SUBRK,Opcode.MUL,Opcode.MULK]);
+const killers = new Set([...arithmetic,Opcode.MOVE,Opcode.LOADN,Opcode.LOADK,Opcode.LOADKX,
+  Opcode.LOADB,Opcode.LOADNIL,Opcode.GETIMPORT,Opcode.GETGLOBAL,Opcode.GETTABLE,Opcode.GETTABLEN,Opcode.GETTABLEKS]);
+const typedFast = new Set([Opcode.FASTCALL1,Opcode.FASTCALL2,Opcode.FASTCALL2K,Opcode.FASTCALL3]);
+const deadOps = new Set([...killers,...typedFast,Opcode.NOP,Opcode.JUMP,Opcode.JUMPBACK,Opcode.JUMPX,
+ Opcode.JUMPIF,Opcode.JUMPIFNOT,Opcode.JUMPIFLE,Opcode.JUMPIFLT,Opcode.JUMPIFNOTLE,Opcode.JUMPIFNOTLT,
+ Opcode.JUMPIFEQ,Opcode.JUMPIFNOTEQ,Opcode.JUMPXEQKN,Opcode.JUMPXEQKNIL,Opcode.JUMPXEQKB,Opcode.JUMPXEQKS,
+ Opcode.FORNPREP,Opcode.FORNLOOP,Opcode.CALL,Opcode.CALLFB,Opcode.RETURN,Opcode.SETLIST,
+ Opcode.SETTABLE,Opcode.SETTABLEN,Opcode.SETTABLEKS,Opcode.GETVARARGS,Opcode.MOD,Opcode.MODK,
+ Opcode.NEWCLOSURE,Opcode.DUPCLOSURE,Opcode.CAPTURE,Opcode.CLOSEUPVALS,Opcode.NEWTABLE,Opcode.LENGTH]);
+const truthJump = (i:DecodedInstruction) => i.opcode===Opcode.JUMPIF||i.opcode===Opcode.JUMPIFNOT;
+const numericKey = (value:number) => "n:"+(Object.is(value,-0)?"-0":String(value));
+
+/** Match the complete ordered trace of both initial loop adapters. Ignore a
+ * different scratch only if all feasible following paths kill it before use. */
+export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
+ const ops=proto.instructions;
+ if(proto.locals.length||proto.feedback.length||ops.length>2000||
+    !ops.some((i,n)=>i.opcode===Opcode.FORNPREP&&ops[n+1]&&truthJump(ops[n+1]!)))return proto;
+ const cfg=buildControlFlowGraph(proto);
+ const byPc=new Map(ops.map((o,n)=>[o.pc,n]));
+ const at=(pc:number|undefined)=>pc===undefined?undefined:ops[byPc.get(pc)??-1];
+ const next=(i:DecodedInstruction)=>at(i.pc+i.width)?.pc;
+ const refs=new Set(ops.flatMap(i=>i.capture?.type===CaptureType.REF?[i.capture.source]:[]));
+ const pinned=ops.flatMap(i=>i.jumpTarget!==undefined&&(isFastCall(i.opcode)||
+   i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT)?[[i.pc,i.jumpTarget] as const]:[]);
+ const covered=(i:DecodedInstruction)=>pinned.some(([lo,hi])=>lo<=i.pc&&i.pc<=hi);
+ const allowed=(i:DecodedInstruction)=>{
+  if(covered(i)||i.uses.some(r=>refs.has(r))||i.defs.some(r=>refs.has(r)))return false;
+  return truthJump(i)||i.opcode===Opcode.NOP||i.opcode===Opcode.JUMP||i.opcode===Opcode.MOVE||
+   i.opcode===Opcode.LOADN||i.opcode===Opcode.LOADK||i.opcode===Opcode.LOADKX||
+   i.opcode===Opcode.SUBK||i.opcode===Opcode.GETTABLE||i.opcode===Opcode.GETTABLEN;
+ };
+ const bound=(pc:number,limit:number)=>{
+  const found=new Set<number>(), todo=[pc];
+  while(todo.length&&found.size<36){
+   const a=todo.shift()!; if(found.has(a)||a>=limit)continue;
+   const i=at(a); if(!i)continue;
+   found.add(a);
+   if(!allowed(i))continue;
+   for(const step of successors(i,next(i)))if(step>i.pc)todo.push(step);
+  }
+  return found;
+ };
+ type Frontier={regs:string[];trace:string[]};
+ const initial=Array.from({length:proto.maxStackSize},(_,i)=>"r:"+i);
+ const explore=(start:number,end:number):Frontier[]|undefined=>{
+  const variants:Frontier[]=[];
+  const work:[number,string[],string[],Map<string,boolean>][]=[[start,initial,[],new Map()]];
+  let budget=144;
+  while(work.length){
+   if(--budget<0||variants.length>16)return;
+   const [pc,before,trace,truth]=work.pop()!;
+   if(pc===end){variants.push({regs:before,trace});continue;}
+   if(pc>end)return;
+   const o=at(pc);if(!o||!allowed(o))return;
+   const regs=before.slice(); let effects=trace;
+   const fall=next(o);
+   if(truthJump(o)){
+    const value=regs[o.a]; if(value===undefined)return;
+    const known=value.startsWith("n:")?true:truth.get(value);
+    for(const v of known===undefined?[false,true]:[known]){
+     const t=new Map(truth);t.set(value,v);
+     const dest=v===(o.opcode===Opcode.JUMPIF)?o.jumpTarget:fall;
+     if(dest===undefined||dest<=pc)return;
+     work.push([dest,regs,trace,t]);
+    }
+    continue;
+   }
+   if(o.opcode===Opcode.MOVE)regs[o.a]=regs[o.b]!;
+   else if(o.opcode===Opcode.LOADN)regs[o.a]=numericKey(o.d);
+   else if(o.opcode===Opcode.LOADK||o.opcode===Opcode.LOADKX){
+    const val=proto.constants[o.constantIndex??-1];
+    if(val?.kind!=="number"||!Number.isFinite(val.value))return;
+    regs[o.a]=numericKey(val.value);
+   } else if(o.opcode===Opcode.SUBK||o.opcode===Opcode.GETTABLE||o.opcode===Opcode.GETTABLEN){
+    const k=proto.constants[o.c];
+    if(o.opcode===Opcode.SUBK&&(k?.kind!=="number"||!Number.isFinite(k.value)))return;
+    const operand=o.opcode===Opcode.SUBK?numericKey(k?.kind==="number"?k.value:NaN):
+     o.opcode===Opcode.GETTABLEN?"field:"+(o.c+1):regs[o.c];
+    effects=[...trace,JSON.stringify([o.opcode,regs[o.b],operand])];
+    regs[o.a]="e:"+trace.length;
+   }
+   const dest=o.opcode===Opcode.JUMP?o.jumpTarget:fall;
+   if(dest===undefined||dest<=pc)return;
+   work.push([dest,regs,effects,truth]);
+  }
+  return variants.length?variants:undefined;
+ };
+ const deadCache=new Map<string,boolean>();
+ const deadAfter=(start:number,reg:number):boolean=>{
+  const key=start+":"+reg;
+  if(deadCache.has(key))return deadCache.get(key)!;
+  const prove=()=>{
+   if(refs.has(reg))return false;
+   const visited=new Set<string>(), todo:[number,Map<number,boolean>][]=[[start,new Map()]];
+   let budget=240;
+   while(todo.length){
+    if(--budget<0)return false;
+    const [pc,incoming]=todo.pop()!, o=at(pc);
+    if(!o)return false;
+    const key=pc+":"+[...incoming].sort(([a],[b])=>a-b).map(([r,v])=>r+"="+(v?1:0)).join(",");
+    if(visited.has(key))continue;
+    visited.add(key);
+    if(!deadOps.has(o.opcode)||o.uses.includes(reg))return false;
+    const open=o.call?.argumentCount==="multret"?o.a+1:
+      o.opcode===Opcode.SETLIST&&o.c===0?o.b:o.opcode===Opcode.RETURN&&o.b===0?o.a:undefined;
+    if(open!==undefined&&reg>=open){
+     const prev=ops[(byPc.get(pc)??0)-1];
+     if(!prev||cfg.blockOfPc.get(prev.pc)!==cfg.blockOfPc.get(pc)||prev.a<open||prev.a>reg||
+        (prev.call?.resultCount!=="multret"&&(prev.opcode!==Opcode.GETVARARGS||prev.b!==0)))return false;
+    }
+    if(o.opcode===Opcode.RETURN||(killers.has(o.opcode)&&o.a===reg&&o.defs.length===1&&o.defs[0]===reg))continue;
+    const out=new Map(incoming);
+    for(const d of o.defs)out.delete(d);
+    const forgetOpen=(producer:DecodedInstruction,state:Map<number,boolean>)=>{
+     if(producer.call?.resultCount==="multret"||producer.opcode===Opcode.GETVARARGS&&producer.b===0)
+      for(const r of state.keys())if(r>=producer.a)state.delete(r);
+    };
+    forgetOpen(o,out);
+    if(!refs.has(o.a)){
+     if(o.opcode===Opcode.MOVE&&!refs.has(o.b)&&incoming.has(o.b))out.set(o.a,incoming.get(o.b)!);
+     else if(o.opcode===Opcode.LOADN||o.opcode===Opcode.LOADB||o.opcode===Opcode.LOADNIL)
+      out.set(o.a,o.opcode===Opcode.LOADN||o.opcode===Opcode.LOADB&&o.b!==0);
+    }
+    const fall=next(o);
+    if(isFastCall(o.opcode)){
+     const target=o.jumpTarget, callIndex=target===undefined?undefined:byPc.get(target);
+     const call=callIndex===undefined?undefined:ops[callIndex-1];
+     if(!typedFast.has(o.opcode)||target===undefined||!call?.call||fall===undefined)return false;
+     const optimistic=new Map(out);
+     for(const r of call.defs)optimistic.delete(r);
+     forgetOpen(call,optimistic);
+     todo.push([target,optimistic],[fall,out]); continue;
+    }
+    if(truthJump(o)){
+     const known=refs.has(o.a)?undefined:incoming.get(o.a);
+     for(const v of known===undefined?[false,true]:[known]){
+      const t=new Map(out);
+      if(!refs.has(o.a))t.set(o.a,v);
+      const dest=v===(o.opcode===Opcode.JUMPIF)?o.jumpTarget:fall;
+      if(dest===undefined)return false;
+      todo.push([dest,t]);
+     }
+     continue;
+    }
+    for(const dest of successors(o,fall))todo.push([dest,out]);
+   }
+   return true;
+  };
+  const result=prove();deadCache.set(key,result);return result;
+ };
+ let code:Uint32Array|undefined;
+ findPrep: for(const [n,prep] of ops.entries()){
+  const test=ops[n+1];
+  if(prep.opcode!==Opcode.FORNPREP||!test||!truthJump(test)||covered(test)||refs.has(test.a))continue;
+  const entry=cfg.blocks[cfg.blockOfPc.get(test.pc)??-1];
+  if(!entry||entry.unreachable||entry.instructions.length!==1||entry.predecessors.length!==1||
+     cfg.blocks[entry.predecessors[0]!]!.instructions.at(-1)!==prep)continue;
+  const a=next(test),b=test.jumpTarget;
+  if(a===undefined||b===undefined||a===b||b<=test.pc)continue;
+  const latches=ops.slice(n+2,n+180).filter(i=>i.opcode===Opcode.FORNLOOP&&i.a===prep.a&&
+   (i.jumpTarget===a||i.jumpTarget===b)&&!cfg.blocks[cfg.blockOfPc.get(i.pc)??-1]?.unreachable);
+  if(latches.length!==1)continue;
+  const latch=latches[0]!, target=latch.jumpTarget!, limit=latch.pc+1;
+  const x=bound(a,limit),y=bound(b,limit);
+  const frontiers=[...x].filter(pc=>pc!==a&&pc!==b&&y.has(pc)).sort((a,b)=>a-b).slice(0,4);
+  for(const frontier of frontiers){
+   const one=explore(a,frontier),two=explore(b,frontier);
+   if(!one||!two)continue;
+   const all=[...one,...two],first=all[0]!;
+   if(!all.every(other=>other.trace.length===first.trace.length&&other.trace.every((e,n)=>e===first.trace[n])&&
+      other.regs.every((v,r)=>v===first.regs[r]||deadAfter(frontier,r))))continue;
+   const off=target-test.pc-1;
+   if(off<0||off>32767)continue;
+   code??=proto.code.slice();code[test.pc]=encodeAd(Opcode.JUMP,0,off);
+   // Later proofs must not rely on a path changed by an earlier proof.
+   break findPrep;
+  }
+ }
+ if(!code)return proto;
+ const instructions=decodeCodeStream(code,proto.constants.length);
+ for(const [n,i] of instructions.entries())i.originalPc=ops[n]!.originalPc??i.pc;
+ return {...proto,code,instructions};
+}

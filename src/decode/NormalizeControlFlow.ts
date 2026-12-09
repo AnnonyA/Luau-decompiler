@@ -1,3 +1,4 @@
+import { joinEquivalentNumericPreludes } from "./EquivalentNumericPreludes.js";
 import { openTailsAt } from "../dataflow/OpenTails.js";
 import { successors, unconditional } from "./InstructionEdges.js";
 import { isReservedKeyword } from "../reconstruct/Naming.js";
@@ -42,7 +43,7 @@ export function normalizeControlFlow(module: BytecodeModule): BytecodeModule {
     const ready = restoreLiteralFirstWhileTest(shareRepeatParityEntry(shareRefGuardReentry(sharePeeledRepeatContinue(recoverCapturedLoopScratch(threadLiteralLatchEntry(shareStepLessPrepExit(foldStepLessLiteralPrep(shared))))), module.prototypes)));
     const linked = splitLinearOpenConsumer(shareUpvalueLoopHeader(shareKnownFirstRepeatGuard(shareRepeatTableTail(shareNumericLatchTests(linkInvariantNumericGuard(factorCompleteOpenArgumentEntries(factorOpenArgumentEntries(linkNumericStepEntries(threadKnownTruthEntries(linkEquivalentNestedGuard(linkSharedCallEntry(ready))), module.prototypes)))))))));
     const callBodies = joinCopiedNumericCallBody(restoreFirstCapturedRepeatGuard(restoreKnownRepeatBreakTest(threadFirstNumericComparison(splitLoopEntryGuards(shareLengthLoopHeader(shareLoopLengthSetup(shareCallSetupPrefix(shareLiteralCounterEntry(shareRefResetRepeat(sharePollingLoopEntry(shareInlinedLoopExitGuard(shareInitialCapturedTableCell(linked))), module.prototypes))))))))), module.prototypes);
-    const normalized = shareCopiedRepeatCounterTest(splitPeeledNumericLatch(shareCopiedRepeatCounterEntry(discardZeroTripSplitNumericPrep(joinPeeledRepeatBodyThroughPoll(restorePeeledCapturedWhileEntry(joinCopiedNumericPrepStepAdapters(callBodies), module.prototypes))))));
+    const normalized = joinEquivalentNumericPreludes(shareCopiedRepeatCounterTest(splitPeeledNumericLatch(shareCopiedRepeatCounterEntry(discardZeroTripSplitNumericPrep(joinPeeledRepeatBodyThroughPoll(restorePeeledCapturedWhileEntry(joinCopiedNumericPrepStepAdapters(callBodies), module.prototypes)))))));
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
   });
