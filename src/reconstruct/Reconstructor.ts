@@ -3313,6 +3313,11 @@ class SourceBuilder {
       return false;
     };
     for (const insn of block.instructions) {
+      // A scalar expression cannot close an existing reference cell.
+      // Keep this arm in the statement emitter so both incoming closes
+      // still detach the old captured identity at their join.
+      if (insn.opcode === Opcode.CLOSEUPVALS &&
+          [...this.env].some(([register, binding]) => register >= insn.a && binding.forwardRef)) return fail();
       if (this.consumed.has(insn.pc) || isControlOnly(insn.opcode)) {
         continue;
       }
