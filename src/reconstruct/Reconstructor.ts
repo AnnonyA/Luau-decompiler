@@ -4376,7 +4376,7 @@ class SourceBuilder {
         const tail = fields.at(-1)?.value;
         if (insn.b > insn.a && startIndex > 0 && startIndex <= 0x7fffffff - this.proto.maxStackSize &&
             binding?.pinned && !binding.alias && !binding.forwardRef &&
-            (tail?.kind === "call" || tail?.kind === "method-call") &&
+            (tail?.kind === "call" || tail?.kind === "method-call" || tail?.kind === "vararg") &&
             ownerExpr?.kind === "identifier" && this.isDeclaredInScope(ownerExpr.name) &&
             !this.referenceCaptureCanReach(insn.a, insn.pc)) {
           const fixed = fields.length - 1;
@@ -4384,10 +4384,14 @@ class SourceBuilder {
           // is fixed. Prove the exact owner and do not assume its arity.
           // With a lower bound of zero, the old plan rejects all explicit
           // array keys after the fixed slots which could mask a resize.
+          const block = this.ir.cfg.blocks[this.ir.cfg.blockOfPc.get(insn.pc) ?? -1];
+          const producer = block?.instructions[(block?.instructions.indexOf(insn)??0)-1];
+          const keyedVararg = tail.kind === "vararg" && startIndex === 1 && fixed === 0 &&
+            producer?.opcode === Opcode.GETVARARGS && producer.a === insn.b && producer.b === 0;
           const openArity = tail.kind === "call" ? this.forwardedListArity(insn, fixed, tail)
-            : this.isOwnedOpenMethodResult(insn, fixed, tail) ? 0 : undefined;
+            : tail.kind === "method-call" && this.isOwnedOpenMethodResult(insn, fixed, tail) || keyedVararg ? 0 : undefined;
           const plan = openArity !== undefined && startIndex <= 192
-            ? this.closureEffects.privateListPlan(insn, startIndex - 1, fields.length - 1, openArity)
+            ? this.closureEffects.privateListPlan(insn, startIndex - 1, fields.length - 1, openArity, keyedVararg)
             : undefined;
           if (plan) {
             // The old allocation has not escaped. Copy the entire prefix,

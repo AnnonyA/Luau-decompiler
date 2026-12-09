@@ -161,13 +161,14 @@ export class ClosureEffects {
   /** Describe the complete old contents of a still-private constructor.
    * Rebuilding all known fields in one list preserves the VM array shape
    * for holes as well as the final result count; scalar writes need not. */
-  privateListPlan(store: DecodedInstruction, prefixSize: number, fixed: number, open: number):
+  privateListPlan(store: DecodedInstruction, prefixSize: number, fixed: number, open: number, keyedVararg=false):
     { constructorKeys: (string | number | boolean)[] } | undefined {
     const root = this.root(this.valueAt(store, store.a));
     const allocation = root === undefined ? undefined : this.ssa.values[root];
     const from = this.cfg.blockOfPc.get(store.pc);
     if (root === undefined || !allocation || allocation.op.kind !== "new-table" ||
-        allocation.op.arraySize !== prefixSize + fixed + 1 || from === undefined) return;
+        allocation.op.arraySize !== (keyedVararg ? 0 : prefixSize + fixed + 1) ||
+        keyedVararg && (prefixSize !== 0 || fixed !== 0 || allocation.op.hashLog === 0) || from === undefined) return;
     const todo = [{id: from, through: store.pc}];
     const visited = new Map<number, number>();
     let budget = 260 + Math.max(0, prefixSize - 48) * 8;
