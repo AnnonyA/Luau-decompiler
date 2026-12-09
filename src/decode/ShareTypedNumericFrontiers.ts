@@ -166,7 +166,13 @@ function shareFrontiers(p: Prototype, onSharedExit?: (prepPc: number) => void): 
         }
         if (!effect.has(a.opcode) && !comparison.has(a.opcode)) return false;
         if (a.call && (a.b === 0 || a.c === 0 || a.a !== b.a || a.b !== b.b || a.c !== b.c)) return false;
-        if ((a.opcode === Opcode.NEWTABLE || a.opcode === Opcode.DUPTABLE) && x.pc !== y.pc ||
+        // In the direct selector, both alternatives allocate exactly once
+        // into the same slot. Match the allocation's full shape and give its
+        // fresh result a paired identity; the ordered proof still checks
+        // every subsequent read, write and effect on that identity.
+        const matchedAllocation = joinFacts && a.opcode === Opcode.NEWTABLE &&
+          a.rawWord === b.rawWord && a.aux === b.aux;
+        if ((a.opcode === Opcode.NEWTABLE || a.opcode === Opcode.DUPTABLE) && x.pc !== y.pc && !matchedAllocation ||
             a.opcode === Opcode.GETUPVAL && a.b !== b.b ||
             (a.opcode === Opcode.GETGLOBAL || a.opcode === Opcode.GETTABLEKS) && a.aux !== b.aux ||
             a.opcode === Opcode.GETTABLEN && a.c !== b.c) return false;
@@ -215,8 +221,14 @@ function shareFrontiers(p: Prototype, onSharedExit?: (prepPc: number) => void): 
     if (block.unreachable || prep?.opcode !== Opcode.FORNPREP || !gate || !first || first.width !== 1 ||
         gate.predecessors.length !== 1 || gate.predecessors[0] !== block.id) continue;
     const choices = steps.filter(s => s.instructions.at(-1)!.a === prep.a && s.branch !== undefined && s.branch !== gate.id);
-    if (choices.length !== 1) continue;
-    const latch = choices[0]!;
+    // Distinct loops can reuse the control window. When there is more
+    // than one potential latch, keep only a unique one named by the
+    // prep's actual, single-instruction truth selector.
+    const direct = !onSharedExit && choices.length > 1 && gate.instructions.length === 1 && truth.has(first.opcode)
+      ? choices.filter(s => first.jumpTarget === b[s.branch!]!.startPc)
+      : choices;
+    if (direct.length !== 1) continue;
+    const latch = direct[0]!;
     if (onSharedExit) {
       // The skipped and exhausted paths can construct private tables at
       // distinct sites. They start from the same state for this comparison:
