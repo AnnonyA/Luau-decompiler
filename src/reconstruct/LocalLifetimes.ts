@@ -11,17 +11,31 @@ import {hasNativeScalarFrame,type LifetimeSource} from './NativeScalarFrameLifet
  * retain body visibility. */
 export function boundLocalLifetimes(ast: Chunk, options: {foldSingleUseTemps?: boolean} = {}, source?:LifetimeSource): Chunk {
   const result = cloneAst(ast);
-  const visit = (node: unknown, repeatBody = false, parameterCount?: number, site?:{ownerProtoId:number;pc:number}): void => {
+  const visit = (node: unknown, repeatBody = false, parameterCount?: number,
+    site?:{ownerProtoId:number;pc:number}, inherited=0): void => {
     if (!node || typeof node !== 'object') return;
-    if (Array.isArray(node)) {node.forEach(value => visit(value)); return;}
+    if (Array.isArray(node)) {node.forEach(value => visit(value,false,undefined,undefined,inherited)); return;}
     const record = node as Record<string, unknown>;
+    if(record.kind==='block'){
+      const body=node as Block;
+      // Earlier locals occupy slots throughout a child block, but a
+      // separately compiled function starts a new frame.
+      let active=parameterCount??inherited;
+      for(const s of body.statements){
+        visit(s,false,undefined,undefined,active);
+        active+=s.kind==='local'?s.names.length:s.kind==='function-decl'&&s.local?1:0;
+      }
+      if(!repeatBody)closeLifetimes(body,options.foldSingleUseTemps!==false,parameterCount,site,source,inherited);
+      return;
+    }
     const directFunction = record.kind === 'function-decl' || record.kind === 'function-expr';
     for (const [key, child] of Object.entries(record)) {
       const parameters = directFunction && key === 'body' && Array.isArray(record.params) ? record.params.length + (record.kind==='function-decl' && typeof record.name==='string' && record.name.includes(':') ? 1 : 0) : undefined;
       const creation = parameters === undefined ? undefined : (record as unknown as {creationSite?:{ownerProtoId:number;pc:number}}).creationSite;
-      visit(child, record.kind === 'repeat' && key === 'body', parameters, creation);
+      const binders = key==='body'?(record.kind==='numeric-for'?1:
+        record.kind==='generic-for'&&Array.isArray(record.names)?record.names.length:0):0;
+      visit(child, record.kind === 'repeat' && key === 'body', parameters, creation, parameters??inherited+binders);
     }
-    if (record.kind === 'block' && !repeatBody) closeLifetimes(node as Block, options.foldSingleUseTemps !== false, parameterCount, site, source);
   };
   visit(result);
   return result;
@@ -67,7 +81,7 @@ function canKeepScalarLocals(body:Block, locals:number, parameters:number):boole
 }
 
 function closeLifetimes(body: Block, fold: boolean, parameterCount?: number,
-  site?:{ownerProtoId:number;pc:number},source?:LifetimeSource): void {
+  site?:{ownerProtoId:number;pc:number},source?:LifetimeSource,inherited=0): void {
   // Binding/arity safety is mandatory when the uncollapsed form would exceed
   // Luau's local register budget, even with optional folding switched off.
   const pressure = body.statements.reduce((n, s) => n + (s.kind === 'local' ? s.names.length : s.kind === 'function-decl' && s.local ? 1 : 0), 0);
@@ -92,7 +106,7 @@ function closeLifetimes(body: Block, fold: boolean, parameterCount?: number,
     foldAdjacentCallees(body, pressure >= 128);
   }
   const count = body.statements.reduce((n, s) => n + (s.kind === 'local' ? s.names.length : s.kind === 'function-decl' && s.local ? 1 : 0), 0);
-  const parameters=parameterCount ?? 0;
+  const parameters=parameterCount ?? inherited;
   if (count + parameters > 190 && !reuseConstructorStaging(body,count,parameters) && count>=400) {
     const spill=stagePrivateRows(body);
     if(spill){
@@ -102,15 +116,21 @@ function closeLifetimes(body: Block, fold: boolean, parameterCount?: number,
       const remaining=count+1-removed;
       reuseConstructorStaging(proposed,remaining,parameters,true);
       closeCompletedIntervals(proposed);
+      // Row handles and scalar snapshots can each be too numerous
+      // for the other rewrite to fit on its own. Try both on the
+      // same tentative block, then check the combined lexical peak.
+      if(activeLexicalPeak(proposed,parameters)>190)
+        reusePrivateScalarIntervals(proposed,parameters);
       if(activeLexicalPeak(proposed,parameters)<=190){
         body.statements=proposed.statements;
         return;
       }
     }
   }
-  if (count < 128) return;
+  const inheritedPressure=parameterCount===undefined&&inherited>0&&count+inherited>190;
+  if (count < 128&&!inheritedPressure) return;
   closeCompletedIntervals(body);
-  if (count>=160 && activeLexicalPeak(body,parameters)>190)
+  if ((count>=160||inheritedPressure) && activeLexicalPeak(body,parameters)>190)
     reusePrivateScalarIntervals(body,parameters);
 }
 

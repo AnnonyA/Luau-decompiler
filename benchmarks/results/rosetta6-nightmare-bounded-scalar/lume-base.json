@@ -1,0 +1,27 @@
+{
+  "generator": "typed-v3",
+  "cases": 1,
+  "profiles": [
+    "O0g2+x6+o2"
+  ],
+  "totals": {
+    "engine": {
+      "recompile_failed": 1
+    }
+  },
+  "by_profile": {
+    "engine": {
+      "O0g2+x6+o2": 1
+    }
+  },
+  "failures": {
+    "engine": [
+      {
+        "case": "lume",
+        "profile": "O0g2+x6+o2",
+        "kind": "recompile_failed",
+        "detail": "syntax error: 2004: Out of registers when trying to allocate 264 registers: exceeded limit 255"
+      }
+    ]
+  }
+}

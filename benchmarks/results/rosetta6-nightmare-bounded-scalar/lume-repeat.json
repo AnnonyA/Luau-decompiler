@@ -1,0 +1,27 @@
+{
+  "generator": "typed-v3",
+  "cases": 1,
+  "profiles": [
+    "O0g2+x6+o2"
+  ],
+  "totals": {
+    "engine": {
+      "mismatch": 1
+    }
+  },
+  "by_profile": {
+    "engine": {
+      "O0g2+x6+o2": 1
+    }
+  },
+  "failures": {
+    "engine": [
+      {
+        "case": "lume",
+        "profile": "O0g2+x6+o2",
+        "kind": "mismatch",
+        "detail": "printed 0 lines, want 314"
+      }
+    ]
+  }
+}
