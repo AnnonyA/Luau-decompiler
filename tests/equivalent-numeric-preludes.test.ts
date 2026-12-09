@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { joinEquivalentNumericPreludes } from "../src/decode/EquivalentNumericPreludes.ts";
 import { encodeE } from "../src/decode/Opcode.ts";
-import { abc, ad, decode, Opcode, proto } from "./helpers.ts";
+import { abc, ad, decode, Opcode, proto, strings, importConst } from "./helpers.ts";
 
 it.each(["same trace", "scratch read", "different lookup", "extra lookup", "poll in entry", "captured scratch"] as const)(
   "reuses the loop entry only after matching its complete trace (%s)", variant => {
@@ -31,4 +31,28 @@ it.each(["same trace", "scratch read", "different lookup", "extra lookup", "poll
     expect(output.instructions.find(i=>i.pc===4)?.jumpTarget).toBe(9);
     expect(output.instructions.find(i=>i.pc===9)?.opcode).toBe(n.GETTABLE);
     expect(output.instructions.find(i=>i.pc===13)?.jumpTarget).toBe(9);
+  });
+
+it.each(["same imported name", "different imported name", "poll on backward route",
+  "cycle in prelude", "observable scratch"] as const)(
+  "follows a backward ordinary adapter only when all effects agree (%s)", variant=>{
+    const n=Opcode, different=variant==="different imported name", observed=variant==="observable scratch";
+    const {module}=decode(proto({numParams:1,maxStackSize:9,
+      constants:[...strings("print","warn"),importConst(["print"]),importConst(["warn"])],
+      instructions:[
+        ad(n.LOADN,2,3),ad(n.LOADN,3,1),ad(n.LOADN,4,1),ad(n.FORNPREP,2,12),ad(n.JUMPIFNOT,0,5), // 3->16, 4->10
+        ad(n.GETIMPORT,6,2),0x40000000,ad(n.LOADN,7,1),ad(n.JUMP,0,5), // 8->14
+        ad(n.JUMP,0,variant==="cycle in prelude"?0:4), // 9->14 (or 9->10 cycle)
+        ad(n.GETIMPORT,6,different?3:2),different?0x40100000:0x40000000,ad(n.LOADN,7,2),
+        variant==="poll on backward route"?encodeE(n.JUMPX,-5):ad(n.JUMP,0,-5), // 13->9
+        observed?abc(n.MOVE,8,7,0):abc(n.MOVE,7,6,0),
+        ad(n.FORNLOOP,2,-6),abc(n.RETURN,observed?8:6,2,0), // 15->10
+      ]}));
+    const input=module.prototypes[module.mainProtoId]!;
+    const output=joinEquivalentNumericPreludes(input);
+    if(variant!=="same imported name"){ expect(output).toBe(input); return; }
+    expect(output.instructions.find(i=>i.pc===4)?.opcode).toBe(n.JUMP);
+    expect(output.instructions.find(i=>i.pc===4)?.jumpTarget).toBe(10);
+    expect(output.instructions.find(i=>i.pc===13)?.jumpTarget).toBe(9);
+    expect(output.instructions.find(i=>i.pc===15)?.jumpTarget).toBe(10);
   });

@@ -6,12 +6,12 @@ import type {Prototype} from "./Prototype.js";
 
 const arithmetic = new Set([Opcode.ADD,Opcode.ADDK,Opcode.SUB,Opcode.SUBK,Opcode.SUBRK,Opcode.MUL,Opcode.MULK]);
 const killers = new Set([...arithmetic,Opcode.MOVE,Opcode.LOADN,Opcode.LOADK,Opcode.LOADKX,
-  Opcode.LOADB,Opcode.LOADNIL,Opcode.GETIMPORT,Opcode.GETGLOBAL,Opcode.GETTABLE,Opcode.GETTABLEN,Opcode.GETTABLEKS]);
+  Opcode.LOADB,Opcode.LOADNIL,Opcode.GETIMPORT,Opcode.GETGLOBAL,Opcode.GETTABLE,Opcode.GETTABLEN,Opcode.GETTABLEKS,Opcode.LENGTH]);
 const typedFast = new Set([Opcode.FASTCALL1,Opcode.FASTCALL2,Opcode.FASTCALL2K,Opcode.FASTCALL3]);
 const deadOps = new Set([...killers,...typedFast,Opcode.NOP,Opcode.JUMP,Opcode.JUMPBACK,Opcode.JUMPX,
  Opcode.JUMPIF,Opcode.JUMPIFNOT,Opcode.JUMPIFLE,Opcode.JUMPIFLT,Opcode.JUMPIFNOTLE,Opcode.JUMPIFNOTLT,
  Opcode.JUMPIFEQ,Opcode.JUMPIFNOTEQ,Opcode.JUMPXEQKN,Opcode.JUMPXEQKNIL,Opcode.JUMPXEQKB,Opcode.JUMPXEQKS,
- Opcode.FORNPREP,Opcode.FORNLOOP,Opcode.CALL,Opcode.CALLFB,Opcode.RETURN,Opcode.SETLIST,
+ Opcode.FORNPREP,Opcode.FORNLOOP,Opcode.FORGPREP,Opcode.FORGPREP_INEXT,Opcode.FORGPREP_NEXT,Opcode.FORGLOOP,Opcode.CALL,Opcode.CALLFB,Opcode.RETURN,Opcode.SETLIST,
  Opcode.SETTABLE,Opcode.SETTABLEN,Opcode.SETTABLEKS,Opcode.GETVARARGS,Opcode.MOD,Opcode.MODK,
  Opcode.NEWCLOSURE,Opcode.DUPCLOSURE,Opcode.CAPTURE,Opcode.CLOSEUPVALS,Opcode.NEWTABLE,Opcode.LENGTH]);
 const truthJump = (i:DecodedInstruction) => i.opcode===Opcode.JUMPIF||i.opcode===Opcode.JUMPIFNOT;
@@ -35,30 +35,31 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
   if(covered(i)||i.uses.some(r=>refs.has(r))||i.defs.some(r=>refs.has(r)))return false;
   return truthJump(i)||i.opcode===Opcode.NOP||i.opcode===Opcode.JUMP||i.opcode===Opcode.MOVE||
    i.opcode===Opcode.LOADN||i.opcode===Opcode.LOADK||i.opcode===Opcode.LOADKX||
-   i.opcode===Opcode.SUBK||i.opcode===Opcode.GETTABLE||i.opcode===Opcode.GETTABLEN;
+   i.opcode===Opcode.SUBK||i.opcode===Opcode.GETTABLE||i.opcode===Opcode.GETTABLEN||i.opcode===Opcode.GETIMPORT;
  };
- const bound=(pc:number,limit:number)=>{
+ const bound=(pc:number,lower:number,limit:number)=>{
   const found=new Set<number>(), todo=[pc];
   while(todo.length&&found.size<36){
-   const a=todo.shift()!; if(found.has(a)||a>=limit)continue;
+   const a=todo.shift()!; if(found.has(a)||a<lower||a>=limit)continue;
    const i=at(a); if(!i)continue;
    found.add(a);
    if(!allowed(i))continue;
-   for(const step of successors(i,next(i)))if(step>i.pc)todo.push(step);
+   for(const step of successors(i,next(i)))todo.push(step);
   }
   return found;
  };
  type Frontier={regs:string[];trace:string[]};
  const initial=Array.from({length:proto.maxStackSize},(_,i)=>"r:"+i);
- const explore=(start:number,end:number):Frontier[]|undefined=>{
+ const explore=(start:number,lower:number,end:number):Frontier[]|undefined=>{
   const variants:Frontier[]=[];
-  const work:[number,string[],string[],Map<string,boolean>][]=[[start,initial,[],new Map()]];
+  const work:[number,string[],string[],Map<string,boolean>,Set<number>][]=[[start,initial,[],new Map(),new Set()]];
   let budget=144;
   while(work.length){
    if(--budget<0||variants.length>16)return;
-   const [pc,before,trace,truth]=work.pop()!;
+   const [pc,before,trace,truth,seen]=work.pop()!;
    if(pc===end){variants.push({regs:before,trace});continue;}
-   if(pc>end)return;
+   if(pc<lower||pc>end||seen.has(pc))return;
+   const path=new Set(seen);path.add(pc);
    const o=at(pc);if(!o||!allowed(o))return;
    const regs=before.slice(); let effects=trace;
    const fall=next(o);
@@ -68,8 +69,8 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
     for(const v of known===undefined?[false,true]:[known]){
      const t=new Map(truth);t.set(value,v);
      const dest=v===(o.opcode===Opcode.JUMPIF)?o.jumpTarget:fall;
-     if(dest===undefined||dest<=pc)return;
-     work.push([dest,regs,trace,t]);
+     if(dest===undefined)return;
+     work.push([dest,regs,trace,t,path]);
     }
     continue;
    }
@@ -79,6 +80,10 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
     const val=proto.constants[o.constantIndex??-1];
     if(val?.kind!=="number"||!Number.isFinite(val.value))return;
     regs[o.a]=numericKey(val.value);
+   } else if(o.opcode===Opcode.GETIMPORT){
+    if(o.constantIndex===undefined||o.aux===undefined||proto.constants[o.constantIndex]?.kind!=="import")return;
+    effects=[...trace,JSON.stringify([o.opcode,o.constantIndex,o.aux])];
+    regs[o.a]="e:"+trace.length;
    } else if(o.opcode===Opcode.SUBK||o.opcode===Opcode.GETTABLE||o.opcode===Opcode.GETTABLEN){
     const k=proto.constants[o.c];
     if(o.opcode===Opcode.SUBK&&(k?.kind!=="number"||!Number.isFinite(k.value)))return;
@@ -88,26 +93,37 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
     regs[o.a]="e:"+trace.length;
    }
    const dest=o.opcode===Opcode.JUMP?o.jumpTarget:fall;
-   if(dest===undefined||dest<=pc)return;
-   work.push([dest,regs,effects,truth]);
+   if(dest===undefined)return;
+   work.push([dest,regs,effects,truth,path]);
   }
   return variants.length?variants:undefined;
  };
+ const guardRegisters=new Set(ops.filter(truthJump).map(i=>i.a));
+ // Forget truth about registers that cannot feed a branch, even via MOVE.
+ // This keeps an otherwise bounded proof from multiplying useless states.
+ for(let changed=true;changed;){
+  changed=false;
+  for(const op of ops)if(op.opcode===Opcode.MOVE&&guardRegisters.has(op.a)&&!guardRegisters.has(op.b)){
+   guardRegisters.add(op.b);changed=true;
+  }
+ }
  const deadCache=new Map<string,boolean>();
  const deadAfter=(start:number,reg:number):boolean=>{
   const key=start+":"+reg;
   if(deadCache.has(key))return deadCache.get(key)!;
   const prove=()=>{
    if(refs.has(reg))return false;
-   const visited=new Set<string>(), todo:[number,Map<number,boolean>][]=[[start,new Map()]];
+   const visited=new Map<number,Map<number,boolean>[]>(), todo:[number,Map<number,boolean>][]=[[start,new Map()]];
+   const covers=(a:Map<number,boolean>,b:Map<number,boolean>)=>[...a].every(([r,v])=>b.get(r)===v);
    let budget=240;
    while(todo.length){
-    if(--budget<0)return false;
     const [pc,incoming]=todo.pop()!, o=at(pc);
     if(!o)return false;
-    const key=pc+":"+[...incoming].sort(([a],[b])=>a-b).map(([r,v])=>r+"="+(v?1:0)).join(",");
-    if(visited.has(key))continue;
-    visited.add(key);
+    const previous=visited.get(pc)??[];
+    // A previously explored consistent state with fewer facts covers this one.
+    if(previous.some(other=>covers(other,incoming)))continue;
+    if(--budget<0)return false;
+    visited.set(pc,[...previous.filter(other=>!covers(incoming,other)),incoming]);
     if(!deadOps.has(o.opcode)||o.uses.includes(reg))return false;
     const open=o.call?.argumentCount==="multret"?o.a+1:
       o.opcode===Opcode.SETLIST&&o.c===0?o.b:o.opcode===Opcode.RETURN&&o.b===0?o.a:undefined;
@@ -124,7 +140,7 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
       for(const r of state.keys())if(r>=producer.a)state.delete(r);
     };
     forgetOpen(o,out);
-    if(!refs.has(o.a)){
+    if(!refs.has(o.a)&&guardRegisters.has(o.a)){
      if(o.opcode===Opcode.MOVE&&!refs.has(o.b)&&incoming.has(o.b))out.set(o.a,incoming.get(o.b)!);
      else if(o.opcode===Opcode.LOADN||o.opcode===Opcode.LOADB||o.opcode===Opcode.LOADNIL)
       out.set(o.a,o.opcode===Opcode.LOADN||o.opcode===Opcode.LOADB&&o.b!==0);
@@ -169,10 +185,11 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
    (i.jumpTarget===a||i.jumpTarget===b)&&!cfg.blocks[cfg.blockOfPc.get(i.pc)??-1]?.unreachable);
   if(latches.length!==1)continue;
   const latch=latches[0]!, target=latch.jumpTarget!, limit=latch.pc+1;
-  const x=bound(a,limit),y=bound(b,limit);
+  const lower=Math.min(a,b);
+  const x=bound(a,lower,limit),y=bound(b,lower,limit);
   const frontiers=[...x].filter(pc=>pc!==a&&pc!==b&&y.has(pc)).sort((a,b)=>a-b).slice(0,4);
   for(const frontier of frontiers){
-   const one=explore(a,frontier),two=explore(b,frontier);
+   const one=explore(a,lower,frontier),two=explore(b,lower,frontier);
    if(!one||!two)continue;
    const all=[...one,...two],first=all[0]!;
    if(!all.every(other=>other.trace.length===first.trace.length&&other.trace.every((e,n)=>e===first.trace[n])&&
