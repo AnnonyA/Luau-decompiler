@@ -1,3 +1,4 @@
+import { retainProvenNumericSkip } from "./ZeroTripNumericEntry.js";
 import { shareMirroredLengthLatch } from "./MirroredLengthLatch.js";
 import { sharePeeledNumericTripEntry } from "./PeeledNumericTripEntry.js";
 import { shareMirroredRefInitializer } from "./MirroredRefInitializer.js";
@@ -29,6 +30,7 @@ function jump(op: Opcode, from: number, to: number): number | undefined {
  * its latch test. Split off just the initial test on the checked edge, so the
  * body dominates the remaining cycle. Effects in the body are never copied. */
 export function splitLoopEntryGuards(proto: Prototype): Prototype {
+  proto = retainProvenNumericSkip(proto);
   proto = shareMirroredLengthLatch(proto);
   proto = shareEquivalentLengthEntry(proto);
   proto = sharePeeledNumericTripEntry(proto);
