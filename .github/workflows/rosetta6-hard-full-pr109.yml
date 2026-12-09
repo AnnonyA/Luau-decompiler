@@ -1,0 +1,84 @@
+# Temporary validation for PR #109; remove this file before merging.
+name: Hard Full Rosetta 6 (PR 109)
+
+on:
+  pull_request:
+    types: [synchronize]
+    branches: [main]
+    paths: [".github/workflows/rosetta6-hard-full-pr109.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    if: github.event.pull_request.number == 109 && github.event.pull_request.head.repo.full_name == github.repository && github.event.before == '3ccc9bc548803d6b7911373902e56bb8edee85d2'
+    name: Hard Full stock (${{ matrix.engine.label }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        engine:
+          - label: base
+            sha: 2cb8070956b50a8c1bce8dcb13c6a17aa5fa07c4
+          - label: candidate
+            sha: 3ccc9bc548803d6b7911373902e56bb8edee85d2
+    env:
+      RAYON_NUM_THREADS: "4"
+      ROSETTA_SHA: cfbdabca80a74b7742aa39bd62483c5b6075c5ac
+      ENGINE_SHA: ${{ matrix.engine.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.engine.sha }}
+          path: engine
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build the pinned engine
+        working-directory: engine
+        run: |
+          test "$(git rev-parse HEAD)" = "$ENGINE_SHA"
+          npm ci
+          npm run build
+      - uses: actions/checkout@v4
+        with:
+          repository: Scrensayol/rosetta
+          ref: cfbdabca80a74b7742aa39bd62483c5b6075c5ac
+          path: rosetta
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.0"
+      - name: Build the pinned stock runner
+        working-directory: rosetta
+        run: |
+          test "$(git rev-parse HEAD)" = "$ROSETTA_SHA"
+          cargo build --release --locked
+      - name: Measure Hard Full only
+        working-directory: rosetta
+        shell: bash
+        run: |
+          out="$GITHUB_WORKSPACE/results"
+          mkdir -p "$out"
+          export ANNONYA_DIR="$GITHUB_WORKSPACE/engine"
+          {
+            printf 'engine=%s\nrosetta=%s\nthreads=%s\n' "$ENGINE_SHA" "$ROSETTA_SHA" "$RAYON_NUM_THREADS"
+            node --version
+            rustc --version
+            sha256sum target/release/rosetta adapters/annonya.sh
+          } > "$out/provenance.txt"
+          target/release/rosetta bench --tier hard-full \
+            --decompiler 'luvex=./adapters/annonya.sh {}' \
+            --version "luvex=$ENGINE_SHA" --gallery --out "$out" | tee "$out/bench.log"
+          test -s "$out/luvex-hard-full.json"
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rosetta6-hard-full-${{ matrix.engine.label }}-${{ matrix.engine.sha }}
+          path: results/
+          retention-days: 30
+          if-no-files-found: warn
