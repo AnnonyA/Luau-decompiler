@@ -64,9 +64,13 @@ export function decodeBytecode(input: Uint8Array | ArrayBuffer, options: DecodeO
   // Large homogeneous number pools use a compact, separately bounded
   // representation. An explicitly supplied constant count remains a hard cap.
   const numericPoolBudget = { remaining: options.limits?.maxConstantsPerPrototype === undefined ? 1 << 20 : 0 };
-  // Only proven AUX payload can use this separate physical-byte budget.
-  // An explicit reader instruction limit keeps its existing raw-word meaning.
-  const auxStorageBudget = {remaining: options.limits?.maxInstructionsPerPrototype === undefined ? 256 * 1024 : 0};
+  // Track retained over-cap raw code module-wide. The old PC Set was
+  // transient (one prototype at a time), so credit only the largest
+  // validation-index saving, never the sum of savings across prototypes.
+  // An explicit instruction limit keeps its raw-word meaning.
+  const auxStorageBudget = options.limits?.maxInstructionsPerPrototype === undefined
+    ? {used: 0, transientCredit: 0}
+    : undefined;
   for (let id = 0; id < protoCount; id++) {
     prototypes.push(readPrototype(reader, id, version, typesVersion, strings, limits, encoding, numericPoolBudget, auxStorageBudget));
   }
@@ -157,7 +161,7 @@ function readPrototype(
   limits: SafetyLimits,
   encoding: OpcodeEncodingState,
   numericPoolBudget: { remaining: number },
-  auxStorageBudget: { remaining: number },
+  auxStorageBudget: { used: number; transientCredit: number } | undefined,
 ): Prototype {
   let protoSize = 0;
   let protoStart = reader.offset;
@@ -186,13 +190,23 @@ function readPrototype(
 
   const codeSize = reader.varint();
   if (codeSize > limits.maxInstructionsPerPrototype) {
-    const excessBytes = (codeSize - limits.maxInstructionsPerPrototype) * Uint32Array.BYTES_PER_ELEMENT;
-    const frameEnd = protoStart + protoSize;
-    if (version < 12 || encoding.value !== "official" || excessBytes > auxStorageBudget.remaining ||
-        !fitsFramedInstructionBudget(reader, codeSize, frameEnd, limits.maxInstructionsPerPrototype)) {
-      throw new BytecodeError("limit", `instruction count ${codeSize} exceeds limit ${limits.maxInstructionsPerPrototype}`, reader.offset);
+    const maxOperations = limits.maxInstructionsPerPrototype;
+    const operations = auxStorageBudget && version >= 12 && encoding.value === "official"
+      ? countFramedOperations(reader, codeSize, protoStart + protoSize, maxOperations)
+      : undefined;
+    if (!auxStorageBudget || operations === undefined) {
+      throw new BytecodeError("limit", `instruction count ${codeSize} exceeds limit ${maxOperations}`, reader.offset);
     }
-    auxStorageBudget.remaining -= excessBytes;
+    const wordBytes = Uint32Array.BYTES_PER_ELEMENT;
+    const extra = (codeSize - maxOperations) * wordBytes;
+    // Account for the prior PC index at only one 32-bit unit per occupied
+    // slot (no Set/table overhead); charge the entire replacement bitmap.
+    const credit = Math.max(auxStorageBudget.transientCredit, operations * wordBytes - jumpBitmapBytes(codeSize));
+    if (auxStorageBudget.used + extra > 256 * 1024 + credit) {
+      throw new BytecodeError("limit", `instruction count ${codeSize} exceeds limit ${maxOperations}`, reader.offset);
+    }
+    auxStorageBudget.used += extra;
+    auxStorageBudget.transientCredit = credit;
   }
   let code: Uint32Array = new Uint32Array(codeSize);
   for (let i = 0; i < codeSize; i++) {
@@ -304,19 +318,19 @@ function readPrototype(
 /** Count opcode boundaries in the encoded frame; raw AUX data never starts
  * an instruction and may contain arbitrary low-byte values. The ordinary
  * decoder still validates operands, references, and proto metadata. */
-function fitsFramedInstructionBudget(
+function countFramedOperations(
   reader: BytecodeReader, words: number, frameEnd: number, instructionsLimit: number,
-): boolean {
+): number | undefined {
   const start = reader.offset;
-  if (frameEnd > reader.bytes.length || start + words * 4 >= frameEnd) return false;
+  if (frameEnd > reader.bytes.length || start + words * Uint32Array.BYTES_PER_ELEMENT >= frameEnd) return;
   let instructions = 0;
   let pc = 0;
   while (pc < words) {
     const opcode = reader.bytes[start + pc * 4]!;
-    if (!opcodeDescriptor(opcode) || ++instructions > instructionsLimit) return false;
+    if (!opcodeDescriptor(opcode) || ++instructions > instructionsLimit) return;
     pc += instructionWidth(opcode);
   }
-  return pc === words;
+  return pc === words ? instructions : undefined;
 }
 
 /** Check the entire fixed-width layout before allocating. Never admit
@@ -611,6 +625,10 @@ function countFollowingCaptures(code: Uint32Array, start: number): number {
   return count;
 }
 
+function jumpBitmapBytes(words: number): number {
+  return Math.ceil(words / 8);
+}
+
 function validateReferences(prototypes: Prototype[], _strings: string[], profile: BytecodeProfile): void {
   for (const proto of prototypes) {
     // DUPTABLE templates contain indices of string constants. The
@@ -642,7 +660,17 @@ function validateReferences(prototypes: Prototype[], _strings: string[], profile
     // Instructions carrying AUX consume two words; the second word is data,
     // not a valid jump destination. Preserve real instruction boundaries for
     // both ordinary branches and optimized FASTCALL skip targets.
-    const instructionStarts = new Set(proto.instructions.map((insn) => insn.pc));
+    let instructionStarts: Uint8Array | undefined;
+    const isInstructionStart = (pc: number): boolean => {
+      if (!instructionStarts) {
+        instructionStarts = new Uint8Array(jumpBitmapBytes(proto.code.length));
+        for (const {pc: start} of proto.instructions) {
+          const slot = start >>> 3;
+          instructionStarts[slot] = instructionStarts[slot]! | (1 << (start & 7));
+        }
+      }
+      return (instructionStarts[pc >>> 3]! & (1 << (pc & 7))) !== 0;
+    };
     // The Luau closure constructors (NEWCLOSURE and DUPCLOSURE) may
     // each be followed by a capture list. Recover the child from either
     // the prototype table or the DUPCLOSURE constant before checking arity.
@@ -710,7 +738,7 @@ function validateReferences(prototypes: Prototype[], _strings: string[], profile
         if (target < 0 || target > proto.code.length) {
           throw new BytecodeError("jump", `prototype ${proto.id} pc ${insn.pc} jumps outside the function`);
         }
-        if (target !== proto.code.length && !instructionStarts.has(target)) {
+        if (target !== proto.code.length && !isInstructionStart(target)) {
           throw new BytecodeError(
             "jump-boundary",
             `prototype ${proto.id} pc ${insn.pc} jumps to pc ${target} inside an instruction's AUX word`,

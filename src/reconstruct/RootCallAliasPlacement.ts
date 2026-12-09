@@ -46,7 +46,7 @@ export function placeRootCallAliases(ast: Chunk, raw: BytecodeModule): Chunk {
     if (s.kind !== "function-decl" || !s.local || b.scope === s.body || s.name !== b.name ||
         counts.get(s) !== 1 || b.writes.length || s.isVararg || b.reads.length < 4 ||
         frames.get(b.scope) !== ast.body) continue;
-    const groups = new Map<Block, typeof b.reads>();
+    const groups = new Map<Block, Array<(typeof b.reads)[number]>>();
     for (const r of b.reads) {
       const call = byRead.get(r.node);
       if (!call || counts.get(r.node) !== 1 || counts.get(call) !== 1 ||

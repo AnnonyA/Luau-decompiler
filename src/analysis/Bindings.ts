@@ -15,10 +15,14 @@ export interface LexicalBinding {
   declaration: Statement | Expression;
   scope: Block;
   depth: number;
-  reads: Reference[];
-  writes: Reference[];
+  reads: readonly Reference[];
+  writes: readonly Reference[];
   captured: boolean;
 }
+
+// Most lexical bindings have no subsequent write. Share only the immutable
+// empty view; a non-empty list is always private to its owning binding.
+const emptyReferences: readonly Reference[] = Object.freeze([]);
 
 /** Resolve identifier nodes, not spellings. Local initializers see the preceding
  * scope; repeat tests see body locals; loop bounds do not see loop variables. */
@@ -30,7 +34,7 @@ export function analyzeBindings(
   const scopes: Map<string, LexicalBinding>[] = [new Map()];
   const functions = [root];
   const declare = (name: string, declaration: Statement | Expression, scope: Block, declarationIndex?: number) => {
-    const binding: LexicalBinding = {name,declaration,declarationIndex,scope,depth:functions.length-1,reads:[],writes:[],captured:false};
+    const binding: LexicalBinding = {name,declaration,declarationIndex,scope,depth:functions.length-1,reads:emptyReferences,writes:emptyReferences,captured:false};
     bindings.push(binding); scopes.at(-1)!.set(name,binding);
   };
   const reference = (node: Identifier, scope: Block, statement: Statement, write=false, declarationRoot=false) => {
@@ -44,7 +48,12 @@ export function analyzeBindings(
       if (write) globalWrites.add(node.name);
       return;
     }
-    (write ? binding.writes : binding.reads).push({node,scope,statement,declarationRoot});
+    const key = write ? "writes" : "reads";
+    const list = binding[key];
+    const ref = {node,scope,statement,declarationRoot};
+    if (list === emptyReferences) binding[key] = [ref];
+    else (list as Reference[]).push(ref); // Allocated only above, while constructing the analysis.
+
     if (functions.length - 1 > binding.depth) {
       binding.captured = true;
       // Forward a grandchild's free binding through each enclosing closure.

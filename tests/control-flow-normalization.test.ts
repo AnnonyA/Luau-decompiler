@@ -13,6 +13,43 @@ const normalize = (instructions: number[], options: Parameters<typeof proto>[0] 
 };
 
 describe("reconstruction control-flow normalization", () => {
+  it("uses linear liveness for fixed packets without dropping an unknown arithmetic effect", () => {
+    const padding = Array<number>(1100).fill(abc(Opcode.NOP, 0, 0, 0));
+    const { normalized } = normalize([...padding,
+      ad(Opcode.LOADN, 2, 8), abc(Opcode.MINUS, 3, 2, 0), // both dead, primitive
+      abc(Opcode.ADD, 3, 0, 1), // result is dead, but operands may dispatch a metamethod
+      abc(Opcode.CALL, 0, 1, 2), abc(Opcode.RETURN, 0, 2, 0),
+    ], { maxStackSize: 4, numParams: 2, isVararg: false });
+    expect(normalized.prototypes[0]!.instructions.map(i => i.opcode)).toEqual([
+      Opcode.ADD, Opcode.CALL, Opcode.RETURN,
+    ]);
+  });
+
+  it("leaves an open result and fixed prefix to the general solver", () => {
+    const padding = Array<number>(1100).fill(abc(Opcode.NOP, 0, 0, 0));
+    const { normalized } = normalize([...padding,
+      ad(Opcode.LOADN, 0, 8), abc(Opcode.CALL, 1, 1, 0), abc(Opcode.RETURN, 0, 0, 0),
+    ], { maxStackSize: 4, numParams: 2, isVararg: false });
+    const ops = normalized.prototypes[0]!.instructions;
+    expect(ops.map(i => i.opcode)).toEqual([Opcode.LOADN, Opcode.CALL, Opcode.RETURN]);
+    expect(ops[1]!.call?.resultCount).toBe("multret");
+    expect(ops[2]!.b).toBe(0);
+  });
+
+  it("folds a closed small numeric packet but keeps an observable negative zero operation", () => {
+    const pad = Array<number>(1100).fill(abc(Opcode.NOP, 0, 0, 0));
+    const { original, normalized } = normalize([...pad,
+      ad(Opcode.LOADN, 0, 125), ad(Opcode.LOADN, 1, 10), abc(Opcode.MOD, 0, 0, 1),
+      ad(Opcode.LOADN, 1, 0), abc(Opcode.MINUS, 1, 1, 0),
+      abc(Opcode.RETURN, 0, 3, 0),
+    ], { maxStackSize: 2, isVararg: false });
+    expect(original.prototypes[0]!.instructions[1102]!.opcode).toBe(Opcode.MOD);
+    const ops = normalized.prototypes[0]!.instructions;
+    expect(ops.map(i => i.opcode)).toEqual([Opcode.LOADN, Opcode.LOADN, Opcode.MINUS, Opcode.RETURN]);
+    expect(ops[0]!.d).toBe(5);
+    expect(ops[0]!.originalPc).toBe(1102);
+  });
+
   it.each([Opcode.JUMP, Opcode.JUMPX])("keeps a short-skip landing as a NOP when its jump only reaches the next instruction (%s)", opcode => {
     const { normalized } = normalize([ad(Opcode.LOADN, 2, -3), abc(Opcode.FASTCALL1, 2, 2, 5),
       abc(Opcode.GETGLOBAL, 0, 0, 0), 0, abc(Opcode.GETTABLEKS, 0, 0, 0), 1,

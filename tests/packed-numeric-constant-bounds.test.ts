@@ -116,13 +116,29 @@ describe("framed instruction and AUX budgets", () => {
       .toThrow(/instruction count 500001 exceeds limit 500000/);
   });
 
-  it("rejects a frame that exceeds the hard auxiliary byte budget", () => {
+  const largeFrame = (ops: number, wide: number) => {
     const words: number[] = [];
-    // 565,537 words: one word beyond the 256 KiB supplementary budget.
-    for (let i = 0; i < 282_768; i++) words.push(abc(Opcode.LOADKX, 0), 0);
+    for (let i = 0; i < wide; i++) words.push(abc(Opcode.LOADKX, 0), 0);
+    for (let i = wide; i < ops - 1; i++) words.push(abc(Opcode.LOADNIL, 0));
     words.push(ret());
-    expect(() => decodeBytecode(chunk(frame([{kind:"number",value:7}], words)), {opcodeEncoding:"official"}))
-      .toThrow(/instruction count 565537 exceeds limit 500000/);
+    return frame([{kind:"number",value:7}], words);
+  };
+
+  it("admits validated extra AUX only against the genuine index savings", () => {
+    const bytecode = chunk(largeFrame(420_000, 400_000));
+    const decoded = decodeBytecode(bytecode, {opcodeEncoding:"official"}).module.prototypes[0]!;
+    expect(decoded.code.length).toBe(820_000);
+    expect(decoded.instructions.length).toBe(420_000);
+    expect(decoded.instructions[399_999]?.pc).toBe(799_998);
+    expect(decoded.instructions[400_000]?.pc).toBe(800_000);
+    expect(() => decodeBytecode(bytecode, {opcodeEncoding:"official", limits:{maxInstructionsPerPrototype:500_000}}))
+      .toThrow(/instruction count 820000 exceeds limit 500000/);
+  });
+
+  it("does not reuse transient savings for every retained code frame", () => {
+    const body = largeFrame(420_000, 400_000);
+    expect(() => decodeBytecode(chunk(body, body), {opcodeEncoding:"official"}))
+      .toThrow(/instruction count 820000 exceeds limit 500000/);
   });
 
   it("still rejects excess real operations and truncated AUX", () => {
