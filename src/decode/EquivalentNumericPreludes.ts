@@ -36,7 +36,7 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
    i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT)?[[i.pc,i.jumpTarget] as const]:[]);
  const covered=(i:DecodedInstruction)=>pinned.some(([lo,hi])=>lo<=i.pc&&i.pc<=hi);
  const allowed=(i:DecodedInstruction)=>{
-  if(covered(i)||(i.opcode!==Opcode.MOVE&&i.uses.some(r=>refs.has(r)))||i.defs.some(r=>refs.has(r)))return false;
+  if(covered(i)||(i.opcode!==Opcode.MOVE&&i.opcode!==Opcode.GETTABLE&&i.opcode!==Opcode.GETTABLEN&&i.uses.some(r=>refs.has(r)))||i.defs.some(r=>refs.has(r)))return false;
   return truthJump(i)||i.opcode===Opcode.JUMPIFNOTLT||i.opcode===Opcode.JUMPX||i.opcode===Opcode.NOP||i.opcode===Opcode.JUMP||i.opcode===Opcode.MOVE||
    i.opcode===Opcode.LOADN||i.opcode===Opcode.LOADK||i.opcode===Opcode.LOADKX||
    i.opcode===Opcode.ADD||i.opcode===Opcode.LENGTH||i.opcode===Opcode.SUBK||i.opcode===Opcode.GETTABLE||i.opcode===Opcode.GETTABLEN||i.opcode===Opcode.GETIMPORT;
@@ -73,6 +73,10 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
    if(pc<lower||pc>end||seen.has(pc))return;
    const path=new Set(seen);path.add(pc);
    const o=at(pc);if(!o||!allowed(o))return;
+   // A first table lookup may read a captured reference, matching the
+   // same initial value before any earlier observable operation can change it.
+   if((o.opcode===Opcode.GETTABLE||o.opcode===Opcode.GETTABLEN)&&
+      o.uses.some(r=>refs.has(r))&&trace.length!==0)return;
    const regs=before.slice(); let effects=trace;
    const fall=next(o);
    if(truthJump(o)||o.opcode===Opcode.JUMPIFNOTLT){
@@ -200,7 +204,7 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
  findPrep: for(const [n,prep] of ops.entries()){
   const numeric=prep.opcode===Opcode.FORNPREP;
   const test=numeric?ops[n+1]:prep;
-  if(!test||!truthJump(test)||covered(test)||refs.has(test.a))continue;
+  if(!test||!truthJump(test)||covered(test))continue;
   const entry=cfg.blocks[cfg.blockOfPc.get(test.pc)??-1];
   if(!entry||entry.unreachable||entry.instructions.at(-1)!==test)continue;
   if(numeric&&(entry.instructions.length!==1||entry.predecessors.length!==1||

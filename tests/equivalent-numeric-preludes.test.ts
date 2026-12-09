@@ -97,3 +97,23 @@ it.each(["same repeat prelude", "different length operand", "extra poll in body"
     expect(output.instructions.find(i=>i.pc===18)?.opcode).toBe(n.JUMPBACK);
     expect(output.instructions.find(i=>i.pc===18)?.jumpTarget).toBe(8);
   });
+
+it.each(["first reference read", "later reference read", "different receiver"] as const)(
+  "allows an initial reference snapshot but never reuses one after an effect (%s)", variant=>{
+    const n=Opcode, leading=()=>variant==="later reference read"?abc(n.GETTABLE,8,5,4):abc(n.NOP,0,0,0);
+    const {module}=decode(proto({numParams:6,maxStackSize:9,
+      children:[proto({numUpvalues:2,instructions:[abc(n.GETUPVAL,0,0,0),abc(n.RETURN,0,2,0)]})],
+      instructions:[
+        ad(n.LOADN,2,3),ad(n.LOADN,3,1),ad(n.LOADN,4,1),ad(n.FORNPREP,2,12),ad(n.JUMPIFNOT,0,5),
+        leading(),abc(n.GETTABLE,6,1,4),ad(n.LOADN,7,1),ad(n.JUMP,0,5),abc(n.NOP,0,0,0),
+        leading(),abc(n.GETTABLE,6,variant==="different receiver"?0:1,4),ad(n.LOADN,7,2),ad(n.JUMP,0,0),
+        abc(n.MOVE,7,6,0),ad(n.FORNLOOP,2,-6),ad(n.NEWCLOSURE,8,0),
+        abc(n.CAPTURE,1,0,0),abc(n.CAPTURE,1,1,0),abc(n.CLOSEUPVALS,0,0,0),abc(n.RETURN,6,2,0),
+      ]}));
+    const input=module.prototypes[module.mainProtoId]!;
+    const output=joinEquivalentNumericPreludes(input);
+    if(variant!=="first reference read"){expect(output).toBe(input);return;}
+    expect(output.instructions.find(i=>i.pc===4)?.opcode).toBe(n.JUMP);
+    expect(output.instructions.find(i=>i.pc===4)?.jumpTarget).toBe(10);
+    expect(output.instructions.find(i=>i.pc===15)?.jumpTarget).toBe(10);
+  });
