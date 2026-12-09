@@ -1,3 +1,4 @@
+import { joinIndexSnapshotTrip } from "./SnapshotTripSelector.js";
 import { shareCopiedListTripEntry, sharePeeledTableTripEntry } from "./PeeledTableTripEntry.js";
 import { retainProvenNumericSkip } from "./ZeroTripNumericEntry.js";
 import { shareMirroredLengthLatch } from "./MirroredLengthLatch.js";
@@ -586,10 +587,10 @@ export function joinCopiedNumericCallBody(proto:Prototype,children:readonly Prot
     if(offset<-32768||offset>32767)continue;
     words??=proto.code.slice(); words[test.pc]=encodeAd(Opcode.JUMP,0,offset);
   }
-  if(!words)return proto;
+  if(!words)return joinIndexSnapshotTrip(proto,children);
   const instructions=decodeCodeStream(words,proto.constants.length);
   for(const i of instructions)i.originalPc=origins.get(i.pc)??i.pc;
-  return {...proto,code:words,instructions};
+  return joinIndexSnapshotTrip({...proto,code:words,instructions},children);
 }
 
 
