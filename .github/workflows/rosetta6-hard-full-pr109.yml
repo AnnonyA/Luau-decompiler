@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   measure:
-    if: github.event.pull_request.number == 109 && github.event.pull_request.head.repo.full_name == github.repository && github.event.before == 'bf374589519e37bbc56346dd418819bbcae2ade6'
+    if: github.event.pull_request.number == 109 && github.event.pull_request.head.repo.full_name == github.repository && github.event.before == 'ab5d79f011895ca38fd9ca26b45c827814400303'
     name: Hard Full stock (${{ matrix.engine.label }})
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -21,7 +21,7 @@ jobs:
       matrix:
         engine:
           - label: candidate
-            sha: bf374589519e37bbc56346dd418819bbcae2ade6
+            sha: ab5d79f011895ca38fd9ca26b45c827814400303
     env:
       RAYON_NUM_THREADS: "4"
       ROSETTA_SHA: cfbdabca80a74b7742aa39bd62483c5b6075c5ac
