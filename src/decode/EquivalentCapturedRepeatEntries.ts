@@ -11,7 +11,7 @@ const scalarWrites = new Set([Opcode.MOVE, Opcode.LOADN, Opcode.LOADK, Opcode.LO
 const preservesTruth = new Set([Opcode.NOP, Opcode.COVERAGE, Opcode.MOVE, Opcode.LOADN, Opcode.LOADB,
   Opcode.LOADK, Opcode.LOADKX, Opcode.LOADNIL, Opcode.JUMP, Opcode.JUMPIF, Opcode.JUMPIFNOT]);
 
-type Path = { values: number[]; truth: Map<number, boolean>; effects: string[]; history: number; nextMethodCall?: number; visited: Set<number> };
+type Path = { end?: number; values: number[]; truth: Map<number, boolean>; effects: string[]; history: number; nextMethodCall?: number; visited: Set<number> };
 type Work = { pc: number; path: Path };
 
 /** A peeled entry can perform the same captured iteration via a different
@@ -35,8 +35,13 @@ export function shareEquivalentGuardedConstructorEntry(proto: Prototype): Protot
   return shareSelector(proto, "constructor");
 }
 
-function shareSelector(proto: Prototype, mode: "captured" | "scalar" | "constructor"): Prototype {
-  const scalar = mode === "scalar", constructor = mode === "constructor";
+export function shareEquivalentNumericRepeatGates(proto: Prototype): Prototype {
+  return shareSelector(proto,"numeric-repeat");
+}
+
+function shareSelector(proto: Prototype, mode: "captured" | "scalar" | "constructor" | "numeric-repeat"): Prototype {
+  const numericRepeat = mode === "numeric-repeat";
+  const scalar = mode === "scalar" || numericRepeat, constructor = mode === "constructor";
   const ops = proto.instructions;
   if (proto.locals.length || proto.feedback.length || ops.length > 1200 || proto.maxStackSize > 80 ||
       (mode === "captured" && !ops.some(i => i.opcode === Opcode.NAMECALL)) ||
@@ -74,6 +79,7 @@ function shareSelector(proto: Prototype, mode: "captured" | "scalar" | "construc
         select.jumpTarget - select.pc <= 50 &&
         ops.slice(pos+1,pos+45).some(op => op.opcode === Opcode.SETLIST && op.c > 0);
     }
+    if (numericRepeat) return polls.has(select.jumpTarget);
     const prep = numericPreps.get(select.pc);
     if (prep) return block.predecessors.length === 1 && block.instructions.length === 1 &&
       cfg.blocks[block.predecessors[0]!]!.instructions.at(-1) === prep;
@@ -147,14 +153,15 @@ function shareSelector(proto: Prototype, mode: "captured" | "scalar" | "construc
       if (found !== undefined) return found;
       const token = symbols.size + 1; symbols.set(key, token); return token;
     };
-    const enumerate = (start: number, stop: number): Path[] | undefined => {
+    const primitiveNumber = new Set<number>();
+    const enumerate = (start: number, frontiers: ReadonlySet<number>): Path[] | undefined => {
       const initial: Path = { values: Array.from({ length: proto.maxStackSize }, (_, r) => -r - 1),
         truth: new Map(), effects: [], history: 0, visited: new Set() };
       const pending: Work[] = [{ pc: start, path: initial }], result: Path[] = [];
       let steps = 0;
       while (pending.length) {
         const { pc, path } = pending.pop()!, { values, truth, effects, visited } = path;
-        if (pc === stop) { result.push(path); if (result.length > 12) return; continue; }
+        if (frontiers.has(pc)) { path.end=pc; result.push(path); if (result.length > 12) return; continue; }
         const point = byPc.get(pc);
         if (!point || protectedPc(pc) || ++steps > 256 || visited.has(pc) || effects.length > 32) return;
         visited.add(pc);
@@ -181,7 +188,7 @@ function shareSelector(proto: Prototype, mode: "captured" | "scalar" | "construc
         switch (opcode) {
           case Opcode.NOP: break;
           case Opcode.LOADN: {
-            const v = term("number",d); knownTruth.set(v,true); write(a,v); break;
+            const v = term("number",d); knownTruth.set(v,true); primitiveNumber.add(v); write(a,v); break;
           }
           case Opcode.LOADNIL: {
             const v = term("nil"); knownTruth.set(v,false); write(a,v); break;
@@ -193,6 +200,7 @@ function shareSelector(proto: Prototype, mode: "captured" | "scalar" | "construc
           case Opcode.LOADK: case Opcode.LOADKX: {
             const v = term("constant", i.constantIndex!), k = proto.constants[i.constantIndex ?? -1];
             if (k?.kind === "number" || k?.kind === "string") knownTruth.set(v,true);
+            if (k?.kind === "number") primitiveNumber.add(v);
             else if (k?.kind === "nil") knownTruth.set(v,false);
             else if (k?.kind === "boolean") knownTruth.set(v,k.value);
             write(a,v); break;
@@ -211,6 +219,27 @@ function shareSelector(proto: Prototype, mode: "captured" | "scalar" | "construc
             }
             target = certain === (opcode === Opcode.JUMPIF) ? i.jumpTarget : next;
             break;
+          }
+          case Opcode.JUMPIFEQ: case Opcode.JUMPIFNOTEQ: {
+            if (!numericRepeat || i.aux===undefined) return;
+            const x=read(a),y=read(i.aux);
+            // Comparing against a numeric constant cannot invoke __eq.
+            if (!primitiveNumber.has(x) && !primitiveNumber.has(y)) return;
+            const condition=term("number-equality",Math.min(x,y),Math.max(x,y));
+            let choice=truth.get(condition);
+            if (choice===undefined) {
+              const to=opcode===Opcode.JUMPIFEQ?i.jumpTarget:next;
+              if (to===undefined||truth.size>6) return;
+              pending.push({pc:to,path:{values:values.slice(),truth:new Map(truth).set(condition,true),
+                effects:effects.slice(),history:path.history,visited:new Set(visited)}});
+              choice=false;truth.set(condition,false);
+            }
+            target=choice===(opcode===Opcode.JUMPIFEQ)?i.jumpTarget:next;
+            break;
+          }
+          case Opcode.ADD: {
+            if (!numericRepeat) return;
+            write(a,effect("plain-add",[read(b),read(c)]));break;
           }
           case Opcode.MUL: write(a, effect("multiply", [read(b), read(c)])); break;
           case Opcode.ADDK: write(a, effect("add", [read(b), term("constant", i.constantIndex!)])); break;
@@ -263,32 +292,57 @@ function shareSelector(proto: Prototype, mode: "captured" | "scalar" | "construc
       }
       return result;
     };
-    let join = ipdom[candidate.id];
-    for (let depth = 0; depth < 2 && join !== undefined; depth++, join = ipdom[join]) {
-      const stop = cfg.blocks[join]?.startPc;
-      if (stop === undefined || stop === direct || stop === recurring || stop <= select.pc) continue;
+    const frontiers: Array<Set<number>>=[];
+    if (numericRepeat) {
+      const pos=ops.findIndex(i=>i.pc===recurring), [init,add,number,test]=ops.slice(pos,pos+4);
+      if (pos<0 || !init || add?.opcode!==Opcode.ADD || add.a!==add.b || add.c!==init.a ||
+          !number || (test?.opcode!==Opcode.JUMPIFEQ && test?.opcode!==Opcode.JUMPIFNOTEQ) ||
+          test.a!==add.a || test.aux!==number.a || ![init,number].every(i=>i.opcode===Opcode.LOADN||
+            i.opcode===Opcode.LOADK&&proto.constants[i.constantIndex??-1]?.kind==="number")) continue;
+      const trim=(start:number|undefined)=>{
+        for(let fuel=0; fuel<4 && start!==undefined;fuel++){
+          const item=byPc.get(start);
+          if(!item||protectedPc(start)) return;
+          if(item.i.opcode!==Opcode.JUMP) return start;
+          start=item.i.jumpTarget;
+        }
+      };
+      const yes=trim(test.jumpTarget),no=trim(byPc.get(test.pc)?.next);
+      if (yes===undefined||no===undefined||yes===no) continue;
+      frontiers.push(new Set([yes,no]));
+    } else {
+      let join = ipdom[candidate.id];
+      for (let depth=0; depth<2 && join!==undefined; depth++,join=ipdom[join]) {
+        const stop=cfg.blocks[join]?.startPc;
+        if(stop!==undefined && stop!==direct && stop!==recurring && stop>select.pc) frontiers.push(new Set([stop]));
+      }
+    }
+    for (const stops of frontiers) {
       // Never collapse copies at an open VM-top boundary. The identical
       // explicit scalar prefix does not establish the identity of an
       // incoming producer or the lifetime of its variable-width pack.
-      const frontier = byPc.get(stop)?.i;
-      if (frontier?.call?.argumentCount === "multret" || frontier?.call?.resultCount === "multret" ||
+      if ([...stops].some(pc=>{
+        const frontier=byPc.get(pc)?.i;
+        return frontier?.call?.argumentCount === "multret" || frontier?.call?.resultCount === "multret" ||
           (frontier?.opcode === Opcode.GETVARARGS && frontier.b === 0) ||
           (frontier?.opcode === Opcode.SETLIST && frontier.c === 0) ||
-          (frontier?.opcode === Opcode.RETURN && frontier.b === 0)) continue;
-      const left = enumerate(direct, stop), right = enumerate(recurring, stop);
+          (frontier?.opcode === Opcode.RETURN && frontier.b === 0);
+      })) continue;
+      const left = enumerate(direct, stops), right = enumerate(recurring, stops);
       if (!left?.length || !right?.length) continue;
-      const scratch = new Map<number, boolean>();
+      const scratch = new Map<string, boolean>();
       let matched = false;
       const equivalent = left.every(x => right.every(y => {
         if ([...x.truth].some(([key, value]) => y.truth.has(key) && y.truth.get(key) !== value)) return true;
         matched = true;
-        if (x.effects.length !== y.effects.length || x.effects.some((e, n) => e !== y.effects[n]) ||
+        if (x.end===undefined || x.end!==y.end || x.effects.length !== y.effects.length || x.effects.some((e, n) => e !== y.effects[n]) ||
             (!scalar && !x.effects.some(e => e.startsWith('["ref-closure",'))) ||
             (constructor && !x.effects.some(e => e.startsWith('["fixed-list",')))) return false;
         return x.values.every((value, slot) => {
           if (value === y.values[slot]) return true;
-          if (!scratch.has(slot)) scratch.set(slot, scratch.size < 3 && scratchUnused(stop, slot));
-          return scratch.get(slot)!;
+          const key=`${x.end}:${slot}`;
+          if (!scratch.has(key)) scratch.set(key, scratch.size < (numericRepeat?6:3) && scratchUnused(x.end!, slot));
+          return scratch.get(key)!;
         });
       }));
       if (!matched || !equivalent) continue;

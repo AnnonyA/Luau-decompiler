@@ -1,10 +1,11 @@
+import { sharePeeledNumericTripEntry } from "./PeeledNumericTripEntry.js";
 import { shareMirroredRefInitializer } from "./MirroredRefInitializer.js";
 import { shareGuardedLiteralEntry } from "./GuardedLiteralEntry.js";
 import { shareMirroredFixedCallGuard } from "./MirroredFixedCallGuard.js";
 import { splitPrivatePolledCounterLatch } from "./PrivatePolledCounterLatch.js";
 import { shareKnownNumericPretest } from "./KnownNumericPretest.js";
 import { shareMirroredNilCounterEntry } from "./MirroredNilCounterEntries.js";
-import { shareEquivalentCapturedRepeatEntry, shareEquivalentScalarLoopEntries, shareEquivalentGuardedConstructorEntry } from "./EquivalentCapturedRepeatEntries.js";
+import { shareEquivalentCapturedRepeatEntry, shareEquivalentScalarLoopEntries, shareEquivalentGuardedConstructorEntry, shareEquivalentNumericRepeatGates } from "./EquivalentCapturedRepeatEntries.js";
 import { buildControlFlowGraph } from "../cfg/ControlFlowGraph.js";
 import { findCyclicComponents } from "../cfg/Cycles.js";
 import { decodeCodeStream, type DecodedInstruction } from "./DecodedInstruction.js";
@@ -27,6 +28,8 @@ function jump(op: Opcode, from: number, to: number): number | undefined {
  * its latch test. Split off just the initial test on the checked edge, so the
  * body dominates the remaining cycle. Effects in the body are never copied. */
 export function splitLoopEntryGuards(proto: Prototype): Prototype {
+  proto = sharePeeledNumericTripEntry(proto);
+  proto = shareEquivalentNumericRepeatGates(proto);
   proto = shareGuardedLiteralEntry(proto);
   proto = shareMirroredRefInitializer(proto);
   proto = shareEquivalentGuardedConstructorEntry(proto);
