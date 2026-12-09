@@ -142,6 +142,7 @@ import { DiagnosticBag, type Diagnostic } from "./diagnostics.js";
 import { disassembleModule } from "./disasm/Disassembler.js";
 import { printLuau, hasArtificialComments, type PrintOptions } from "./print/LuauPrinter.js";
 import { reconstructFunction } from "./reconstruct/Reconstructor.js";
+import { exceedsGuardedNumericBudget } from "./reconstruct/GuardedNumericBudget.js";
 import { lowerClosureIdentity } from "./reconstruct/ClosureIdentityLowering.js";
 import { recoverClosureFactories } from "./reconstruct/ClosureInlineRecovery.js";
 import { applyRuntimeContext, parseRuntimeContext, type RuntimeContext } from "./reconstruct/RuntimeContext.js";
@@ -204,26 +205,6 @@ export function defaultCleanupOptions(options: DecompileOptions = {}): CleanupOp
   };
 }
 
-// Late source cleanup assumes structured regions. Cap the size of a
-// speculative reconstruction before passing it to the costlier cleanup
-// walks; ordinary reconstruction is unaffected. Count occurrences even
-// when a source expression is shared in memory but printed several times.
-function exceedsGuardedNumericBudget(root: unknown): boolean {
-  const work = [root];
-  let budget = 1 << 17;
-  while (work.length) {
-    const value = work.pop();
-    if (!value || typeof value !== "object") continue;
-    if (Array.isArray(value)) {
-      for (const element of value) work.push(element);
-      continue;
-    }
-    if ("kind" in value && typeof value.kind === "string" && --budget < 0) return true;
-    for (const child of Object.values(value)) if (child && typeof child === "object") work.push(child);
-  }
-  return false;
-}
-
 export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOptions = {}): DecompileResult {
   const diagnostics = new DiagnosticBag();
   let decoded: DecodeResult;
@@ -279,9 +260,11 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
 
   try {
     let reconstructionModule = normalizeControlFlow(decoded.module);
-    let reconstructed = reconstructFunction(reconstructionModule, reconstructionModule.prototypes[main.id]!);
     const fallback = guardedNumericFallback(reconstructionModule);
-    if (fallback && exceedsGuardedNumericBudget(reconstructed.body)) {
+    const guardedIds = fallback ? new Set(reconstructionModule.prototypes
+      .filter((p, i) => p !== fallback.prototypes[i]).map(p => p.id)) : undefined;
+    let reconstructed = reconstructFunction(reconstructionModule, reconstructionModule.prototypes[main.id]!, undefined, guardedIds);
+    if (fallback && exceedsGuardedNumericBudget(reconstructed.guardedNumericBodies)) {
       reconstructionModule = fallback;
       reconstructed = reconstructFunction(reconstructionModule, reconstructionModule.prototypes[main.id]!);
     }

@@ -492,3 +492,51 @@ print(a, b, c, seen)
   expect(execFileSync(vm,[path],{encoding:'utf8',timeout:5000})).toBe('430\tnil\tupdated\t215\n');
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+it('spills only proven first-result locals when scalar slots exceed the ceiling',async()=>{
+ const call=(name:string,args:Expression[]):Expression=>({kind:'call',callee:ident(name),args,open:true});
+ const effect=(name:string,args:Expression[]):Statement=>({kind:'expression-stmt',expression:call(name,args)});
+ const local=(name:string,value:Expression):Statement=>({kind:'local',names:[name],values:[value]});
+ const stmts:Statement[]=[];
+ for(let i=1;i<=216;i++)stmts.push(local('long'+i,call('produce',[lit(i)])));
+ for(let group=0;group<2;group++){
+  for(let i=1;i<=40;i++)stmts.push(local('thin'+group+'_'+i,call('produce',[lit(-i)])));
+  for(let i=0;i<130;i++)stmts.push(effect('tick',[]));
+  for(let i=1;i<=40;i++)stmts.push(effect('checkShort',[lit(-i),ident('thin'+group+'_'+i)]));
+ }
+ for(let i=1;i<=216;i++)stmts.push(effect('checkLong',[lit(i),ident('long'+i)]));
+ stmts.push({kind:'return',values:[ident('long215'),ident('long216'),lit(null)]});
+ const result=boundLocalLifetimes(chunk(stmts),{foldSingleUseTemps:false});
+ expect(analyzeBindings(result.body).bindings.filter(b=>b.name.startsWith('luvexScratch'))).toHaveLength(1);
+ const vm=process.env.LUVEX_NATIVE_LUAU;if(!vm)return;
+ const {mkdtempSync,rmSync,writeFileSync}=await import('node:fs');
+ const {execFileSync}=await import('node:child_process');
+ const {printLuau}=await import('../src/print/LuauPrinter.ts');
+ const dir=mkdtempSync('/tmp/luvex-private-slot-');
+ try{
+  const file=dir+'/test.luau';
+  writeFileSync(file,`
+local last, reads, shorts, ticks = 0, 0, 0, 0
+local function produce(i)
+ if i > 0 then assert(i == last + 1); last = i
+ else assert(last == 216 and i == -(shorts % 40 + 1)); shorts += 1 end
+ if i % 2 == 0 then return nil, "second" end
+ return i, "second"
+end
+local function check(i, v, ...)
+ assert(select("#", ...) == 0)
+ if i % 2 == 0 then assert(v == nil) else assert(v == i) end
+end
+local function tick() ticks += 1 end
+local function checkShort(i, v, ...) check(i, v, ...); assert(ticks == (shorts / 40) * 130) end
+local function checkLong(i, v, ...) check(i, v, ...); reads += 1 end
+local function fixture()
+`+printLuau(result)+`
+end
+local result = table.pack(fixture())
+assert(result.n == 3 and result[1] == 215 and result[2] == nil and result[3] == nil)
+print(last,reads,shorts,ticks)
+`);
+  expect(execFileSync(vm,[file],{encoding:'utf8'}).trim()).toBe('216\t216\t80\t260');
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});

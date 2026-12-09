@@ -1,6 +1,6 @@
 import { buildControlFlowGraph } from "../cfg/ControlFlowGraph.js";
 import { decodeCodeStream } from "./DecodedInstruction.js";
-import { encodeAbc, isFastCall, Opcode } from "./Opcode.js";
+import { CaptureType, encodeAbc, encodeAd, isFastCall, Opcode } from "./Opcode.js";
 import type { Prototype } from "./Prototype.js";
 
 const truth = (op: Opcode) => op === Opcode.JUMPIF || op === Opcode.JUMPIFNOT;
@@ -76,4 +76,55 @@ export function shareIdenticalVarargLanes(proto: Prototype): Prototype {
     return {...proto, code, instructions};
   }
   return proto;
+}
+
+/** Preserve both independently computed producers, but give the shared
+ * table fill one keyed write and one adjacent open vararg input. */
+export function shareOpenVarargFill(proto: Prototype): Prototype {
+  const ops = proto.instructions;
+  if (!proto.isVararg || proto.locals.length || proto.feedback.length ||
+      ops.length > 2048 || !ops.some(i => i.opcode === Opcode.SETLIST && i.c === 0)) return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const targets = new Set<number>(), pinned = new Set<number>(), refs = new Set<number>();
+  for (const i of ops) {
+    if (i.capture?.type === CaptureType.REF) refs.add(i.capture.source);
+    if (i.jumpTarget === undefined) continue;
+    targets.add(i.jumpTarget);
+    if (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT)
+      for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  }
+  let code: Uint32Array | undefined;
+  for (const join of cfg.blocks) {
+    const fill = join.instructions[0];
+    if (join.unreachable || join.predecessors.length !== 2 || fill?.opcode !== Opcode.SETLIST ||
+        fill.c !== 0 || fill.aux !== 1 || fill.b <= fill.a || pinned.has(fill.pc) ||
+        [...refs].some(r => r >= fill.b)) continue;
+    const packet = (id: number) => {
+      const block = cfg.blocks[id]!, last = block.instructions.at(-1);
+      if (block.unreachable || block.successors.length !== 1 || block.successors[0] !== join.id) return;
+      const jump = last?.opcode === Opcode.JUMP && last.jumpTarget === fill.pc;
+      const pack = jump ? block.instructions.at(-2) : last;
+      const store = block.instructions.at(jump ? -3 : -2);
+      if (pack?.opcode !== Opcode.GETVARARGS || pack.b !== 0 || pack.a !== fill.b ||
+          store?.opcode !== Opcode.SETTABLE || store.b !== fill.a || store.pc + store.width !== pack.pc ||
+          pack.pc + pack.width !== (jump ? last!.pc : fill.pc) ||
+          pinned.has(store.pc) || pinned.has(pack.pc) || targets.has(pack.pc) ||
+          (jump && (pinned.has(last!.pc) || targets.has(last!.pc)))) return;
+      return {store, pack, jump};
+    };
+    const a = packet(join.predecessors[0]!), b = packet(join.predecessors[1]!);
+    if (!a || !b || a.jump === b.jump || a.store.rawWord !== b.store.rawWord ||
+        a.pack.rawWord !== b.pack.rawWord) continue;
+    const [copy, home] = a.jump ? [a, b] : [b, a];
+    const distance = home.store.pc - copy.store.pc - 1;
+    if (distance < -32768 || distance > 32767 ||
+        (code && (code[copy.store.pc] !== copy.store.rawWord || code[home.store.pc] !== home.store.rawWord))) continue;
+    code ??= proto.code.slice();
+    code[copy.store.pc] = encodeAd(Opcode.JUMP, 0, distance);
+  }
+  if (!code) return proto;
+  const original = new Map(ops.map(i => [i.pc, i.originalPc ?? i.pc]));
+  const instructions = decodeCodeStream(code, proto.constants.length)
+    .map(i => ({...i, originalPc: original.get(i.pc)}));
+  return {...proto, code, instructions};
 }

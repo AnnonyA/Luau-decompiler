@@ -216,7 +216,7 @@ it.each([false,true])("keeps earlier fields and holes before a positive-index ta
 it("preserves the counted open varargs across several effectful diamonds",()=>{
   const input=program(false,false,false,{diamonds:5});
   paired(input,"201\n202\n203\n204\n205\nsecond\n2\t17\tnil\n101\n102\n103\n104\n105\nfirst\n2\t17\tnil\n");
-  expect(sourceOf(input)).toMatch(/\w+ = \{\s*\[[^\]]+\]\s*=.*?,\s*\.\.\.,?\s*\}/s);
+  expect(sourceOf(input)).toMatch(/(?:\w+ =|return) \{\s*\[[^\]]+\]\s*=.*?,\s*\.\.\.,?\s*\}/s);
 });
 
 it("does not fold a table whose original allocation can be observed by a call",()=>{

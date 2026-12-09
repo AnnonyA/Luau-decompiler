@@ -6,7 +6,9 @@ import { expect, it } from "vitest";
 import { decompile } from "../src/decompile.ts";
 import { abc, ad, CaptureType, compile, Opcode, proto } from "./helpers.ts";
 
-it.each([0, 2])("keeps the return arity across a terminal capture close (B=%i)", arity => {
+it.each([
+  [0, false], [2, false], [0, true], [2, true],
+] as const)("keeps the return arity across a terminal capture close (B=%i, shared=%s)", (arity, sharedClose) => {
   // Each branch invokes a different callback with a closure over the same
   // mutable cell, then closes the cell and forwards the terminal result.
   const body = proto({
@@ -19,7 +21,7 @@ it.each([0, 2])("keeps the return arity across a terminal capture close (B=%i)",
       ad(Opcode.NEWCLOSURE, 4, 0), abc(Opcode.CAPTURE, CaptureType.REF, 3),
       ad(Opcode.JUMPIFNOT, 0, 5),
       abc(Opcode.MOVE, 5, 1), abc(Opcode.MOVE, 6, 4), abc(Opcode.CALL, 5, 2, arity),
-      abc(Opcode.CLOSEUPVALS, 3), ad(Opcode.JUMP, 0, 4),
+      sharedClose ? abc(Opcode.NOP) : abc(Opcode.CLOSEUPVALS, 3), ad(Opcode.JUMP, 0, sharedClose ? 3 : 4),
       abc(Opcode.MOVE, 5, 2), abc(Opcode.MOVE, 6, 4), abc(Opcode.CALL, 5, 2, arity),
       abc(Opcode.CLOSEUPVALS, 3), abc(Opcode.RETURN, 5, arity),
     ],

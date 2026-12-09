@@ -55,3 +55,37 @@ end
     ]);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+function wideRecord(observe = false) {
+  const words = [abc(Opcode.PREPVARARGS, 8), abc(Opcode.NEWTABLE, 8, 1), 0];
+  for (let i = 0; i < 6; i++) {
+    words.push(ad(Opcode.JUMPIFNOT, i, 3), abc(Opcode.MOVE, 9, 7),
+      observe && i === 2 ? abc(Opcode.MOVE, 10, 8) : ad(Opcode.LOADN, 10, i + 1),
+      abc(Opcode.CALL, 9, 2, 1));
+  }
+  words.push(abc(Opcode.MOVE, 9, 7), ad(Opcode.LOADN, 10, 99), abc(Opcode.CALL, 9, 2, 2),
+    abc(Opcode.SETTABLE, 9, 8, 6), abc(Opcode.GETVARARGS, 9),
+    abc(Opcode.SETLIST, 8, 9, 0), 1, abc(Opcode.RETURN, 8, 2));
+  return proto({numParams: 8, maxStackSize: 11, isVararg: true, instructions: words});
+}
+
+it("keeps a keyed open vararg fill across several effectful diamonds, not an observed owner", async () => {
+  const {nativeChildOutput} = await import("./native-child-output.ts");
+  const positives = wideRecord(), observed = wideRecord(true);
+  const render = (child: typeof positives) => {
+    const result = decompile(compile(proto({children: [child],
+      instructions: [ad(Opcode.NEWCLOSURE, 0, 0), abc(Opcode.RETURN, 0, 2)]})));
+    if (!result.ok) throw Error(result.error);
+    return result.source;
+  };
+  expect(render(positives)).toMatch(/\{\s*\[[^\]]+\]\s*=\s*[^,]+,\s*\.\.\.\s*\}/);
+  expect(render(observed)).not.toMatch(/\{\s*\[[^\]]+\]\s*=\s*[^,]+,\s*\.\.\.\s*\}/);
+  const out = nativeChildOutput(positives, `
+local function tap(n) print(n); return n+1 end
+local result=run(true,false,true,false,true,true,"n",tap,1,nil,3,nil)
+print(result.n,table.unpack(result,1,4))
+local empty=run(false,false,false,false,false,false,"n",tap)
+print(empty.n,empty[1])
+`);
+  if (out !== undefined) expect(out).toBe("1\n3\n5\n6\n99\n100\t1\tnil\t3\tnil\n99\n100\tnil\n");
+});

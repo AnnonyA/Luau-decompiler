@@ -38,7 +38,7 @@ import { analyzeClosureCachePriming, closureCacheKey, type CaptureIdentity } fro
 import { groupDebugDeclarations, parallelLocalDefinitions } from "./DebugDeclarations.js";
 import { sharedGuardShape, sharedGuardRegion, twoSidedGuardRegion } from "./SharedGuards.js";
 import { nativeUpvalueTypes } from "./NativeFormalTypes.js";
-import { provesPrivateOpenListSuffix, type PrivateListEntry } from "./PrivateOpenListSuffix.js";
+import { provesPrivateOpenListSuffix } from "./PrivateOpenListSuffix.js";
 import { restoreTemplateFieldOrder } from "./TemplateFieldOrder.js";
 
 export interface FunctionIr {
@@ -273,6 +273,7 @@ export interface ReconstructedFunction {
   workingNames: ReadonlySet<string>;
   /** Identity proof limits are observable to API callers, not hidden in source. */
   closureIdentityDiagnostics: readonly Diagnostic[];
+  guardedNumericBodies: readonly Block[];
 }
 
 export interface CaptureBinding {
@@ -295,6 +296,7 @@ export function reconstructFunction(
   module: BytecodeModule,
   proto: Prototype,
   parentContext?: ChildContext,
+  guardedNumericIds?: ReadonlySet<number>,
 ): ReconstructedFunction {
   const allocator = parentContext ? new NameAllocator(parentContext.allocator) : moduleNameAllocator(module);
   const seen = new Set<number>(), reusable = new Set<number>();
@@ -304,7 +306,7 @@ export function reconstructFunction(
     if (seen.has(id)) reusable.add(id);
     else seen.add(id);
   }
-  const names = new ReconstructionNames(analyzeClosureCachePriming(module), reusable);
+  const names = new ReconstructionNames(analyzeClosureCachePriming(module), reusable, guardedNumericIds);
   const result = buildFunction(module, proto, allocator, parentContext?.captures ?? new Map(), names);
   names.finish();
   return result;
@@ -314,7 +316,8 @@ export function reconstructFunction(
  * when every function that produced that spelling agrees on its origin. */
 class ReconstructionNames {
   constructor(readonly closureCachePrimes: ReadonlyMap<string, readonly CaptureIdentity[]>,
-    readonly reusableCaptureProtos: ReadonlySet<number>) {}
+    readonly reusableCaptureProtos: ReadonlySet<number>,
+    readonly guardedNumericIds?: ReadonlySet<number>) {}
   readonly closureIdentityDiagnostics: Diagnostic[] = [];
   private readonly identityNotes = new Set<string>();
   identityDiagnostic(code: string, prototypeId: number, pc: number, message: string): void {
@@ -330,10 +333,14 @@ class ReconstructionNames {
 
   // A speculative guard may reconstruct a child and then discard its entire
   // path. Merge only the functions that survive the final parent rollback.
-  readonly functions: Array<{prototypeId: number; allocator: NameAllocator}> = [];
+  readonly functions: Array<{prototypeId: number; allocator: NameAllocator; guardedBody?: Block}> = [];
+  readonly guardedNumericBodies: Block[] = [];
 
   finish(): void {
-    for (const {prototypeId, allocator} of this.functions) this.record(prototypeId, allocator);
+    for (const {prototypeId, allocator, guardedBody} of this.functions) {
+      this.record(prototypeId, allocator);
+      if (guardedBody) this.guardedNumericBodies.push(guardedBody);
+    }
   }
 
   private record(prototypeId: number, allocator: NameAllocator): void {
@@ -373,7 +380,7 @@ function buildFunction(
   const builder = new SourceBuilder(module, proto, ir, allocator, captures, names, family);
   const reconstructedBody = block(builder.build());
   const body = proto.locals.length ? groupDebugDeclarations(reconstructedBody) : reconstructedBody;
-  names.functions.push({prototypeId: proto.id, allocator});
+  names.functions.push({prototypeId: proto.id, allocator, guardedBody: names.guardedNumericIds?.has(proto.id) ? body : undefined});
   return {
     name: proto.debugName,
     params: builder.params,
@@ -385,6 +392,7 @@ function buildFunction(
     nameStems: names.nameStems,
     workingNames: names.workingNames,
     closureIdentityDiagnostics: names.closureIdentityDiagnostics,
+    guardedNumericBodies: names.guardedNumericBodies,
   };
 }
 
@@ -630,7 +638,11 @@ class SourceBuilder {
     for (const join of blocks) {
       const first = join.instructions[0], ret = join.instructions.at(-1);
       if (join.unreachable || ret?.opcode !== Opcode.RETURN) continue;
-      const directReturn = join.instructions.length === 1 && ret.b === 0;
+      // An open return may close upvalues in the shared terminal block.
+      // Render the producer as a tail expression on each path: Luau
+      // evaluates it before closing the same frame, without a scalar phi.
+      const directReturn = ret.b === 0 &&
+        join.instructions.slice(0, -1).every(insn => insn.opcode === Opcode.CLOSEUPVALS);
       // A producer can run arbitrary code before the VM reads the sink's
       // frame. A source call with a nested producer evaluates its callee
       // and fixed arguments first, so none of those slots may be REF cells.
@@ -947,9 +959,11 @@ class SourceBuilder {
         statements.push(...this.emitLoop(loop, visited));
         current = this.scopedExitContinuations.get(loop) ?? this.loopFollow(loop);
         if (activeLoop && loop !== activeLoop && current === activeLoop.header &&
-            current !== requestedStop && current !== stop) {
+            (activeLoop.kind === "infinite" || current !== requestedStop && current !== stop)) {
           // A completed inner loop can return directly to the outer test.
-          // Keep that continue in this arm; other arms can own a shared tail.
+          // An infinite outer header is a true backedge even when an arm
+          // also uses it as the boundary. Keep that transfer in this arm;
+          // another arm can own the statements printed after it.
           statements.push({kind: "continue"});
           break;
         }
@@ -966,7 +980,9 @@ class SourceBuilder {
             ((current !== requestedStop && current !== stop) ||
              this.preparedDirectlyResumesOuter(block, preparedLoop, activeLoop))) {
           // A completed inner loop can return directly to the outer test.
-          // Keep that continue in this arm; other arms can own a shared tail.
+          // An infinite outer header is a true backedge even when an arm
+          // also uses it as the boundary. Keep that transfer in this arm;
+          // another arm can own the statements printed after it.
           statements.push({kind: "continue"});
           break;
         }
@@ -4003,7 +4019,7 @@ class SourceBuilder {
     sink: DecodedInstruction, fields: TableField[], pending: PendingTable | undefined, statements: Statement[],
   ): boolean {
     const start = sink.aux ?? 1;
-    if (sink.c !== 0 || start <= 1) return false;
+    if (sink.c !== 0 || start < 1) return false;
     // The regular pending constructor already keeps an ordinary contiguous
     // prefix and its open tail in one literal.
     if (pending?.register === sink.a && pending.fields.length === start - 1 &&
@@ -4012,29 +4028,35 @@ class SourceBuilder {
     const {cfg, ssa, dominators} = this.ir;
     const home = cfg.blockOfPc.get(sink.pc);
     if (home === undefined) return false;
+    if (start === 1) {
+      // A first fill on a join edge may restore the common binding.
+      // Leave observations and other work after the fill to the existing
+      // choice of owner; moving that storage can change emitted aliases.
+      const block = cfg.blocks[home]!;
+      if (block.successors.length !== 1 || block.instructions.some(op => op.pc > sink.pc &&
+          op.opcode !== Opcode.JUMP && op.opcode !== Opcode.NOP)) return false;
+    }
     const value = ssa.useAt.get(`${home}:${sink.pc}:${sink.a}`);
     const reaching = value === undefined ? undefined : ssa.values[value];
     const allocation = reaching?.instruction;
-    const cellsClosedAt = (reg: number, block: number, pc: number) =>
-      !this.referenceCaptureCanReach(reg, pc) || this.noOpenCellsAtPrep(block, pc, reg, true);
-    if (!cellsClosedAt(sink.a, home, sink.pc)) return false;
-    let entry: PrivateListEntry | undefined;
-    if (allocation) {
-      const origin = cfg.blockOfPc.get(allocation.pc);
-      if (origin === undefined || !cellsClosedAt(sink.a, origin, allocation.pc)) return false;
-    } else if (reaching?.op.kind === "phi" && pending?.register !== sink.a) {
-      const phi = ssa.phis.get(reaching.block)?.find(p => p.value === value && p.register === sink.a);
-      if (phi?.operands.length !== 2) return false;
-      const arms: PrivateListEntry["arms"][number][] = [];
-      for (const arm of phi.operands) {
-        const origin = ssa.values[arm.value];
-        if (!origin?.instruction || origin.block !== arm.pred ||
-            !cellsClosedAt(sink.a, arm.pred, origin.instruction.pc)) return false;
-        arms.push({predecessor: arm.pred, allocation: origin.instruction});
+    const noOpenCell = (op: DecodedInstruction, block: number) =>
+      !this.referenceCaptureCanReach(sink.a, op.pc) || this.noOpenCellsAtPrep(block, op.pc, sink.a, true);
+    let joined: {join: number; entries: DecodedInstruction[]} | undefined;
+    if (reaching?.op.kind === "phi" && !allocation) {
+      const entries: DecodedInstruction[] = [];
+      for (const operand of reaching.op.operands) {
+        const incoming = ssa.values[operand.value];
+        const make = incoming?.instruction;
+        if (!make || incoming.block !== operand.pred || !noOpenCell(make, operand.pred)) return false;
+        entries.push(make);
       }
-      entry = {join: reaching.block, arms};
-    } else return false;
-    if (!provesPrivateOpenListSuffix(sink, allocation, start + fields.length - 1, cfg, dominators, entry)) return false;
+      joined = {join: reaching.block, entries};
+    } else {
+      const origin = allocation && cfg.blockOfPc.get(allocation.pc);
+      if (!allocation || origin === undefined || !noOpenCell(allocation, origin)) return false;
+    }
+    if (!noOpenCell(sink, home) ||
+        !provesPrivateOpenListSuffix(sink, allocation, start + fields.length - 1, cfg, dominators, joined)) return false;
     if (allocation && pending?.register === sink.a && !pending.flushed && pending.startPc === allocation.pc) {
       statements.push(...this.flushPending(pending));
     }
@@ -4260,10 +4282,22 @@ class SourceBuilder {
     const blocks=new Set<number>(),stores=new Set<number>(), pending=[originId];
     const recordWrites: Array<{block:number;pc:number;scalar:boolean}> = [];
     let sink:number|undefined, instructions=0, backwards=false, varargSink:DecodedInstruction|undefined;
+    // Wider proofs are only useful for one exact keyed write directly
+    // before an open vararg fill. Keep the old search bound for other
+    // constructors, and still prove a private acyclic allocation path.
+    let wideKeyed: boolean | undefined;
+    const canSearchWider = (): boolean => wideKeyed ??= this.proto.instructions.length <= 2048 &&
+      this.proto.instructions.some((fill,n,ops) => {
+        const producer = ops[n-1], store = ops[n-2];
+        return fill.opcode===Opcode.SETLIST && fill.a===reg && fill.c===0 && fill.aux===1 &&
+          producer?.opcode===Opcode.GETVARARGS && producer.b===0 && producer.a===fill.b &&
+          store?.opcode===Opcode.SETTABLE && store.b===reg && store.a!==reg && store.c!==reg &&
+          store.pc+store.width===producer.pc && producer.pc+producer.width===fill.pc;
+      });
     while(pending.length){
       const id=pending.pop()!;
       if(blocks.has(id))continue;
-      if(blocks.size>=10)return;
+      if(blocks.size>=24 || blocks.size>=10 && !canSearchWider())return;
       const b=cfg.blocks[id]!;
       if(b.unreachable||!this.ir.dominators.dominates(originId,id))return;
       blocks.add(id);
@@ -4271,7 +4305,7 @@ class SourceBuilder {
       for(let n=0;n<b.instructions.length;n++){
         const i=b.instructions[n]!;
         if(id===originId&&i.pc<=table.startPc)continue;
-        if(++instructions>85)return;
+        if(++instructions>150 || instructions>85 && !canSearchWider())return;
         if(i.opcode===Opcode.SETLIST&&i.a===reg){
           const producer=b.instructions[n-1];
           const vararg=producer?.opcode===Opcode.GETVARARGS&&producer.b===0;
@@ -4312,6 +4346,7 @@ class SourceBuilder {
     // private table is not needed by any branch while computing that key.
     const privateVararg=varargSink!==undefined&&recordWrites.length===1&&recordWrites[0]!.block===sink&&
       recordWrites[0]!.pc===varargSink.pc-2;
+    if((blocks.size>10||instructions>85)&&!privateVararg)return;
     if(!privateVararg&&(backwards||varargSink||stores.size<2||recordWrites.some(write=>!write.scalar)))return;
     if(privateVararg&&backwards){
       // A shuffled edge may go back in PC order without forming a loop.

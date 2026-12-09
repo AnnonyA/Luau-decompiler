@@ -83,3 +83,111 @@ it("keeps the unlinked prototype available for retry, not as the primary reconst
   const ordinary = normalizeControlFlow(decode(proto({instructions:[abc(Opcode.RETURN,0,1)]})).module);
   expect(guardedNumericFallback(ordinary)).toBeUndefined();
 });
+
+function twoFrontiers(openFirst = false) {
+  const words: number[] = [];
+  for (let run = 0; run < 2; run++) {
+    const write = (hot: boolean, open = false) => words.push(
+      abc(Opcode.MOVE, 8, hot ? 3 : 2), abc(Opcode.MOVE, 9, 7),
+      abc(Opcode.CALL, 8, 2, open ? 0 : 1),
+    );
+    words.push(abc(Opcode.MOVE, 5, run), ad(Opcode.LOADN, 6, 1), ad(Opcode.LOADN, 7, 1));
+    const prep = words.length;
+    words.push(0, 0);
+    write(false);
+    const join = words.length;
+    words.push(ad(Opcode.JUMP, 0, 3));
+    const hot = words.length;
+    write(true);
+    if (openFirst && run === 0) write(true, true);
+    const latch = words.length;
+    words.push(ad(Opcode.FORNLOOP, 5, hot - latch - 1));
+    words[prep] = ad(Opcode.FORNPREP, 5, latch - prep);
+    words[prep + 1] = ad(Opcode.JUMPIF, 4, hot - prep - 2);
+    if (run === 0) words.push(abc(Opcode.MOVE, 8, 2), ad(Opcode.LOADN, 9, 99), abc(Opcode.CALL, 8, 2, 1));
+    expect(join + 1).toBe(hot);
+  }
+  words.push(abc(Opcode.RETURN, 0, 1));
+  return proto({ numParams: 5, maxStackSize: 10, instructions: words });
+}
+
+it("proves two ordered frontiers even when they reuse the numeric registers", () => {
+  const input = decode(twoFrontiers()).module.prototypes[0]!;
+  const linked = linkDualLaneNumericPrep(input, true);
+  expect(linked.maxStackSize).toBe(input.maxStackSize + 2);
+  const cfg = buildControlFlowGraph(linked);
+  expect(findNaturalLoops(cfg, computeDominators(cfg)).filter(loop => loop.kind === "numeric-for")).toHaveLength(2);
+  const trace = nativeChildOutput(twoFrontiers(), `
+    local function cold(i) print("cold", i) end
+    local function hot(i) print("hot", i) end
+    run(2, 1, cold, hot, false)
+    run(0, 1, cold, hot, true)
+  `);
+  if (trace !== undefined) expect(trace).toBe("cold\t1\nhot\t2\ncold\t99\ncold\t1\ncold\t99\nhot\t1\n");
+});
+
+it("retains the open first frontier while independently linking the closed second one", () => {
+  const input = decode(twoFrontiers(true)).module.prototypes[0]!;
+  const linked = linkDualLaneNumericPrep(input, true);
+  expect(linked.maxStackSize).toBe(input.maxStackSize + 1);
+  const firstStep = input.instructions.find(i => i.opcode === Opcode.FORNLOOP)!;
+  const firstLink = linked.instructions.find(i => i.originalPc === firstStep.pc)!;
+  expect(firstLink.rawWord).toBe(firstStep.rawWord);
+});
+
+function copiedStepEntry(different = false, bothMatch = false) {
+  const words = [
+    abc(Opcode.MOVE, 5, 0), ad(Opcode.LOADN, 6, 1), ad(Opcode.LOADN, 7, 1),
+    ad(Opcode.FORNPREP, 5, 11),   // 3 -> 15 (zero trip)
+    ad(Opcode.JUMPIF, 1, 2),      // 4 -> 7 (selector's hot copy)
+    abc(Opcode.MOVE, 8, bothMatch ? 3 : 2),
+    ad(Opcode.JUMP, 0, 4),       // 6 -> 11
+    abc(Opcode.MOVE, 8, 3),
+    ad(Opcode.JUMP, 0, 2),       // 8 -> 11
+    abc(Opcode.MOVE, 8, different ? 4 : 3),
+    ad(Opcode.JUMP, 0, 0),       // 10 -> 11
+    abc(Opcode.MOVE, 9, 7),
+    abc(Opcode.CALL, 8, 2, 1),
+    ad(Opcode.FORNLOOP, 5, -5),  // 13 -> 9 (latch's hot copy)
+    abc(Opcode.RETURN, 0, 1),
+    abc(Opcode.RETURN, 0, 1),
+  ];
+  return proto({ numParams: 5, maxStackSize: 10, instructions: words });
+}
+
+it("recognizes a copied step entry without deleting either packet", () => {
+  const original = decode(copiedStepEntry()).module.prototypes[0]!;
+  const linked = linkDualLaneNumericPrep(original, true);
+  expect(linked.maxStackSize).toBe(original.maxStackSize + 1);
+  for (const pc of [5, 7, 9]) {
+    expect(linked.instructions.find(i => i.originalPc === pc)?.rawWord).toBe(original.code[pc]);
+  }
+  const trace = nativeChildOutput(copiedStepEntry(), `
+    local function cold(i) print("cold",i) end
+    local function hot(i) print("hot",i) end
+    run(0, false, cold, hot, nil)
+    run(2, false, cold, hot, nil)
+    run(2, true, cold, hot, nil)
+  `);
+  if (trace !== undefined) expect(trace).toBe("cold\t1\nhot\t2\nhot\t1\nhot\t2\n");
+});
+
+it("does not equate copied frontiers that read different callbacks", () => {
+  const original = decode(copiedStepEntry(true)).module.prototypes[0]!;
+  expect(linkDualLaneNumericPrep(original, true)).toBe(original);
+});
+
+it("keeps both selector arms when each matches the copied latch packet", () => {
+  const bytes = copiedStepEntry(false, true);
+  const original = decode(bytes).module.prototypes[0]!;
+  const linked = linkDualLaneNumericPrep(original, true);
+  expect(linked.maxStackSize).toBe(original.maxStackSize + 1);
+  const trace = nativeChildOutput(bytes, `
+    local function cold() error("unexpected callback") end
+    local function hot(i) print("hot",i) end
+    run(0, false, cold, hot, nil)
+    run(2, false, cold, hot, nil)
+    run(2, true, cold, hot, nil)
+  `);
+  if (trace !== undefined) expect(trace).toBe("hot\t1\nhot\t2\nhot\t1\nhot\t2\n");
+});

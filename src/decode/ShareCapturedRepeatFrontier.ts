@@ -65,10 +65,19 @@ export function shareCapturedRepeatFrontier(p: Prototype): Prototype {
   }
 
   for (const loop of cfg.blocks) {
-    const [write, read, test] = loop.instructions;
-    if (loop.unreachable || loop.instructions.length !== 3 || write?.opcode !== Opcode.SETUPVAL ||
-        read?.opcode !== Opcode.GETUPVAL || read.b !== write.b || test?.opcode !== Opcode.JUMPXEQKN ||
-        test.a !== read.a || test.jumpTarget === undefined || loop.fallthrough === undefined) continue;
+    const [write, read, candidate, comparison] = loop.instructions;
+    if (loop.unreachable || write?.opcode !== Opcode.SETUPVAL ||
+        read?.opcode !== Opcode.GETUPVAL || read.b !== write.b) continue;
+    // The shared test can compare the reread cell directly to a literal,
+    // or materialize that literal in a distinct scratch register first.
+    // Accept only the native not-equal direction with fallthrough retry;
+    // do not change either successor or skip any part of the comparison.
+    const fused = loop.instructions.length === 3 && candidate?.opcode === Opcode.JUMPXEQKN;
+    const materialized = loop.instructions.length === 4 && candidate?.opcode === Opcode.LOADK &&
+        p.constants[candidate.constantIndex ?? -1]?.kind === "number" &&
+        candidate.a !== read.a && comparison?.opcode === Opcode.JUMPIFNOTEQ && comparison.aux === candidate.a;
+    const test = fused ? candidate : materialized ? comparison : undefined;
+    if (!test || test.a !== read.a || test.jumpTarget === undefined || loop.fallthrough === undefined) continue;
     const fromRetry = new Set<number>();
     const pending = [loop.fallthrough];
     while (pending.length) {

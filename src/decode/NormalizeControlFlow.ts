@@ -1,12 +1,18 @@
 import {shareCanonicalNumericAllocationExits} from "./ShareCanonicalNumericAllocationExits.js";
-import {removeDeadNumericPrepMoves} from "./RemoveDeadNumericPrepMoves.js";
 import {shareCopiedCapturedRepeat} from "./ShareCopiedCapturedRepeat.js";
+import {shareGuardedListAllocations} from "./ShareGuardedListAllocations.js";
+import {shareEquivalentRemainderEntries} from "./ShareEquivalentRemainderEntries.js";
+import {sharePrivateOpenResultTail} from "./SharePrivateOpenResultTail.js";
+import {shareKnownNilPollingEntry} from "./ShareKnownNilPollingEntry.js";
+import {shareLoopPretests} from "./ShareLoopPretests.js";
 import {shareCapturedRepeatFrontier} from "./ShareCapturedRepeatFrontier.js";
-import {shareIdenticalVarargLanes} from "./ShareIdenticalVarargLanes.js";
-import {shareEquivalentNumericExit, shareTypedNumericFrontiers} from "./ShareTypedNumericFrontiers.js";
+import {removeDeadNumericPrepMoves} from "./RemoveDeadNumericPrepMoves.js";
+import {shareIdenticalVarargLanes, shareOpenVarargFill} from "./ShareIdenticalVarargLanes.js";
 import {shareCopiedNumericJoin} from "./ShareCopiedNumericJoin.js";
 import {shareCopiedMoveCycleEntry} from "./ShareCopiedMoveCycleEntry.js";
+import {shareEquivalentNumericExit, shareTypedNumericFrontiers} from "./ShareTypedNumericFrontiers.js";
 import {shareEquivalentNumericEntry} from "./ShareEquivalentNumericEntry.js";
+import {splitExternalDispatchEntries} from "./SplitExternalDispatchEntries.js";
 import {sharePeeledOrderedEntry} from "./SharePeeledOrderedEntry.js";
 import {shareCopiedRepeatUpdate} from "./ShareCopiedRepeatUpdate.js";
 import {shareOpenCallListJoin} from "./ShareOpenCallListJoin.js";
@@ -88,7 +94,12 @@ function normalizeModule(module: BytecodeModule): BytecodeModule {
   const unlinked = new Map<number, Prototype>();
   const prototypes = module.prototypes.map(prototype => {
     const source = hasUnusableLocalDebugInfo(prototype) ? { ...prototype, locals: [] } : prototype;
-    const compact = normalizePrototype(source, module.prototypes);
+    // Keep an already-proven common header intact before the literal folder
+    // removes only the first-trip tests and leaves extra entries into its body.
+    const listSource = shareGuardedListAllocations(source);
+    const polledSource = shareKnownNilPollingEntry(listSource);
+    const earlyPretests = shareLoopPretests(polledSource);
+    const compact = earlyPretests === polledSource ? normalizePrototype(polledSource, module.prototypes) : layoutControlFlow(earlyPretests);
     const laidOut = layoutControlFlow(compact);
     const normalizedLayout = laidOut === compact ? compact : normalizePrototype(laidOut, module.prototypes);
     const laidOutNormalized = laidOut !== compact && normalizedLayout.locals.length === 0 && normalizedLayout.feedback.length === 0 &&
@@ -125,30 +136,48 @@ function normalizeModule(module: BytecodeModule): BytecodeModule {
     const repeated = shareCopiedRepeatUpdate(shareOpenCallListJoin(withNumericLookup));
     const ordered = sharePeeledOrderedEntry(repeated);
     const positioned = ordered === repeated ? repeated : layoutControlFlow(ordered);
-    const numericEntry = shareEquivalentNumericEntry(positioned);
-    const positionedNumeric = numericEntry === positioned ? positioned : layoutControlFlow(numericEntry);
+    const split = splitExternalDispatchEntries(positioned);
+    const dispatched = split === positioned ? positioned : layoutControlFlow(split);
+    const numericEntry = shareEquivalentNumericEntry(dispatched);
+    const positionedNumeric = numericEntry === dispatched ? dispatched : layoutControlFlow(numericEntry);
     const fixedConsumerPack = factorOpenArgumentEntries(positionedNumeric, false, true);
     const withFixedConsumerPack = fixedConsumerPack === positionedNumeric ? positionedNumeric :
       normalizePrototype(layoutControlFlow(fixedConsumerPack), module.prototypes);
-    const copied = shareTypedNumericFrontiers(shareIdenticalVarargLanes(shareCopiedNumericJoin(shareCopiedMoveCycleEntry(withFixedConsumerPack))));
-    const copiedLayout = copied === withFixedConsumerPack ? copied : normalizePrototype(layoutControlFlow(copied), module.prototypes);
-    let dualLane = linkDualLaneNumericPrep(copiedLayout, true);
-    if (dualLane === copiedLayout) {
-      let sharedExitPrep: number | undefined;
-      const sharedExit = shareEquivalentNumericExit(copiedLayout, pc => { sharedExitPrep = pc; });
-      if (sharedExitPrep !== undefined) {
-        const linkedExit = linkDualLaneNumericPrep(sharedExit, true, sharedExitPrep);
+    const typed = shareTypedNumericFrontiers(shareOpenVarargFill(shareIdenticalVarargLanes(shareCopiedNumericJoin(shareCopiedMoveCycleEntry(withFixedConsumerPack)))));
+    const typedLayout = typed === withFixedConsumerPack ? typed : normalizePrototype(layoutControlFlow(typed), module.prototypes);
+    let dualLane = linkDualLaneNumericPrep(typedLayout, true);
+    if (dualLane === typedLayout) {
+      let provenPrep: number | undefined;
+      const sharedExit = shareEquivalentNumericExit(typedLayout, pc => { provenPrep = pc; });
+      if (provenPrep !== undefined) {
+        const linkedExit = linkDualLaneNumericPrep(sharedExit, true, provenPrep);
         if (linkedExit !== sharedExit) dualLane = linkedExit;
       }
     }
-    const linkedLayout = dualLane === copiedLayout ? copiedLayout : layoutControlFlow(dualLane);
-    const sharedRepeat = shareCopiedCapturedRepeat(shareCapturedRepeatFrontier(linkedLayout));
-    const repeatLayout = sharedRepeat === linkedLayout ? linkedLayout : layoutControlFlow(sharedRepeat);
-    const cleanPrep = removeDeadNumericPrepMoves(repeatLayout);
-    const normalized = shareCanonicalNumericAllocationExits(cleanPrep === repeatLayout ? repeatLayout : layoutControlFlow(cleanPrep));
-    if (dualLane !== copiedLayout) {
-      unlinked.set(prototype.id, copiedLayout);
-      if (copiedLayout !== prototype) normalizationSources.set(copiedLayout, normalizationSource(source));
+    const linkedLayout = dualLane === typedLayout ? typedLayout : layoutControlFlow(dualLane);
+    const cleanPrep = removeDeadNumericPrepMoves(linkedLayout);
+    const cleanLayout = cleanPrep === linkedLayout ? linkedLayout : layoutControlFlow(cleanPrep);
+    const canonicalExits = shareCanonicalNumericAllocationExits(cleanLayout);
+    const sharedRepeat = shareCopiedCapturedRepeat(shareCapturedRepeatFrontier(canonicalExits));
+    const repeatLayout = sharedRepeat === cleanLayout ? cleanLayout : layoutControlFlow(sharedRepeat);
+    const sharedPretests = shareLoopPretests(repeatLayout);
+    const pretestLayout = sharedPretests === repeatLayout ? repeatLayout : layoutControlFlow(sharedPretests);
+    const polled = shareKnownNilPollingEntry(pretestLayout);
+    const pollLayout = polled === pretestLayout ? pretestLayout : layoutControlFlow(polled);
+    const resultTail = sharePrivateOpenResultTail(pollLayout);
+    const tailLayout = resultTail === pollLayout ? pollLayout : layoutControlFlow(resultTail);
+    const remainderEntries = shareEquivalentRemainderEntries(tailLayout);
+    const remainderLayout = remainderEntries === tailLayout ? tailLayout : layoutControlFlow(remainderEntries);
+    const guardedLists = shareGuardedListAllocations(remainderLayout);
+    const guardedListLayout = guardedLists === remainderLayout ? remainderLayout : layoutControlFlow(guardedLists);
+    const copiedArithmetic = shareCopiedCycleEntryLookup(guardedListLayout,true);
+    const copiedSubtract = shareCopiedSubtractionEntry(copiedArithmetic);
+    const subtractionLayout = copiedSubtract === guardedListLayout ? guardedListLayout : layoutControlFlow(copiedSubtract);
+    const directLookup = shareCopiedNumericLookupEntry(subtractionLayout, true);
+    const normalized = directLookup === subtractionLayout ? subtractionLayout : layoutControlFlow(directLookup);
+    if (dualLane !== typedLayout) {
+      unlinked.set(prototype.id, typedLayout);
+      if (typedLayout !== prototype) normalizationSources.set(typedLayout, normalizationSource(source));
     }
     if (normalized !== prototype) normalizationSources.set(normalized, normalizationSource(source));
     return normalized;
@@ -407,7 +436,7 @@ export function resolveSingleTripWhile(proto: Prototype): Prototype {
 /** A cyclic dispatcher can enter either at the shared field read or
  * after an identical read on an incoming edge. Redirect the copied read,
  * not the edge before it, so each execution still reads the field once. */
-export function shareCopiedCycleEntryLookup(proto: Prototype): Prototype {
+export function shareCopiedCycleEntryLookup(proto: Prototype, arithmeticOnly = false): Prototype {
   const ops = proto.instructions;
   if (proto.locals.length || proto.feedback.length || ops.length > 4096 ||
       !ops.some(i => i.jumpTarget !== undefined && i.jumpTarget < i.pc)) return proto;
@@ -431,8 +460,12 @@ export function shareCopiedCycleEntryLookup(proto: Prototype): Prototype {
       const exactLookup = lookup?.opcode === Opcode.GETTABLEKS && packet.length === 1;
       const exactRefresh = lookup?.opcode === Opcode.GETTABLE && packet.length === 3 &&
         packet[1]?.opcode === Opcode.GETTABLEKS && packet[1].b === lookup.a && packet[2]?.opcode === Opcode.MOVE;
+      const number = packet[1]?.constantIndex;
+      const exactArithmetic = lookup?.opcode === Opcode.GETTABLE && packet.length === 3 &&
+        packet[1]?.opcode === Opcode.LOADK && number!==undefined && proto.constants[number]?.kind==="number" &&
+        packet[2]?.opcode === Opcode.MINUS && packet[2].b===packet[1].a;
       const isPinned = (i: DecodedInstruction) => pinned.has(i.pc) || i.width===2 && pinned.has(i.pc+1);
-      if ((!exactLookup && !exactRefresh) || packet.some(isPinned) ||
+      if ((arithmeticOnly ? !exactArithmetic : !exactLookup && !exactRefresh) || packet.some(isPinned) ||
           block.successors.length !== 1 || block.successors[0] !== body) continue;
       const copies: Array<[DecodedInstruction, number]> = [];
       const parents = outside(body);
@@ -440,7 +473,7 @@ export function shareCopiedCycleEntryLookup(proto: Prototype): Prototype {
         const before = cfg.blocks[id]!;
         const jump = before.instructions.at(-1);
         const end = before.instructions.length -
-          (jump?.opcode === Opcode.JUMP || jump?.opcode === Opcode.JUMPX ? 1 : 0);
+          (jump?.opcode === Opcode.JUMP || (!arithmeticOnly && jump?.opcode === Opcode.JUMPX) ? 1 : 0);
         const copy = before.instructions.slice(Math.max(0,end-packet.length),end);
         const candidate = copy[0];
         if (before.successors.length !== 1 || !candidate || copy.length !== packet.length ||
@@ -460,6 +493,54 @@ export function shareCopiedCycleEntryLookup(proto: Prototype): Prototype {
       for (const i of instructions) i.originalPc = original.get(i.pc) ?? i.pc;
       return {...proto, code, instructions};
     }
+  }
+  return proto;
+}
+
+/** A peeled comparison may enter a remainder loop through an identical
+ * subtraction that falls through to its common body. The latch's copy
+ * already serves the other entry. Share the operation, not either guard. */
+export function shareCopiedSubtractionEntry(proto: Prototype): Prototype {
+  const ops = proto.instructions;
+  if (proto.locals.length || proto.feedback.length || ops.length > 4096 ||
+      !ops.some(i => i.opcode === Opcode.SUB) ||
+      !ops.some(i => i.opcode === Opcode.JUMP && i.jumpTarget !== undefined && i.jumpTarget < i.pc)) return proto;
+  const cfg = buildControlFlowGraph(proto);
+  const pinned = new Set<number>();
+  for (const i of ops) if (i.jumpTarget !== undefined &&
+      (isFastCall(i.opcode) || i.opcode === Opcode.LOADB || i.opcode === Opcode.FINCONSTRUCT)) {
+    for (let pc = i.pc; pc <= i.jumpTarget; pc++) pinned.add(pc);
+  }
+  for (const body of cfg.blocks) {
+    const parents = body.predecessors.map(id => cfg.blocks[id]!).filter(b => !b.unreachable);
+    if (body.unreachable || parents.length !== 2) continue;
+    const early = parents.find(b => b.startPc < body.startPc && b.instructions.length === 1 &&
+      b.instructions[0]?.opcode === Opcode.SUB && b.instructions[0].pc + 1 === body.startPc);
+    const late = parents.find(b => b.startPc > body.startPc && b.instructions.length === 2 &&
+      b.instructions[0]?.opcode === Opcode.SUB && b.instructions[1]?.opcode === Opcode.JUMP);
+    if (!early || !late || early.successors.length !== 1 || late.successors.length !== 1 ||
+        late.predecessors.filter(id => !cfg.blocks[id]!.unreachable).length < 2) continue;
+    const copy = early.instructions[0]!, operation = late.instructions[0]!;
+    if (copy.rawWord !== operation.rawWord || [...early.instructions, ...late.instructions].some(i => pinned.has(i.pc))) continue;
+    // Prove a local route from the body to the latch without traversing
+    // enclosing backedges: they could make unrelated copies look cyclic.
+    const reached = new Set<number>(), pending = [body.id];
+    while (pending.length && reached.size < 128 && !reached.has(late.id)) {
+      const id = pending.pop()!;
+      if (reached.has(id)) continue;
+      reached.add(id);
+      for (const next of cfg.blocks[id]!.successors) {
+        if (next > id && next <= late.id && !cfg.blocks[next]!.unreachable) pending.push(next);
+      }
+    }
+    if (!reached.has(late.id)) continue;
+    const delta = operation.pc - copy.pc - 1;
+    if (delta < -32768 || delta > 32767) continue;
+    const code = proto.code.slice();
+    code[copy.pc] = encodeAd(Opcode.JUMP, 0, delta);
+    const instructions = decodeCodeStream(code, proto.constants.length);
+    for (const [index, i] of instructions.entries()) i.originalPc = ops[index]!.originalPc ?? i.pc;
+    return {...proto, code, instructions};
   }
   return proto;
 }
@@ -4141,6 +4222,25 @@ export function linkNumericStepEntries(proto: Prototype, prototypes: readonly Pr
         const entry = directStore ? packet(first) : undefined;
         return (repeated !== undefined && entry?.key === repeated.key && entry.tail === repeated.tail) ||
           (widerFastCall && sharesPeeledOpening(first, repeatedAt, step));
+      });
+    }
+    if (matching.length === 0 && insns[repeatedAt]?.opcode === Opcode.GETTABLE) {
+      matching = candidates.filter(first => {
+        const select = insns[first]!, prep = insns[first - 1]!;
+        if ((select.opcode !== Opcode.JUMPIF && select.opcode !== Opcode.JUMPIFNOT) ||
+            select.a >= step.a && select.a <= step.a + 2 ||
+            !leadsToStep(prep, step)) return false;
+        const taken = skip(index.get(select.jumpTarget!)), fall = skip(first + 1);
+        if (taken === undefined || fall === undefined || taken === fall ||
+            (taken !== repeatedAt && fall !== repeatedAt)) return false;
+        // The selector itself is a register truth test. It need not be
+        // invariant: both arms replay the same effectful indexed reads
+        // in order before one common continuation that owns this latch.
+        // Keep a differing operand, poll, or destination as a separate
+        // entry rather than changing which arm a subsequent trip takes.
+        const copy = taken === repeatedAt ? fall : taken;
+        return insns[copy]?.opcode === Opcode.GETTABLE &&
+          sharesPeeledOpening(copy, repeatedAt, step);
       });
     }
     if (matching.length !== 1) continue;

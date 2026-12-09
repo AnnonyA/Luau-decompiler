@@ -12,7 +12,7 @@ const next=(op:DecodedInstruction)=>op.pc+op.width;
  * arm performs the same indexed read and copy. Account for short-lived
  * extra moves without treating repeated truth tests or VM top as reads
  * of stale registers on impossible paths. */
-export function shareCopiedNumericLookupEntry(proto:Prototype):Prototype {
+export function shareCopiedNumericLookupEntry(proto:Prototype, directOnly=false):Prototype {
   const ops=proto.instructions;
   if(proto.locals.length||proto.feedback.length||ops.length>8192||
     !ops.some(i=>i.opcode===Opcode.FORNPREP)||!ops.some(i=>i.opcode===Opcode.FORNLOOP))return proto;
@@ -121,17 +121,39 @@ export function shareCopiedNumericLookupEntry(proto:Prototype):Prototype {
     const prep=preheader.instructions.at(-1);
     if(preheader.unreachable||prep?.opcode!==Opcode.FORNPREP)continue;
     const entry=blocks[preheader.fallthrough??-1];
-    const gate=entry?.instructions[0];
-    if(!entry||!gate||entry.instructions.length!==1||!truthTest(gate)||
-      entry.predecessors.length!==1||entry.predecessors[0]!==preheader.id)continue;
+    if(!entry||entry.predecessors.length!==1||entry.predecessors[0]!==preheader.id)continue;
+    const gate=entry.instructions[0];
+    if(!directOnly&&(!gate||entry.instructions.length!==1||!truthTest(gate)))continue;
+    if(directOnly&&(entry.instructions.length!==2||gate?.opcode!==Opcode.MOVE))continue;
     const exit=afterJumpChain(start(preheader.branch));
     if(exit===undefined)continue;
     const matches=latches.filter(b=>b.instructions.at(-1)!.a===prep.a&&afterJumpChain(start(b.fallthrough))===exit);
     if(matches.length!==1)continue;
     const latch=matches[0]!;
     const hot=blocks[latch.branch??-1];
-    if(!hot||hot===entry||hot.predecessors.length!==1||hot.predecessors[0]!==latch.id||
-      hot.instructions.length!==3)continue;
+    if(!hot||hot===entry||hot.predecessors.length!==1||hot.predecessors[0]!==latch.id)continue;
+    if(directOnly) {
+      // Layout can duplicate the first effectful lookup just before a
+      // nested loop. The numeric step enters its copy on later trips.
+      const [scratch,first]=entry.instructions, [lookup,jump]=hot.instructions;
+      if(entry.instructions.length!==2||hot.instructions.length!==2||
+        scratch?.opcode!==Opcode.MOVE||first?.opcode!==Opcode.GETTABLE||
+        lookup?.rawWord!==first.rawWord||!jump||!inertJump(jump)||
+        entry.successors.length!==1||start(entry.successors[0])!==jump.jumpTarget||
+        jump.jumpTarget===exit||jump.jumpTarget===hot.startPc||
+        [first.a,first.b,first.c,prep.a,prep.a+1,prep.a+2].includes(scratch.a)||
+        ops.some(op=>isFastCall(op.opcode)&&op.jumpTarget!==undefined&&
+          op.pc<scratch.pc&&op.jumpTarget>=scratch.pc))continue;
+      if(++attempts>8)break;
+      if(!scratchUnread(hot.startPc,scratch.a))continue;
+      const offset=hot.startPc-scratch.pc-1;
+      if(offset>=0&&offset<=32767) {
+        edits.set(scratch.pc,encodeAd(Opcode.JUMP,0,offset));
+        edits.set(first.pc,Opcode.NOP);
+      }
+      continue;
+    }
+    if(!gate||entry.instructions.length!==1||!truthTest(gate)||hot.instructions.length!==3)continue;
     const [lookup,move,jump]=hot.instructions;
     if(lookup?.opcode!==Opcode.GETTABLE||move?.opcode!==Opcode.MOVE||!jump||!inertJump(jump)||
       refs.has(lookup.a)||refs.has(move.a)||jump.jumpTarget===undefined||

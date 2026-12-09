@@ -57,3 +57,26 @@ it.each(["same", "different result", "different iterator", "interruptible adapte
     expect(linked === p).toBe(variant !== "same");
   },
 );
+
+it.each(["same", "different lookup", "different destination", "poll"] as const)(
+  "reuses a first-trip selector only when both lanes repeat the exact indexed read (%s)", variant => {
+    const { module } = decode(proto({ numParams: 3, maxStackSize: 8, instructions: [
+      ad(Opcode.LOADN, 3, 3), ad(Opcode.LOADN, 4, 1), ad(Opcode.LOADN, 5, 1),
+      ad(Opcode.FORNPREP, 3, 8), // 3 -> 12 (exhaustion)
+      ad(Opcode.JUMPIF, 0, 2), // 4 -> 7 or 5
+      abc(Opcode.GETTABLE, 6, variant === "different lookup" ? 2 : 1, 5),
+      ad(variant === "poll" ? Opcode.JUMPBACK : Opcode.JUMP, 0, variant === "different destination" ? 3 : 2),
+      abc(Opcode.GETTABLE, 6, 1, 5),
+      ad(Opcode.JUMP, 0, 0),
+      abc(Opcode.SETTABLE, 6, 2, 5),
+      ad(Opcode.FORNLOOP, 3, -4), // 10 -> 7 or 11
+      ad(Opcode.JUMP, 0, 0),
+      abc(Opcode.RETURN, 2, 2),
+    ] }));
+    const original = module.prototypes[module.mainProtoId]!;
+    const linked = linkNumericStepEntries(original, module.prototypes);
+    expect(linked.instructions.find(i => i.opcode === Opcode.FORNLOOP)?.jumpTarget)
+      .toBe(variant === "same" ? 4 : 7);
+    expect(linked === original).toBe(variant !== "same");
+  },
+);

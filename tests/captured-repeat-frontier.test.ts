@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 import { shareCapturedRepeatFrontier } from "../src/decode/ShareCapturedRepeatFrontier.js";
 import { abc, ad, CaptureType, compile, decode, Opcode, proto, sourceOf, strings } from "./helpers.ts";
 
-function retry(different=false, observe=false) {
+function retry(different=false, observe=false, materialized=false, wrongScratch=false) {
   const code:number[]=[];
   const labels=new Map<string,number>();
   const jumps:Array<[number,Opcode,number,string]>=[];
@@ -31,7 +31,10 @@ function retry(different=false, observe=false) {
   label("update"); emit(abc(Opcode.MUL,4,2,3),abc(Opcode.MODK,5,4,0));
   label("latch");
   emit(abc(Opcode.SETUPVAL,5,0),abc(Opcode.GETUPVAL,6,0));
-  jump(Opcode.JUMPXEQKN,6,"done",0x80000001);
+  if (materialized) {
+    emit(ad(Opcode.LOADK,3,1));
+    jump(Opcode.JUMPIFNOTEQ,6,"done",wrongScratch?2:3);
+  } else jump(Opcode.JUMPXEQKN,6,"done",0x80000001);
   emit(abc(Opcode.GETUPVAL,2,0),abc(Opcode.MOVE,7,1));
   jump(Opcode.JUMP,0,"select");
   label("done");
@@ -85,5 +88,20 @@ it("does not replace a distinct arithmetic frontier",()=>{
 
 it("does not discard a scratch value still observable after the shared latch",()=>{
   const child=retry(false,true), input=decode(program(child)).module.prototypes[0]!;
+  expect(shareCapturedRepeatFrontier(input)).toBe(input);
+});
+
+
+it("preserves a required retry with a separate numeric literal register",()=>{
+  const child=retry(false,false,true), root=program(child);
+  const input=decode(root).module.prototypes[0]!;
+  const output=shareCapturedRepeatFrontier(input);
+  const guard=input.instructions.find(i=>i.opcode===Opcode.JUMPIF)!;
+  expect(output.instructions.find(i=>i.pc===guard.pc)?.opcode).toBe(Opcode.JUMP);
+  expectNative(child,"110\n110\n");
+});
+
+it("keeps the frontier when the comparison reads a different scratch register",()=>{
+  const child=retry(false,false,true,true), input=decode(program(child)).module.prototypes[0]!;
   expect(shareCapturedRepeatFrontier(input)).toBe(input);
 });

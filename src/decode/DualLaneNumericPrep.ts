@@ -1,4 +1,4 @@
-import {buildControlFlowGraph,type BasicBlock} from "../cfg/ControlFlowGraph.js";
+import {buildControlFlowGraph,type BasicBlock,type ControlFlowGraph} from "../cfg/ControlFlowGraph.js";
 import {computeDominators} from "../cfg/Dominators.js";
 import {decodeCodeStream} from "./DecodedInstruction.js";
 import {encodeAbc,encodeAd,encodeE,isFastCall,Opcode} from "./Opcode.js";
@@ -8,6 +8,18 @@ import {lineAt,type Prototype} from "./Prototype.js";
  * frontiers of the same closed body. Preserve both frontiers; don't assume
  * their saved conditions or scratch slots agree. */
 export function linkDualLaneNumericPrep(p:Prototype, guardedRegion=false, sharedExitPrep?:number):Prototype {
+  if(!guardedRegion||sharedExitPrep!==undefined)return linkNextDualLane(p,guardedRegion,sharedExitPrep);
+  // Rebuild the proof on the relocated instructions after each successful
+  // link. A linked pair no longer matches the incoming selector test.
+  for(let round=0;round<4;round++){
+    const linked=linkNextDualLane(p,true);
+    if(linked===p)break;
+    p=linked;
+  }
+  return p;
+}
+
+function linkNextDualLane(p:Prototype, guardedRegion:boolean, sharedExitPrep?:number):Prototype {
   const ops=p.instructions;
   if(p.locals.length||p.feedback.length||ops.length>(guardedRegion?4096:1024)||p.maxStackSize>=254)return p;
   if (guardedRegion && !ops.some(i=>i.opcode===Opcode.FORNPREP)) return p;
@@ -16,26 +28,60 @@ export function linkDualLaneNumericPrep(p:Prototype, guardedRegion=false, shared
   const latches=cfg.blocks.filter(b=>!b.unreachable&&b.instructions.at(-1)?.opcode===Opcode.FORNLOOP);
   if(!guardedRegion&&(preps.length!==1||latches.length!==1))return p;
   const dom=computeDominators(cfg);
+  // Layout may place a short copy of the hot entry before the step's
+  // edge. Identify it only when both packets run identical operations and
+  // jump to the exact same continuation. Neither copy is removed.
+  const sameEntry = (a:number,b:number):boolean => {
+    if(a===b)return true;
+    const left=cfg.blocks[a],right=cfg.blocks[b];
+    if(!left||!right||left.unreachable||right.unreachable||
+      left.successors.length!==1||right.successors.length!==1||
+      left.successors[0]!==right.successors[0]||
+      left.instructions.length!==right.instructions.length||
+      left.instructions.length<2||left.instructions.length>5)return false;
+    const tail=left.instructions.length-1;
+    return left.instructions.every((i,n)=>{
+      const j=right.instructions[n]!;
+      if(n===tail)return i.opcode===Opcode.JUMP&&j.opcode===Opcode.JUMP&&i.jumpTarget===j.jumpTarget;
+      return (i.opcode===Opcode.GETTABLE||i.opcode===Opcode.GETTABLEKS||i.opcode===Opcode.MOVE||
+        i.opcode===Opcode.LOADNIL||i.opcode===Opcode.LOADN)&&i.rawWord===j.rawWord&&i.aux===j.aux;
+    });
+  };
   let pairs:[BasicBlock,BasicBlock][];
   if(!guardedRegion) pairs=[[preps[0]!,latches[0]!]];
   else {
     // A later numeric loop can coexist with a split outer loop. Pair only
     // a unique latch on the same register window when the first-trip
-    // selector itself has the hot entry as one of its two direct edges.
+    // selector reaches the hot entry or an equivalent packet. The two
+    // selector paths are retained even when both packets match.
     pairs=preps.flatMap(b=>{
       const gate=cfg.blocks[b.fallthrough??-1], test=gate?.instructions[0];
-      const exitProved = sharedExitPrep !== undefined && b.instructions.at(-1)!.pc===sharedExitPrep;
+      const exitProved=sharedExitPrep!==undefined&&b.instructions.at(-1)!.pc===sharedExitPrep;
       if(sharedExitPrep!==undefined&&!exitProved)return [];
       if(!gate||gate.predecessors.length!==1||gate.predecessors[0]!==b.id)return [];
       if(!exitProved&&(!test||gate.instructions.length!==1||gate.successors.length!==2||
         (test.opcode!==Opcode.JUMPIF&&test.opcode!==Opcode.JUMPIFNOT)))return [];
       const candidates=latches.filter(l=>l.instructions.at(-1)!.a===b.instructions.at(-1)!.a&&
-        l.branch!==undefined&&(exitProved||gate.successors.includes(l.branch))&&!dom.dominates(l.branch,l.id));
+        l.branch!==undefined&&(exitProved||gate.successors.some(to=>sameEntry(to,l.branch!)))&&!dom.dominates(l.branch,l.id));
       return candidates.length===1?[[b,candidates[0]!] as [BasicBlock,BasicBlock]]:[];
     });
-    if(pairs.length!==1)return p;
+    if(!pairs.length||pairs.length>4)return p;
   }
-  const [prepBlock,latchBlock]=pairs[0]!;
+  const uniquePreps = new Set(pairs.map(([prep])=>prep.id));
+  const uniqueLatches = new Set(pairs.map(([,latch])=>latch.id));
+  if(uniquePreps.size!==pairs.length||uniqueLatches.size!==pairs.length)return p;
+  for(const [prepBlock,latchBlock] of pairs){
+    const linked=linkPair(p,cfg,dom,prepBlock,latchBlock,guardedRegion);
+    if(linked!==p)return linked;
+  }
+  return p;
+}
+
+function linkPair(
+  p:Prototype, cfg:ControlFlowGraph, dom:ReturnType<typeof computeDominators>,
+  prepBlock:BasicBlock,latchBlock:BasicBlock,guardedRegion:boolean,
+):Prototype {
+  const ops=p.instructions;
   const prep=prepBlock.instructions.at(-1)!, latch=latchBlock.instructions.at(-1)!;
   if(prep.pc>=latch.pc)return p;
   // Model possible dynamic VM tops at every actual input edge. A

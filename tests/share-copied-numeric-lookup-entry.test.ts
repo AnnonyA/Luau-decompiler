@@ -66,3 +66,43 @@ end
     }finally{rmSync(dir,{recursive:true,force:true});}
   },
 );
+
+it.each(["identical","different index","live scratch"] as const)(
+  "shares the first numeric refresh without skipping a live prefix (%s)", variant=>{
+    const body=proto({numParams:3,maxStackSize:10,instructions:[
+      ad(Opcode.LOADN,3,2),ad(Opcode.LOADN,4,1),ad(Opcode.LOADN,5,1),
+      ad(Opcode.FORNPREP,3,8),                         // 3 -> 12
+      abc(Opcode.MOVE,8,0),                            // dead unless body reads it
+      abc(Opcode.GETTABLE,7,1,5),
+      abc(Opcode.SETTABLE,variant==="live scratch"?8:7,2,5),
+      ad(Opcode.FORNLOOP,3,2),                         // 7 -> 10
+      ad(Opcode.JUMP,0,3),                             // 8 -> 12
+      abc(Opcode.RETURN,2,2),                          // disconnected boundary
+      abc(Opcode.GETTABLE,7,1,variant==="different index"?4:5),
+      ad(Opcode.JUMP,0,-6),                            // 11 -> 6
+      abc(Opcode.RETURN,2,2),
+    ]});
+    const before=decode(body).module.prototypes[0]!;
+    const after=shareCopiedNumericLookupEntry(before,true);
+    if(variant!=="identical"){expect(after).toBe(before);return;}
+    expect(after.instructions.find(i=>i.pc===4)).toMatchObject({opcode:Opcode.JUMP,jumpTarget:10});
+    expect(after.instructions.find(i=>i.pc===5)?.opcode).toBe(Opcode.NOP);
+    expect([...before.code].flatMap((word,pc)=>word===after.code[pc]?[]:[pc])).toEqual([4,5]);
+
+    const vm=process.env.LUVEX_NATIVE_LUAU;
+    if(!vm)return;
+    const src=sourceOf(proto({children:[body],instructions:[ad(Opcode.NEWCLOSURE,0,0),abc(Opcode.RETURN,0,2)]}));
+    const dir=mkdtempSync(join(tmpdir(),"luvex-direct-numeric-lookup-"));
+    try {
+      const file=join(dir,"lookup.luau");
+      writeFileSync(file,`local run=(function()
+${src}
+end)()
+local input=setmetatable({}, {__index=function(_,k) print("read",k); return 10+k end})
+local actual=run("not stored",input,{})
+print(actual[1],actual[2])
+`);
+      expect(execFileSync(vm,[file],{encoding:"utf8",timeout:5000})).toBe("read\t1\nread\t2\n11\t12\n");
+    } finally {rmSync(dir,{recursive:true,force:true});}
+  },
+);
