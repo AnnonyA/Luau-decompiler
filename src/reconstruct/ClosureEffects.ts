@@ -1,6 +1,6 @@
 import type { ControlFlowGraph } from "../cfg/ControlFlowGraph.js";
 import type { DecodedInstruction } from "../decode/DecodedInstruction.js";
-import { Opcode } from "../decode/Opcode.js";
+import { CaptureType, Opcode } from "../decode/Opcode.js";
 import type { BytecodeModule, Prototype } from "../decode/Prototype.js";
 import type { SsaFunction } from "../ssa/SsaBuilder.js";
 
@@ -156,6 +156,96 @@ export class ClosureEffects {
 
   private fieldKey(constant: Prototype["constants"][number] | undefined): string | undefined {
     return constant?.kind === "string" ? `s:${constant.value}` : constant?.kind === "number" ? `n:${constant.value}` : undefined;
+  }
+
+  /** Describe the complete old contents of a still-private constructor.
+   * Rebuilding all known fields in one list preserves the VM array shape
+   * for holes as well as the final result count; scalar writes need not. */
+  privateListPlan(store: DecodedInstruction, prefixSize: number, fixed: number):
+    { hashKey?: string | number | boolean } | undefined {
+    const root = this.root(this.valueAt(store, store.a));
+    const allocation = root === undefined ? undefined : this.ssa.values[root];
+    const from = this.cfg.blockOfPc.get(store.pc);
+    if (root === undefined || !allocation || allocation.op.kind !== "new-table" ||
+        allocation.op.arraySize !== prefixSize + fixed + 1 || from === undefined) return;
+    const todo = [{id: from, through: store.pc}];
+    const visited = new Map<number, number>();
+    let budget = 260;
+    let hashKey: string | number | boolean | undefined;
+    let explicitArrayKey: number | undefined;
+    let conflictingArrayKeys = false;
+    let referenceRegisters: Set<number> | undefined;
+    const keyOf = (op: DecodedInstruction): typeof hashKey => {
+      if (op.opcode === Opcode.SETTABLEN) return op.c + 1;
+      if (op.opcode === Opcode.SETTABLEKS) {
+        const k = this.proto.constants[op.constantIndex ?? -1];
+        if (k?.kind === "string") return k.value;
+        return;
+      }
+      referenceRegisters ??= new Set(this.proto.instructions.flatMap(i =>
+        i.capture?.type === CaptureType.REF ? [i.capture.source] : []));
+      let keyBudget = 24;
+      const resolve = (id: number | undefined): typeof hashKey => {
+        if (id === undefined || --keyBudget < 0) return;
+        const definition = this.ssa.values[id];
+        if (!definition || referenceRegisters!.has(definition.register)) return;
+        const value = definition.op;
+        if (value.kind === "move") return resolve(value.source);
+        if (value.kind === "phi") {
+          const incoming = value.operands.map(x => x.pred < 0 ? undefined : resolve(x.value));
+          return incoming.length && incoming.every(k => k === incoming[0]) ? incoming[0] : undefined;
+        }
+        if (value.kind === "immediate") return value.value ?? undefined;
+        const k = value.kind === "constant" ? this.proto.constants[value.constantIndex] : undefined;
+        if (k?.kind === "number" || k?.kind === "string" || k?.kind === "boolean") return k.value;
+      };
+      return resolve(this.valueAt(op, op.c));
+    };
+    while (todo.length) {
+      const {id, through} = todo.pop()!;
+      if ((visited.get(id) ?? -1) >= through) continue;
+      visited.set(id, through);
+      const block = this.cfg.blocks[id]!;
+      for (const op of block.instructions) {
+        if (op.pc >= through || id === allocation.block && op.pc <= allocation.pc) continue;
+        if (--budget < 0) return;
+        if ((op.opcode === Opcode.MOVE || op.opcode === Opcode.CAPTURE) &&
+            op.uses.some(r => this.mayBe(this.valueAt(op, r), root))) return;
+        if (op.call?.argumentCount === "multret" && op.call.argumentBase <= store.a ||
+            op.opcode === Opcode.SETLIST && op.c === 0 && op.b <= store.a) return;
+        if (op.opcode === Opcode.FASTPCALL || op.opcode === Opcode.FASTCALL) return;
+        if (op.opcode === Opcode.SETLIST && this.mayBe(this.valueAt(op, op.a),root)) {
+          const count = op.c - 1, start = op.aux ?? 1;
+          if (op.c === 0 || start < 1 || start + count - 1 > prefixSize ||
+              this.root(this.valueAt(op, op.a)) !== root || op.uses.some(r => r !== op.a &&
+                this.mayBe(this.valueAt(op,r),root)) || op.b <= store.a && store.a < op.b + count) return;
+        }
+        if ((op.opcode === Opcode.SETTABLE || op.opcode === Opcode.SETTABLEKS || op.opcode === Opcode.SETTABLEN) &&
+            this.mayBe(this.valueAt(op,op.b),root)) {
+          if (this.root(this.valueAt(op,op.b)) !== root) return;
+          const key = keyOf(op);
+          if (key === undefined || typeof key === "number" && !Number.isFinite(key)) return;
+          if (typeof key === "number" && Number.isSafeInteger(key) && key >= 1) {
+            if (key > prefixSize) return;
+            if (explicitArrayKey !== undefined && explicitArrayKey !== key) conflictingArrayKeys = true;
+            explicitArrayKey = key;
+            continue;
+          }
+          if (hashKey !== undefined && hashKey !== key) return;
+          hashKey = key;
+        }
+      }
+      if (id !== allocation.block)
+        todo.push(...block.predecessors.map(id => ({id, through: Infinity})));
+    }
+    // One explicit numeric key can reserve a hash slot even if it was
+    // physically stored in the array. A duplicate pure read gives that
+    // constructor the same reserve without changing the final array cell.
+    const constructorKey = hashKey ?? (allocation.op.hashLog === 1 && !conflictingArrayKeys
+      ? explicitArrayKey : undefined);
+    if (allocation.op.hashLog !== (constructorKey === undefined ? 0 : 1) ||
+        !this.privateTable(root, store.pc)) return;
+    return {hashKey:constructorKey};
   }
 
   /** The allocation must still be private on every path reaching this PC.

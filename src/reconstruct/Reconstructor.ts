@@ -4371,6 +4371,33 @@ class SourceBuilder {
           });
           break;
         }
+        const binding = this.env.get(insn.a);
+        const ownerExpr = binding?.expression;
+        const tail = fields.at(-1)?.value;
+        if (insn.b > insn.a && startIndex > 0 && startIndex <= 0x7fffffff - this.proto.maxStackSize &&
+            binding?.pinned && !binding.alias && !binding.forwardRef &&
+            tail?.kind === "call" && ownerExpr?.kind === "identifier" && this.isDeclaredInScope(ownerExpr.name) &&
+            !this.referenceCaptureCanReach(insn.a, insn.pc)) {
+          const openArity = this.forwardedListArity(insn, fields.length - 1, tail);
+          const plan = openArity && startIndex <= 48
+            ? this.closureEffects.privateListPlan(insn, startIndex - 1, fields.length - 1)
+            : undefined;
+          if (plan) {
+            // The old allocation has not escaped. Copy the entire prefix,
+            // not just the last batch; retain implicit cells around nils.
+            const prefix: TableField[] = Array.from({length:startIndex-1}, (_,i) =>
+              ({list:true,value:{kind:"index",table:ownerExpr,key:lit(i+1)}}));
+            if (plan.hashKey !== undefined) {
+              const key = lit(plan.hashKey);
+              prefix.push({key,value:{kind:"index",table:ownerExpr,key}});
+            }
+            const rest = fields.slice(0,-1).map(f => ({list:true,value:singleValue(f.value)}));
+            statements.push({kind:"assign",targets:[ownerExpr],values:[{
+              kind:"table",fields:[...prefix,...rest,{list:true,value:{...tail,open:true}}],
+            }]});
+            break;
+          }
+        }
         const replacement: Expression={kind:"table",fields:normalizeArrayFields(fields)};
         const owner=this.privateOpenListOwner(insn);
         if(owner) statements.push({kind:"assign",targets:[ident(owner)],values:[replacement]});
@@ -5354,6 +5381,45 @@ class SourceBuilder {
   }
 
   // -------------------------------------------------------- open packs
+
+  /** Recognize a fixed-input call to an inert exact vararg forwarder. This
+   * proves arity, not purity of the caller's argument evaluation. */
+  private forwardedListArity(store: DecodedInstruction, fixed: number,
+    tail: Extract<Expression, {kind:"call"}>): number | undefined {
+    const blockId = this.ir.cfg.blockOfPc.get(store.pc);
+    const ops = blockId === undefined ? [] : this.ir.cfg.blocks[blockId]!.instructions;
+    const producer = ops[ops.indexOf(store)-1];
+    const call = producer?.call;
+    if (!producer || producer.opcode !== Opcode.CALL || !call ||
+        typeof call.argumentCount !== "number" || call.resultCount !== "multret" ||
+        producer.a !== store.b + fixed || call.argumentCount < 1 || call.argumentCount > 12 ||
+        tail.evaluation?.ownerProtoId !== this.proto.id || tail.evaluation.pc !== producer.pc) return;
+    const seen = new Set<number>();
+    let budget = 48;
+    const forwarder = (id: number | undefined): boolean => {
+      if (id === undefined || seen.has(id) || --budget < 0) return false;
+      const value = this.ir.ssa.values[id];
+      if (!value || this.referenceCaptureCanReach(value.register, producer.pc)) return false;
+      seen.add(id);
+      const op = value.op;
+      const target = op.kind === "move" ? forwarder(op.source)
+        : op.kind === "phi" ? op.operands.length > 0 &&
+            op.operands.every(x => x.pred >= 0 && forwarder(x.value))
+        : (() => {
+            if (op.kind !== "constant" && op.kind !== "closure") return false;
+            const child = this.closurePrototype(id);
+            if (!child?.isVararg || child.numParams || child.numUpvalues) return false;
+            const code = child.instructions.filter(i => i.opcode !== Opcode.NOP);
+            const [prep, take, ret] = code;
+            return code.length === 3 && prep?.opcode === Opcode.PREPVARARGS &&
+              take?.opcode === Opcode.GETVARARGS && take.b === 0 &&
+              ret?.opcode === Opcode.RETURN && ret.b === 0 && ret.a === take.a;
+          })();
+      seen.delete(id);
+      return target;
+    };
+    if (forwarder(this.closureEffects.valueAt(producer, producer.a))) return call.argumentCount;
+  }
 
   /** Number of fixed elements before the open pack of a SETLIST MULTRET. */
   private openPackFixed(register: number): number {
