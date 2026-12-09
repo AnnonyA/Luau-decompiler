@@ -4376,10 +4376,17 @@ class SourceBuilder {
         const tail = fields.at(-1)?.value;
         if (insn.b > insn.a && startIndex > 0 && startIndex <= 0x7fffffff - this.proto.maxStackSize &&
             binding?.pinned && !binding.alias && !binding.forwardRef &&
-            tail?.kind === "call" && ownerExpr?.kind === "identifier" && this.isDeclaredInScope(ownerExpr.name) &&
+            (tail?.kind === "call" || tail?.kind === "method-call") &&
+            ownerExpr?.kind === "identifier" && this.isDeclaredInScope(ownerExpr.name) &&
             !this.referenceCaptureCanReach(insn.a, insn.pc)) {
-          const openArity = this.forwardedListArity(insn, fields.length - 1, tail);
-          const plan = openArity && startIndex <= 48
+          const fixed = fields.length - 1;
+          // A native method CALL owns a pack even when its argument list
+          // is fixed. Prove the exact owner and do not assume its arity.
+          // With a lower bound of zero, the old plan rejects all explicit
+          // array keys after the fixed slots which could mask a resize.
+          const openArity = tail.kind === "call" ? this.forwardedListArity(insn, fixed, tail)
+            : this.isOwnedOpenMethodResult(insn, fixed, tail) ? 0 : undefined;
+          const plan = openArity !== undefined && startIndex <= 48
             ? this.closureEffects.privateListPlan(insn, startIndex - 1, fields.length - 1, openArity)
             : undefined;
           if (plan) {
@@ -4393,7 +4400,7 @@ class SourceBuilder {
             }
             const rest = fields.slice(0,-1).map(f => ({list:true,value:singleValue(f.value)}));
             statements.push({kind:"assign",targets:[ownerExpr],values:[{
-              kind:"table",fields:[...prefix,...rest,{list:true,value:{...tail,open:true}}],
+              kind:"table",fields:[...prefix,...rest,{list:true,value:tail.kind === "call" ? {...tail,open:true} : tail}],
             }]});
             break;
           }
@@ -5381,6 +5388,19 @@ class SourceBuilder {
   }
 
   // -------------------------------------------------------- open packs
+
+  private isOwnedOpenMethodResult(store: DecodedInstruction, fixed: number,
+    tail: Extract<Expression, {kind:"method-call"}>): boolean {
+    const block = this.ir.cfg.blocks[this.ir.cfg.blockOfPc.get(store.pc) ?? -1];
+    const index = block?.instructions.indexOf(store) ?? -1;
+    const producer = block?.instructions[index - 1];
+    const name = block?.instructions[index - 2];
+    return (name?.opcode === Opcode.NAMECALL || name?.opcode === Opcode.NAMECALLUDATA) &&
+      producer?.opcode === Opcode.CALL && name.a === producer.a &&
+      producer.call?.resultCount === "multret" && producer.call.argumentCount !== "multret" &&
+      producer.a === store.b + fixed && tail.evaluation?.ownerProtoId === this.proto.id &&
+      tail.evaluation.pc === producer.pc;
+  }
 
   /** Recognize a fixed-input call to an inert exact vararg forwarder. This
    * proves arity, not purity of the caller's argument evaluation. */
