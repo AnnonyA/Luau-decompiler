@@ -47,6 +47,47 @@ export function splitLoopEntryGuards(proto: Prototype): Prototype {
           guard.instructions.some(i => protectedPcs.has(i.pc)) ||
           !guard.instructions.slice(0, -1).every(i => guardSetup.has(i.opcode) && i.jumpTarget === undefined)) continue;
       const next = cfg.blocks[inside.has(guard.fallthrough) ? guard.fallthrough : guard.branch]!;
+      // Some peeled whiles bypass a comparison whose initial numeric
+      // outcome is statically true. Use the real header on both paths
+      // only when the direct path already runs its exact setup/adapter.
+      if (test.opcode === Opcode.JUMPIFNOTLT && inside.has(guard.fallthrough) && guard.instructions.length === 2 &&
+          next !== body && next.instructions.length >= 2 &&
+          next.instructions.at(-1)?.opcode === Opcode.JUMP && next.branch === body.id &&
+          !next.instructions.some(i => protectedPcs.has(i.pc))) {
+        const out = (b: typeof body) => b.predecessors
+          .filter(id=>!inside.has(id)&&!cfg.blocks[id]!.unreachable);
+        const headers = out(guard), bypasses = out(body);
+        if(headers.length===1 && bypasses.length===1) {
+          const chooser=cfg.blocks[headers[0]!]!, bypass=cfg.blocks[bypasses[0]!]!;
+          const choose=chooser.instructions.at(-1), seed=chooser.instructions.at(-2);
+          const limit=guard.instructions[0]!;
+          const scalar=(i:DecodedInstruction|undefined)=>{
+            if(i?.opcode===Opcode.LOADN)return i.d;
+            if(i?.opcode!==Opcode.LOADK&&i?.opcode!==Opcode.LOADKX)return;
+            const k=proto.constants[i.constantIndex??-1];
+            return k?.kind==="number"&&Number.isFinite(k.value)?k.value:undefined;
+          };
+          const initial=scalar(seed), upper=scalar(limit), offset=choose?jump(Opcode.JUMP,choose.pc,guard.startPc):undefined;
+          const bypassBody=bypass.instructions.at(-1)?.opcode===Opcode.JUMP
+            ? bypass.instructions.slice(0,-1) : bypass.instructions;
+          const canonical=[limit,...next.instructions.slice(0,-1)];
+          if (choose && (choose.opcode===Opcode.JUMPIF||choose.opcode===Opcode.JUMPIFNOT) &&
+              !protectedPcs.has(choose.pc) && offset!==undefined &&
+              chooser.successors.length===2 && chooser.successors.includes(bypass.id) &&
+              bypass.predecessors.length===1 && bypass.predecessors[0]===chooser.id &&
+              bypass.successors.length===1 && bypass.successors[0]===body.id &&
+              !bypass.instructions.some(i=>protectedPcs.has(i.pc)) &&
+              seed?.a===test.a && limit.a===test.aux && limit.a!==test.a &&
+              initial!==undefined && upper!==undefined && initial<upper &&
+              next.instructions.slice(0,-1).every(i=>guardSetup.has(i.opcode)&&i.jumpTarget===undefined) &&
+              canonical.length===bypassBody.length &&
+              canonical.every((i,j)=>i.rawWord===bypassBody[j]!.rawWord&&i.aux===bypassBody[j]!.aux)) {
+            words??=Array.from(proto.code);
+            words[choose.pc]=offset;
+            break;
+          }
+        }
+      }
       // If entering the body executes an adapter, both copies of the test
       // must still execute its exact opcode. JUMPX and JUMPBACK poll the VM.
       const adapter = next === body ? undefined : next.instructions[0];
