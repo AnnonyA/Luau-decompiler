@@ -202,7 +202,7 @@ function shareFrontiers(p: Prototype, onSharedExit?: (prepPc: number) => void): 
     return walk({pc: first, registers: initial.slice()}, {pc: second, registers: initial.slice()}, new Map(), 0);
   }
 
-  const dom = onSharedExit ? computeDominators(cfg) : undefined;
+  let dom = onSharedExit ? computeDominators(cfg) : undefined;
   const protectedWord = (pc: number) => ops.some(i => i.jumpTarget !== undefined &&
     i.pc <= pc && pc <= i.jumpTarget && (isFastCall(i.opcode) || i.opcode === Opcode.LOADB ||
       i.opcode === Opcode.FINCONSTRUCT));
@@ -227,8 +227,17 @@ function shareFrontiers(p: Prototype, onSharedExit?: (prepPc: number) => void): 
     const direct = !onSharedExit && choices.length > 1 && gate.instructions.length === 1 && truth.has(first.opcode)
       ? choices.filter(s => first.jumpTarget === b[s.branch!]!.startPc)
       : choices;
-    if (direct.length !== 1) continue;
-    const latch = direct[0]!;
+    let selected=direct;
+    if (direct.length===0 && !onSharedExit && choices.length>1 && gate.instructions.length===1 && truth.has(first.opcode)) {
+      // The selector may target a copy of the warm packet, not the
+      // actual step's branch. Bind only a unique latch owned by this
+      // prep. The ordered equivalence proof below still has to connect
+      // both possible first trips to the warm packet.
+      dom??=computeDominators(cfg);
+      selected=choices.filter(s=>dom!.dominates(block.id,s.id)&&!dom!.dominates(s.branch!,s.id));
+    }
+    if (selected.length !== 1) continue;
+    const latch = selected[0]!;
     if (onSharedExit) {
       // The skipped and exhausted paths can construct private tables at
       // distinct sites. They start from the same state for this comparison:
