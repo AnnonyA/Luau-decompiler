@@ -925,7 +925,7 @@ class SourceBuilder {
             !shared.unreachable && shared.predecessors.length > 1 && ret?.opcode === Opcode.RETURN &&
             ret.b !== 0 && !this.consumed.has(ret.pc) &&
             shared.instructions.slice(0, -1).every(i => i.opcode === Opcode.NOP)) {
-          statements.push(...this.emitStraight(shared));
+          appendStatements(statements, this.emitStraight(shared));
           break;
         }
         const loop = this.currentLoop();
@@ -944,7 +944,7 @@ class SourceBuilder {
         !visited.has(this.loopVisitKeys.get(candidate)!));
       if (loop) {
         visited.add(this.loopVisitKeys.get(loop)!);
-        statements.push(...this.emitLoop(loop, visited));
+        appendStatements(statements, this.emitLoop(loop, visited));
         current = this.scopedExitContinuations.get(loop) ?? this.loopFollow(loop);
         if (activeLoop && loop !== activeLoop && current === activeLoop.header &&
             current !== requestedStop && current !== stop) {
@@ -958,9 +958,9 @@ class SourceBuilder {
       }
       const preparedLoop = this.preparedLoop(block);
       if (preparedLoop && !visited.has(this.loopVisitKeys.get(preparedLoop)!)) {
-        statements.push(...this.emitStraight(block));
+        appendStatements(statements, this.emitStraight(block));
         visited.add(this.loopVisitKeys.get(preparedLoop)!);
-        statements.push(...this.emitLoop(preparedLoop, visited));
+        appendStatements(statements, this.emitLoop(preparedLoop, visited));
         current = this.loopFollow(preparedLoop);
         if (activeLoop && preparedLoop !== activeLoop && current === activeLoop.header &&
             ((current !== requestedStop && current !== stop) ||
@@ -975,13 +975,13 @@ class SourceBuilder {
       }
       const terminalPrep = this.emitReturningNumericPrep(block);
       if (terminalPrep) {
-        statements.push(...terminalPrep);
+        appendStatements(statements, terminalPrep);
         break;
       }
       const exhaustedPrep = this.emitCloseOnlyNumericPrep(block) ??
         this.emitStepLessNumericBody(block, visited);
       if (exhaustedPrep) {
-        statements.push(...exhaustedPrep.statements);
+        appendStatements(statements, exhaustedPrep.statements);
         current = exhaustedPrep.follow;
         directTransfer = true;
         continue;
@@ -991,7 +991,7 @@ class SourceBuilder {
         // Value/boolean guards can emit their prelude without emitStraight.
         // Once committed, a backedge must not emit that prelude a second time.
         this.emitted.add(block.id);
-        statements.push(...branch.statements);
+        appendStatements(statements, branch.statements);
         if (endsControl(branch.statements)) break;
         current = branch.follow;
         // A structured if's alternatives already own their exit transfers.
@@ -999,7 +999,7 @@ class SourceBuilder {
         directTransfer = !branch.followIsJoin;
         continue;
       }
-      statements.push(...this.emitStraight(block));
+      appendStatements(statements, this.emitStraight(block));
       if (activeLoop && block.id === activeLoop.latch &&
           (activeLoop.kind === "numeric-for" || activeLoop.kind === "generic-for")) {
         // Reaching the iterator latch ends this iteration. In a branch
@@ -1514,7 +1514,7 @@ class SourceBuilder {
         if (bodyCandidate !== undefined) {
           bodyStart = bodyCandidate;
         }
-        headerSetup.push(...this.emitStraight(header));
+        appendStatements(headerSetup, this.emitStraight(header));
         // Either edge can enter the body (e.g. while true / if not value
         // then break). Derive polarity from that edge, not bytecode layout.
         test = this.conditionFrom(last, bodyCandidate === header.fallthrough);
@@ -1527,7 +1527,7 @@ class SourceBuilder {
           // it alongside the header before leaving the lexical loop scope.
           const savedEnv = new Map(this.env);
           this.pushScope();
-          try { exitSetup.push(...this.emitStraight(scopedTail.tail)); }
+          try { appendStatements(exitSetup, this.emitStraight(scopedTail.tail)); }
           finally { this.popScope(); }
           this.env.clear();
           for (const [register, binding] of savedEnv) this.env.set(register, binding);
@@ -1546,7 +1546,7 @@ class SourceBuilder {
           // Execute that region only when the entry test fails, not on break.
           this.declareJoinPhis(follow, declarations, 1);
           const savedEnv = new Map(this.env);
-          exitSetup.push(...this.emitRange(exit, follow, new Set(visited)));
+          appendStatements(exitSetup, this.emitRange(exit, follow, new Set(visited)));
           this.env.clear();
           for (const [register, binding] of savedEnv) this.env.set(register, binding);
         }
@@ -1760,7 +1760,7 @@ class SourceBuilder {
     // A breaking arm never executes it; a continuing arm must use its own
     // reaching definitions, not the register environment saved before the
     // preceding if (which may contain a different value in the same slot).
-    if (separateTest) body.push(...this.emitStraight(testBlock));
+    if (separateTest) appendStatements(body, this.emitStraight(testBlock));
     const test =
       last && isCompare(last.opcode)
         ? this.conditionFrom(last, testBlockId === loop.latch && testBlock.branch === loop.header)
@@ -1993,7 +1993,7 @@ class SourceBuilder {
     const name=this.allocator.reserve("index");
     statements.push({kind:"numeric-for",name,start,stop:limit,
       step:isLiteralOne(stride)?undefined:stride,body:block(this.emitStraight(taken.block))});
-    statements.push(...this.emitStraight(skipped.block));
+    appendStatements(statements, this.emitStraight(skipped.block));
     return statements;
   }
 
@@ -8024,6 +8024,12 @@ export function materializeLocals(statements: Statement[]): Statement[] {
 }
 
 export type { LuauConstant };
+
+// A single bytecode block can emit more statements than JavaScript allows
+// in a function's argument list. Append directly and keep their order.
+function appendStatements(target: Statement[], batch: readonly Statement[]): void {
+  for (let i = 0; i < batch.length; i++) target.push(batch[i]!);
+}
 
 /** All paths have already left the current structured region. */
 function endsControl(statements: Statement[]): boolean {

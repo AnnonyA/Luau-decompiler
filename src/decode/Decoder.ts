@@ -61,8 +61,11 @@ export function decodeBytecode(input: Uint8Array | ArrayBuffer, options: DecodeO
   const prototypes: Prototype[] = [];
   const encoding: OpcodeEncodingState = { value: options.opcodeEncoding ?? "auto" };
 
+  // Large homogeneous number pools use a compact, separately bounded
+  // representation. An explicitly supplied constant count remains a hard cap.
+  const numericPoolBudget = { remaining: options.limits?.maxConstantsPerPrototype === undefined ? 1 << 20 : 0 };
   for (let id = 0; id < protoCount; id++) {
-    prototypes.push(readPrototype(reader, id, version, typesVersion, strings, limits, encoding));
+    prototypes.push(readPrototype(reader, id, version, typesVersion, strings, limits, encoding, numericPoolBudget));
   }
   if (encoding.value === "roblox") {
     profile.notes.push("Roblox opcode encoding was detected and normalized");
@@ -150,6 +153,7 @@ function readPrototype(
   strings: string[],
   limits: SafetyLimits,
   encoding: OpcodeEncodingState,
+  numericPoolBudget: { remaining: number },
 ): Prototype {
   let protoSize = 0;
   let protoStart = reader.offset;
@@ -183,10 +187,19 @@ function readPrototype(
   }
   code = normalizeInstructionStream(code, id, encoding);
 
-  const constantCount = reader.boundedVarint(limits.maxConstantsPerPrototype, "constant count");
-  const constants: LuauConstant[] = [];
-  for (let i = 0; i < constantCount; i++) {
-    constants.push(readConstant(reader, strings, constants, limits));
+  const constantCount = reader.varint();
+  let constants: LuauConstant[];
+  if (constantCount > limits.maxConstantsPerPrototype) {
+    const packed = version >= 12 && readPackedNumericPool(reader, constantCount, protoStart + protoSize, numericPoolBudget);
+    if (!packed) {
+      throw new BytecodeError("limit", `constant count ${constantCount} exceeds limit ${limits.maxConstantsPerPrototype}`, reader.offset);
+    }
+    constants = packed;
+  } else {
+    constants = [];
+    for (let i = 0; i < constantCount; i++) {
+      constants.push(readConstant(reader, strings, constants, limits));
+    }
   }
 
   const childCount = reader.boundedVarint(limits.maxChildPrototypes, "child prototype count");
@@ -273,6 +286,51 @@ function readPrototype(
     feedback,
     cost,
   };
+}
+
+/** Check the entire fixed-width layout before allocating. Never admit
+ * oversized mixed pools, template payloads, or a cross-prototype read. */
+function readPackedNumericPool(
+  reader: BytecodeReader, count: number, protoEnd: number, budget: { remaining: number },
+): LuauConstant[] | undefined {
+  const stored = count * Float64Array.BYTES_PER_ELEMENT, wire = count * 9, start = reader.offset;
+  if (stored > budget.remaining || wire > reader.remaining || start + wire > protoEnd) return;
+  const bytes = reader.bytes;
+  for (let i = 0; i < count; i++) {
+    if (bytes[start + i * 9] !== ConstantTag.NUMBER) return;
+  }
+  const values = new Float64Array(count);
+  const view = new DataView(bytes.buffer, bytes.byteOffset + start, wire);
+  for (let i = 0; i < count; i++) values[i] = view.getFloat64(i * 9 + 1, true);
+  reader.skipTo(start + wire);
+  budget.remaining -= stored;
+  // The engine's consumers retain indexed access and the ordinary array
+  // iteration protocol without retaining a boxed object for each entry.
+  const target = new Array<LuauConstant>(count);
+  const index = (key: PropertyKey) => {
+    if (typeof key !== "string") return -1;
+    const i = Number(key);
+    return i >= 0 && i < count && Number.isInteger(i) && String(i) === key ? i : -1;
+  };
+  const at = (i: number): LuauConstant => ({kind: "number", value: values[i]!});
+  return new Proxy(target, {
+    get(array, key, receiver) {
+      const i = index(key);
+      return i < 0 ? Reflect.get(array, key, receiver) : at(i);
+    },
+    has(array, key) { return index(key) >= 0 || Reflect.has(array, key); },
+    getOwnPropertyDescriptor(array, key) {
+      const i = index(key);
+      return i < 0 ? Reflect.getOwnPropertyDescriptor(array, key) : {
+        value: at(i), writable: false, configurable: true, enumerable: true,
+      };
+    },
+    ownKeys: () => [...Array.from({length: count}, (_, i) => String(i)), "length"],
+    set: () => false,
+    defineProperty: () => false,
+    deleteProperty: () => false,
+    preventExtensions: () => false,
+  });
 }
 
 function readConstant(reader: BytecodeReader, strings: string[], prior: LuauConstant[], limits: SafetyLimits): LuauConstant {
