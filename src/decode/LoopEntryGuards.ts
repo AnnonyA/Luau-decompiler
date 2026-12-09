@@ -1,3 +1,4 @@
+import { shareDirectOpenCallArms, shareIdenticalNumericFastPrelude } from "./OpenCallContinuations.js";
 import { shareCopiedOpenCompareTrip } from "./CopiedOpenCompareTrip.js";
 import { joinIndexSnapshotTrip } from "./SnapshotTripSelector.js";
 import { shareCopiedListTripEntry, sharePeeledTableTripEntry } from "./PeeledTableTripEntry.js";
@@ -420,6 +421,7 @@ function joinMirroredDirectRepeatEntry(proto:Prototype,cfg:ReturnType<typeof bui
  * a straight fixed-result body. Join only the exact native latch branch, so
  * the preheader and subsequent iterations enter the same observable body. */
 export function joinCopiedNumericCallBody(proto:Prototype,children:readonly Prototype[]=[]):Prototype {
+  proto = shareIdenticalNumericFastPrelude(shareDirectOpenCallArms(proto));
   const insns=proto.instructions;
   if(proto.locals.length || proto.feedback.length ||
      !insns.some((i,at)=>i.opcode===Opcode.FORNPREP &&
