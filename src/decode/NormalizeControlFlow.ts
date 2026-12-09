@@ -4621,7 +4621,8 @@ export function factorOpenArgumentEntries(proto: Prototype, prefixOnly=false, fi
       const move = b.instructions.at(jumps ? -3 : -2);
       if (call?.opcode !== Opcode.CALL || call.c !== 0 || call.b === 0 ||
           call.a <= consumer.a || call.a <= highestRef ||
-          branchTargets.has(call.pc) || pinned.has(call.pc) || (jumps && pinned.has(last.pc))) return undefined;
+          (branchTargets.has(call.pc) && !(fixedConsumerOnly && !jumps && b.instructions.length===1)) ||
+          pinned.has(call.pc) || (jumps && pinned.has(last.pc))) return undefined;
       const sameMove = move?.opcode === Opcode.MOVE && call.a === move.a &&
         move.b < move.a && !pinned.has(move.pc) ? move : undefined;
       const finalArgument = move?.opcode===Opcode.MOVE&&call.b===2&&move.a===call.a+1&&!pinned.has(move.pc);
@@ -4630,6 +4631,19 @@ export function factorOpenArgumentEntries(proto: Prototype, prefixOnly=false, fi
     const a = readSuffix(preds[0]!), b = readSuffix(preds[1]!);
     if (!a || !b || a.jumps === b.jumps || a.call.rawWord !== b.call.rawWord) continue;
     const [clone, shared] = a.jumps ? [a, b] : [b, a];
+    if (branchTargets.has(shared.call.pc)) {
+      // Keep the already targeted producer. Redirect only the fallthrough
+      // arm when both lanes are exactly the same call from the same split;
+      // neither the truthiness probe nor earlier argument setup moves.
+      const cloneBlock=preds.find(p=>p.instructions.includes(clone.call));
+      const sharedBlock=preds.find(p=>p.instructions.includes(shared.call));
+      if(cloneBlock?.instructions.length!==2 || sharedBlock?.instructions.length!==1 ||
+          cloneBlock.predecessors.length!==1 || sharedBlock.predecessors.length!==1 ||
+          cloneBlock.predecessors[0]!==sharedBlock.predecessors[0])continue;
+      const guard=cfg.blocks[cloneBlock.predecessors[0]!]!.instructions.at(-1);
+      if((guard?.opcode!==Opcode.JUMPIF&&guard?.opcode!==Opcode.JUMPIFNOT) ||
+          guard.jumpTarget!==shared.call.pc || guard.pc+guard.width!==clone.call.pc)continue;
+    }
     if (shared.call.pc + shared.call.width !== consumer.pc) continue;
     const shareMove = clone.sameMove && shared.sameMove && clone.sameMove.rawWord === shared.sameMove.rawWord;
     // Inputs need not be computed by identical prefixes. When the producer
