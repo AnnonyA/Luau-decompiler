@@ -237,8 +237,9 @@ export function joinCopiedNumericPrepStepAdapters(proto:Prototype):Prototype {
   const bypassRedundantTruthBranch=(at:number):number|undefined=>{
     const test=code[at], fall=code[at+1];
     if(!test||!fall||(test.opcode!==Opcode.JUMPIF&&test.opcode!==Opcode.JUMPIFNOT)||
-       fall.opcode!==Opcode.JUMP||test.jumpTarget===undefined||test.jumpTarget<=fall.pc||
-       fall.jumpTarget!==test.jumpTarget||protectedPc(test.pc)||protectedPc(fall.pc))return undefined;
+       test.jumpTarget===undefined||protectedPc(test.pc)||protectedPc(fall.pc))return undefined;
+    if(test.jumpTarget===fall.pc)return fall.pc;
+    if(fall.opcode!==Opcode.JUMP||test.jumpTarget<fall.pc||fall.jumpTarget!==test.jumpTarget)return undefined;
     return test.jumpTarget;
   };
   const traverses=(left:number|undefined,right:number|undefined,requireCopy=false,allowIdenticalLookups=false):boolean=>{

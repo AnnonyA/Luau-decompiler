@@ -129,3 +129,27 @@ it.each(['exact replicas','different increment','observable adapter','no polling
     expect(output.instructions.find(i=>i.pc===10)?.opcode).toBe(n.JUMPBACK);
     expect(output.instructions.find(i=>i.pc===10)?.jumpTarget).toBe(5);
   });
+
+it.each(['same next instruction','different target','different exit value','poll on exit'] as const)(
+  'keeps the numeric step and only bypasses an adjacent truth test with the same route (%s)',variant=>{
+    const n=Opcode;
+    const {module}=decode(proto({numParams:1,instructions:[
+      ad(n.LOADN,2,1),ad(n.LOADN,3,1),ad(n.LOADN,4,0),
+      ad(n.FORNPREP,2,4), // 3 -> 8
+      ad(n.JUMPIFNOT,0,variant==='different target'?1:0),
+      ad(n.FORNLOOP,2,-1), // 5 -> itself
+      ad(n.LOADN,5,42),variant==='poll on exit'?encodeE(n.JUMPX,2):ad(n.JUMP,0,2),
+      ad(n.LOADN,5,variant==='different exit value'?43:42),ad(n.JUMP,0,0),
+      abc(n.RETURN,5,2,0),
+    ]}));
+    const input=module.prototypes[module.mainProtoId]!;
+    const output=joinCopiedNumericPrepStepAdapters(input);
+    if(variant!=='same next instruction'){
+      expect(output).toBe(input);
+      return;
+    }
+    expect(output.instructions.find(i=>i.pc===3)?.jumpTarget).toBe(6);
+    expect(output.instructions.find(i=>i.pc===4)?.opcode).toBe(n.JUMP);
+    expect(output.instructions.find(i=>i.pc===5)?.opcode).toBe(n.FORNLOOP);
+    expect(output.instructions.find(i=>i.pc===5)?.jumpTarget).toBe(4);
+  });
