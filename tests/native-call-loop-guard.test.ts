@@ -89,3 +89,35 @@ it.each([1,2])('only joins copies of the same bound-slot overwrite (%s)', copied
   expect(p.instructions.find(i=>i.pc===4)?.jumpTarget).toBe(6);
   expect(p.instructions.find(i=>i.pc===10)?.jumpTarget).toBe(3);
 });
+
+it.each(['identical', 'different increment', 'known exit', 'unknown counter', 'other entry', 'poll on entry'] as const)(
+  'retains the common guard and the identical numeric update for a REF cell (%s)', variant => {
+    const n = Opcode;
+    const child = proto({numUpvalues: 1, instructions: [abc(n.GETUPVAL, 0, 0, 0), abc(n.RETURN, 0, 2, 0)]});
+    const {module} = decode(proto({numParams: 2, maxStackSize: 7, children: [child],
+      constants: [{kind: 'number', value: 1}, {kind: 'number', value: 2}], instructions: [
+        variant === 'other entry' ? ad(n.JUMPIF, 1, 2) : abc(n.NOP, 0, 0, 0),
+        variant === 'unknown counter' ? abc(n.MOVE, 2, 1, 0) : ad(n.LOADN, 2, variant === 'known exit' ? 4 : 0),
+        ad(n.JUMPIFNOT, 0, 7),         // 2 -> guard at 10, otherwise enter at 3
+        ad(n.LOADN, 3, 3),
+        abc(n.ADDK, 2, 2, 0),
+        ad(variant === 'poll on entry' ? n.JUMPBACK : n.JUMP, 0, 0), // 5 -> 6
+        ad(n.NEWCLOSURE, 4, 0),         // common body
+        abc(n.CAPTURE, 1, 3, 0),
+        abc(n.CLOSEUPVALS, 3, 0, 0),
+        ad(n.JUMPBACK, 0, 0),           // 9 -> guard, poll must remain
+        ad(n.LOADN, 3, 3),
+        ad(n.JUMPIFNOTLT, 2, 3), 3,     // 11 -> 15 or repeated update
+        abc(n.ADDK, 2, 2, variant === 'different increment' ? 1 : 0),
+        ad(n.JUMP, 0, -9),             // 14 -> common body at 6
+        abc(n.RETURN, 2, 2, 0),
+      ]}));
+    const p = threadFirstNumericComparison(module.prototypes[module.mainProtoId]!);
+    expect(p.instructions.find(i => i.pc === 3)?.opcode).toBe(variant === 'identical' ? n.JUMP : n.LOADN);
+    if (variant === 'identical') expect(p.instructions.find(i => i.pc === 3)?.jumpTarget).toBe(10);
+    expect(p.instructions.find(i => i.pc === 7)?.capture?.source).toBe(3);
+    expect(p.instructions.find(i => i.pc === 8)?.opcode).toBe(n.CLOSEUPVALS);
+    expect(p.instructions.find(i => i.pc === 9)?.opcode).toBe(n.JUMPBACK);
+    expect(p.instructions.find(i => i.pc === 9)?.jumpTarget).toBe(10);
+  },
+);

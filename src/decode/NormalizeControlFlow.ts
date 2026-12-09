@@ -321,6 +321,43 @@ export function threadFirstNumericComparison(proto: Prototype): Prototype {
       if(decision===undefined) continue;
       const selected=ordinaryDestination(decision?b.branch:b.fallthrough);
       if(selected===undefined || selected===b.id || !cycles.has(selected)) continue;
+      // A duplicated first counter update may also enter a shared REF
+      // cell's lifetime. Instead of skipping its bound write, route that
+      // lane through the proven first test and the identical update.
+      if (load && from.opcode !== Opcode.JUMP && source.fallthrough !== undefined) {
+        const fallBlock = cfg.blocks[source.fallthrough]!, fall = fallBlock.instructions[0]!;
+        if (fallBlock.predecessors.length === 1 && fallBlock.predecessors[0] === id &&
+            fall.pc === from.pc + from.width && !protectedPcs.has(fall.pc) &&
+            fall.width === 1 && load.width === 1 && fall.rawWord === load.rawWord && fall.aux === load.aux) {
+          byPc ??= new Map(proto.instructions.map(i=>[i.pc,i]));
+          const plain = (start: number) => {
+            let pc = start;
+            const seen = new Set<number>();
+            while (seen.size < 6 && !seen.has(pc) && !protectedPcs.has(pc)) {
+              seen.add(pc);
+              const op = byPc!.get(pc);
+              if (!op) return undefined;
+              if (op.opcode === Opcode.NOP) pc += op.width;
+              else if (op.opcode === Opcode.JUMP && op.jumpTarget !== undefined) pc = op.jumpTarget;
+              else return op;
+            }
+            return undefined;
+          };
+          const a = plain(fall.pc + fall.width), bOp = plain(cfg.blocks[selected]!.startPc);
+          const numericInput = (r: number) => typeof (r === load.a ? literal : inputs.get(r)) === 'number';
+          const sameCounterUpdate = a?.opcode === Opcode.ADDK && a !== bOp &&
+            a.a === a.b && a.a === (test.a === load.a ? test.aux : test.a) &&
+            a.rawWord === bOp?.rawWord && numericInput(a.b) && proto.constants[a.c]?.kind === 'number';
+          const aa = sameCounterUpdate && a && bOp ? plain(a.pc + a.width) : undefined;
+          const bb = sameCounterUpdate && a && bOp ? plain(bOp.pc + bOp.width) : undefined;
+          if (aa !== undefined && aa === bb &&
+              b.startPc - fall.pc - 1 >= -32768 && b.startPc - fall.pc - 1 <= 32767) {
+            code ??= proto.code.slice();
+            code[fall.pc] = encodeAd(Opcode.JUMP, 0, b.startPc - fall.pc - 1);
+            continue;
+          }
+        }
+      }
       // A literal-prefixed test is folded only to join the two routes of
       // an existing selector. If its other route still goes to the guard
       // (or performs entry work), splitting that edge cannot repair this
