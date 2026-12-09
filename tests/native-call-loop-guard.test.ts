@@ -45,3 +45,26 @@ it.each(['known continue','known exit','unknown'] as const)(
     expect(p.instructions.find(i=>i.pc===5)?.jumpTarget).toBe(7);
   }
 );
+
+it.each(['private literal','observed literal','unproven bound','unknown counter','different other route'] as const)(
+  'only skips a numeric guard with an unobserved literal write (%s)', variant=>{
+    const n=Opcode;
+    const {module}=decode(proto({numParams:2,maxStackSize:7,constants:[{kind:'number',value:1}],instructions:[
+      variant==='unknown counter'?abc(n.MOVE,2,1,0):ad(n.LOADN,2,0),
+      ad(n.JUMPIFNOT,0,4),       // 1 -> guard at 6; otherwise enter the body
+      variant==='observed literal'?abc(n.MOVE,4,3,0):
+        variant==='different other route'?ad(n.JUMP,0,7):abc(n.NOP,0,0,0),
+      abc(n.ADDK,2,2,0),
+      ad(n.JUMPBACK,0,1),        // 4 -> 6; the test must still execute every later trip
+      abc(n.NOP,0,0,0),
+      variant==='unproven bound'?abc(n.MOVE,3,1,0):ad(n.LOADN,3,3),
+      ad(n.JUMPIFNOTLT,2,2),3,   // 7 -> 10 (exit) or 9 (body adapter)
+      ad(n.JUMP,0,variant==='different other route'?-7:-8),
+      abc(n.RETURN,2,2,0),
+    ]}));
+    const p=threadFirstNumericComparison(module.prototypes[module.mainProtoId]!);
+    expect(p.instructions.find(i=>i.pc===1)?.jumpTarget).toBe(variant==='private literal'?2:6);
+    expect(p.instructions.find(i=>i.pc===4)?.jumpTarget).toBe(6);
+    expect(p.instructions.find(i=>i.pc===7)?.jumpTarget).toBe(10);
+  }
+);

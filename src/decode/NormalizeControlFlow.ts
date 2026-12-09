@@ -232,32 +232,81 @@ export function threadFirstNumericComparison(proto: Prototype): Prototype {
       (isFastCall(i.opcode)||i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT))
     for(let pc=i.pc;pc<=i.jumpTarget;pc++) protectedPcs.add(pc);
   const comparison=new Set([Opcode.JUMPIFLE,Opcode.JUMPIFLT,Opcode.JUMPIFNOTLE,Opcode.JUMPIFNOTLT]);
+  const ordinaryDestination=(id:number|undefined)=>{
+    for(let n=0;n<5 && id!==undefined;n++){
+      const adapter=cfg.blocks[id]!;
+      if(adapter.successors.length!==1 || !adapter.instructions.every(i=>
+        !protectedPcs.has(i.pc) && (i.opcode===Opcode.NOP||i.opcode===Opcode.JUMP)))break;
+      id=adapter.successors[0];
+    }
+    return id;
+  };
+  let byPc:Map<number,DecodedInstruction>|undefined, captured: Set<number>|undefined;
+  // Skipping a literal setup in the first test must not hide a register
+  // value from the loop body. Follow the actual instructions, including
+  // both lanes of fast calls. A bounded proof is enough for short preludes.
+  const deadBeforeRead=(start:number, register:number):boolean=>{
+    captured??=new Set(proto.instructions.flatMap(i=>i.capture?.type===CaptureType.REF?[i.capture.source]:[]));
+    if(captured.has(register))return false;
+    byPc??=new Map(proto.instructions.map(i=>[i.pc,i]));
+    const pending=[start], seen=new Set<number>();
+    const reads=(i:DecodedInstruction)=>i.uses.includes(register) ||
+      (i.call?.argumentCount==="multret" && i.a<register) ||
+      (i.opcode===Opcode.RETURN && i.b===0 && i.a<=register) ||
+      (i.opcode===Opcode.SETLIST && i.c===0 && i.b<=register);
+    while(pending.length>0){
+      const pc=pending.pop()!;
+      if(seen.has(pc))continue;
+      if(seen.size>=256)return false;
+      seen.add(pc);
+      const i=byPc.get(pc);
+      if(!i || reads(i) || i.opcode===Opcode.NATIVECALL || i.opcode===Opcode.BREAK ||
+         i.opcode===Opcode.PREPVARARGS || i.opcode===Opcode.FINCONSTRUCT)return false;
+      if(isFastCall(i.opcode)){
+        const after=i.jumpTarget, call=after===undefined?undefined:byPc.get(after-1);
+        if(after===undefined || call?.opcode!==Opcode.CALL || reads(call))return false;
+        pending.push(after);
+      }
+      // An open result, iterator step, or conditional write need not
+      // overwrite this slot. A straight literal or MOVE always does.
+      if(i.jumpTarget===undefined && i.defs.includes(register) &&
+         (i.opcode===Opcode.LOADN || i.opcode===Opcode.LOADK || i.opcode===Opcode.LOADKX ||
+          i.opcode===Opcode.LOADNIL || i.opcode===Opcode.LOADB || i.opcode===Opcode.MOVE))continue;
+      const next=i.pc+i.width;
+      pending.push(...successors(i,next<proto.code.length?next:undefined));
+    }
+    return true;
+  };
   let facts: Map<number,Facts>|undefined, code: Uint32Array|undefined;
   for(const b of cfg.blocks) {
-    const test=b.instructions[0]!;
-    if(b.unreachable || !cycles.has(b.id) || b.instructions.length!==1 ||
-       !comparison.has(test.opcode)||protectedPcs.has(test.pc) ||
+    const test=b.instructions.at(-1)!;
+    if(b.unreachable || !cycles.has(b.id) || b.instructions.length>2 ||
+       !comparison.has(test.opcode)||b.instructions.some(i=>protectedPcs.has(i.pc)) ||
        !b.predecessors.some(id=>cfg.blocks[id]!.instructions.at(-1)?.opcode===Opcode.JUMPBACK)) continue;
+    const load=b.instructions.length===2?b.instructions[0]:undefined;
+    const literal=load?resultOf(load,new Map(),proto):undefined;
+    if(load && ((load.opcode!==Opcode.LOADN && load.opcode!==Opcode.LOADK && load.opcode!==Opcode.LOADKX) ||
+       typeof literal!=="number" || (load.a!==test.a && load.a!==test.aux)))continue;
     for(const id of b.predecessors) {
       const source=cfg.blocks[id]!, from=source.instructions.at(-1);
-      if(source.unreachable || cycles.has(id) || !from || from.jumpTarget!==test.pc ||
+      if(source.unreachable || cycles.has(id) || !from || from.jumpTarget!==b.startPc ||
          (from.opcode!==Opcode.JUMP && from.opcode!==Opcode.JUMPIF && from.opcode!==Opcode.JUMPIFNOT) ||
          protectedPcs.has(from.pc)) continue;
       facts??=constantsAt(proto,undefined,true);
       const inputs=facts.get(from.pc);
       if(!inputs) continue;
-      const decision=branchOf(test,inputs,proto);
+      const decision=branchOf(test,load && typeof literal==="number"?new Map(inputs).set(load.a,literal):inputs,proto);
       if(decision===undefined) continue;
-      let selected=decision?b.branch:b.fallthrough;
-      for(let n=0;n<5 && selected!==undefined;n++) {
-        const adapter=cfg.blocks[selected]!;
-        if(adapter.successors.length!==1 || !adapter.instructions.every(i=>
-          !protectedPcs.has(i.pc) && (i.opcode===Opcode.NOP||i.opcode===Opcode.JUMP))) break;
-        selected=adapter.successors[0];
-      }
+      const selected=ordinaryDestination(decision?b.branch:b.fallthrough);
       if(selected===undefined || selected===b.id || !cycles.has(selected)) continue;
+      // A literal-prefixed test is folded only to join the two routes of
+      // an existing selector. If its other route still goes to the guard
+      // (or performs entry work), splitting that edge cannot repair this
+      // layout and could introduce a second entry to a reducible loop.
+      if(load && ordinaryDestination(source.fallthrough)!==selected)continue;
       const target=cfg.blocks[selected]!.startPc, offset=target-from.pc-1;
-      if(offset< -32768 || offset>32767 || protectedPcs.has(target)) continue;
+      if(offset< -32768 || offset>32767 || protectedPcs.has(target) ||
+         (load && !deadBeforeRead(target,load.a))) continue;
       code??=proto.code.slice();
       code[from.pc]=encodeAd(from.opcode,from.a,offset);
     }
