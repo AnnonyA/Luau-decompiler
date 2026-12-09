@@ -220,6 +220,10 @@ function joinMirroredRepeatEntry(proto:Prototype,cfg:ReturnType<typeof buildCont
         if(--budget<0)return false;
         a=trim(a);b=trim(b);
         if(a===b){
+          const shared=byPc.get(a), call=shared?.call;
+          // An open call belongs to the downstream stack-top-aware pass,
+          // even when both lanes arrive at the same physical instruction.
+          if(call?.argumentCount==="multret"||call?.resultCount==="multret")return false;
           const ok=inside.has(cfg.blockOfPc.get(a)??-1);
           if(ok)common++;
           return ok;
