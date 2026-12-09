@@ -321,9 +321,9 @@ export function threadFirstNumericComparison(proto: Prototype): Prototype {
       if(decision===undefined) continue;
       const selected=ordinaryDestination(decision?b.branch:b.fallthrough);
       if(selected===undefined || selected===b.id || !cycles.has(selected)) continue;
-      // A duplicated first counter update may also enter a shared REF
-      // cell's lifetime. Instead of skipping its bound write, route that
-      // lane through the proven first test and the identical update.
+      // Preserve the bound write if the two entries converge exactly.
+      // This also avoids bypassing the guard when the bound slot is
+      // subsequently reused for a REF cell.
       if (load && from.opcode !== Opcode.JUMP && source.fallthrough !== undefined) {
         const fallBlock = cfg.blocks[source.fallthrough]!, fall = fallBlock.instructions[0]!;
         if (fallBlock.predecessors.length === 1 && fallBlock.predecessors[0] === id &&
@@ -350,7 +350,19 @@ export function threadFirstNumericComparison(proto: Prototype): Prototype {
             a.rawWord === bOp?.rawWord && numericInput(a.b) && proto.constants[a.c]?.kind === 'number';
           const aa = sameCounterUpdate && a && bOp ? plain(a.pc + a.width) : undefined;
           const bb = sameCounterUpdate && a && bOp ? plain(bOp.pc + bOp.width) : undefined;
-          if (aa !== undefined && aa === bb &&
+          let common = a !== undefined && a === bOp;
+          if (!common && a && bOp && a.rawWord === bOp.rawWord && a.aux === bOp.aux &&
+              (a.opcode === Opcode.LOADN || a.opcode === Opcode.LOADK || a.opcode === Opcode.LOADKX) &&
+              typeof resultOf(a, new Map(), proto) === "number") {
+            const update = plain(a.pc + a.width);
+            const counter = test.a === load.a ? test.aux : test.a;
+            common = update !== undefined && update === plain(bOp.pc + bOp.width) &&
+              update.opcode === Opcode.ADD && update.a === counter && update.b === counter && update.c === a.a;
+          }
+          if (common)
+            captured ??= new Set(proto.instructions.flatMap(i=>i.capture?.type===CaptureType.REF?[i.capture.source]:[]));
+          const commonCapturedEntry = common && captured?.has(load.a);
+          if ((commonCapturedEntry || aa !== undefined && aa === bb) &&
               b.startPc - fall.pc - 1 >= -32768 && b.startPc - fall.pc - 1 <= 32767) {
             code ??= proto.code.slice();
             code[fall.pc] = encodeAd(Opcode.JUMP, 0, b.startPc - fall.pc - 1);

@@ -121,3 +121,65 @@ it.each(['identical', 'different increment', 'known exit', 'unknown counter', 'o
     expect(p.instructions.find(i => i.pc === 9)?.jumpTarget).toBe(10);
   },
 );
+
+it.each(['identical', 'different bound', 'already exits', 'poll on entry', 'distinct entry'] as const)(
+  'joins the first copied bound write before one physical REF-cell entry (%s)', variant => {
+    const n = Opcode;
+    const child = proto({numUpvalues: 1, instructions: [abc(n.GETUPVAL, 0, 0, 0), abc(n.RETURN, 0, 2, 0)]});
+    const {module} = decode(proto({numParams: 1, maxStackSize: 7, children: [child],
+      constants: [{kind: 'number', value: 1}], instructions: [
+        ad(n.LOADN, 2, variant === 'already exits' ? 4 : 0),
+        ad(n.JUMPIFNOT, 0, 7),         // 1 -> guard at 9, otherwise enter at 2
+        ad(n.LOADN, 3, variant === 'different bound' ? 2 : 3),
+        ad(variant === 'poll on entry' ? n.JUMPBACK : n.JUMP, 0, variant === 'distinct entry' ? 1 : 0),
+        abc(n.ADDK, 2, 2, 0),          // common physical update
+        ad(n.NEWCLOSURE, 4, 0),
+        abc(n.CAPTURE, 1, 3, 0),
+        abc(n.CLOSEUPVALS, 3, 0, 0),
+        ad(n.JUMPBACK, 0, 0),          // 8 -> guard, poll must remain
+        ad(n.LOADN, 3, 3),
+        ad(n.JUMPIFNOTLT, 2, 2), 3,    // 10 -> 13 (exit), otherwise body
+        ad(n.JUMP, 0, -9),             // 12 -> 4
+        abc(n.RETURN, 2, 2, 0),
+      ]}));
+    const p = threadFirstNumericComparison(module.prototypes[module.mainProtoId]!);
+    const entry = p.instructions.find(i => i.pc === 2);
+    expect(entry?.opcode).toBe(variant === 'identical' ? n.JUMP : n.LOADN);
+    if (variant === 'identical') expect(entry?.jumpTarget).toBe(9);
+    expect(p.instructions.find(i => i.pc === 6)?.capture?.source).toBe(3);
+    expect(p.instructions.find(i => i.pc === 7)?.opcode).toBe(n.CLOSEUPVALS);
+    expect(p.instructions.find(i => i.pc === 8)?.opcode).toBe(n.JUMPBACK);
+  },
+);
+
+it.each(['identical', 'different step', 'different consumer', 'poll on entry'] as const)(
+  'keeps a copied primitive step load before a shared REF-cell entry (%s)', variant => {
+    const n = Opcode;
+    const child = proto({numUpvalues: 1, instructions: [abc(n.GETUPVAL, 0, 0, 0), abc(n.RETURN, 0, 2, 0)]});
+    const {module} = decode(proto({numParams: 1, maxStackSize: 7, children: [child],
+      constants: [{kind: 'number', value: 1}, {kind: 'number', value: 2}], instructions: [
+        ad(n.LOADN, 2, 0),
+        ad(n.JUMPIFNOT, 0, 8),          // 1 -> 10
+        ad(n.LOADN, 3, 3),
+        ad(n.LOADK, 6, 0),
+        ad(variant === 'poll on entry' ? n.JUMPBACK : n.JUMP, 0, 0),
+        abc(n.ADD, 2, 2, variant === 'different consumer' ? 3 : 6),
+        ad(n.NEWCLOSURE, 4, 0),
+        abc(n.CAPTURE, 1, 3, 0),
+        abc(n.CLOSEUPVALS, 3, 0, 0),
+        ad(n.JUMPBACK, 0, 0),           // 9 -> 10
+        ad(n.LOADN, 3, 3),
+        ad(n.JUMPIFNOTLT, 2, 4), 3,     // 11 -> 16, otherwise repeated step literal
+        ad(n.LOADK, 6, variant === 'different step' ? 1 : 0),
+        ad(n.JUMP, 0, -10),             // 14 -> shared ADD at 5
+        abc(n.NOP, 0, 0, 0),
+        abc(n.RETURN, 2, 2, 0),
+      ]}));
+    const p = threadFirstNumericComparison(module.prototypes[module.mainProtoId]!);
+    const entry = p.instructions.find(i => i.pc === 2);
+    expect(entry?.opcode).toBe(variant === 'identical' ? n.JUMP : n.LOADN);
+    if (variant === 'identical') expect(entry?.jumpTarget).toBe(10);
+    expect(p.instructions.find(i => i.pc === 9)?.opcode).toBe(n.JUMPBACK);
+    expect(p.instructions.find(i => i.pc === 7)?.capture?.source).toBe(3);
+  },
+);
