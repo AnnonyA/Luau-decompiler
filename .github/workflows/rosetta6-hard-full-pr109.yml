@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   measure:
-    if: github.event.pull_request.number == 109 && github.event.pull_request.head.repo.full_name == github.repository && github.event.before == '3ccc9bc548803d6b7911373902e56bb8edee85d2'
+    if: github.event.pull_request.number == 109 && github.event.pull_request.head.repo.full_name == github.repository && github.event.before == '7c582a52e4ff6efd8c5825f710f4bf54dd63d289'
     name: Hard Full stock (${{ matrix.engine.label }})
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -20,10 +20,8 @@ jobs:
       fail-fast: false
       matrix:
         engine:
-          - label: base
-            sha: 2cb8070956b50a8c1bce8dcb13c6a17aa5fa07c4
           - label: candidate
-            sha: 3ccc9bc548803d6b7911373902e56bb8edee85d2
+            sha: 7c582a52e4ff6efd8c5825f710f4bf54dd63d289
     env:
       RAYON_NUM_THREADS: "4"
       ROSETTA_SHA: cfbdabca80a74b7742aa39bd62483c5b6075c5ac
@@ -36,7 +34,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "22.23.5"
       - name: Build the pinned engine
         working-directory: engine
         run: |
