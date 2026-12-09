@@ -20,6 +20,10 @@ function jump(op: Opcode, from: number, to: number): number | undefined {
  * its latch test. Split off just the initial test on the checked edge, so the
  * body dominates the remaining cycle. Effects in the body are never copied. */
 export function splitLoopEntryGuards(proto: Prototype): Prototype {
+  return splitLoopEntryGuardsImpl(proto,true);
+}
+
+function splitLoopEntryGuardsImpl(proto:Prototype,checkMirrored:boolean):Prototype {
   const insns = proto.instructions;
   // Appending the guard must not expose it via an old fallthrough or end-of-code edge.
   if (proto.locals.length || proto.feedback.length || insns.at(-1)?.opcode !== Opcode.RETURN ||
@@ -32,9 +36,16 @@ export function splitLoopEntryGuards(proto: Prototype): Prototype {
       for (let pc = i.pc; pc <= i.jumpTarget; pc++) protectedPcs.add(pc);
     }
   }
+  const components=findCyclicComponents(cfg);
+  if(checkMirrored){
+    const mirrored=joinMirroredRepeatEntry(proto,cfg,protectedPcs,components);
+    // Rebuild the graph before the existing guard splitter so matching one
+    // repeat does not suppress unrelated loop repairs in the same prototype.
+    if(mirrored!==proto)return splitLoopEntryGuardsImpl(mirrored,false);
+  }
   let words: number[] | undefined;
   const origins: number[] = [];
-  for (const component of findCyclicComponents(cfg)) {
+  for (const component of components) {
     const inside = new Set(component);
     const entries = component.map(id => cfg.blocks[id]!).filter(b => b.id === cfg.entry ||
       b.predecessors.some(p => !cfg.blocks[p]!.unreachable && !inside.has(p)));
@@ -132,6 +143,92 @@ export function splitLoopEntryGuards(proto: Prototype): Prototype {
   } };
 }
 
+
+/** A first repeat trip can start in one of two identical entry graphs.
+ * Match every bounded route to the same physical body/condition so that
+ * only ordinary adapter jumps can differ. Keep the original VM poll. */
+function joinMirroredRepeatEntry(proto:Prototype,cfg:ReturnType<typeof buildControlFlowGraph>,
+  protectedPcs:Set<number>,components:ReturnType<typeof findCyclicComponents>):Prototype {
+  const ops=proto.instructions;
+  const byPc=new Map(ops.map(i=>[i.pc,i]));
+  const straight=new Set([Opcode.LOADN,Opcode.LOADNIL,Opcode.LOADB,Opcode.LOADK,Opcode.LOADKX,
+    Opcode.MOVE,Opcode.ADD,Opcode.ADDK,Opcode.GETTABLE,Opcode.GETTABLEN,Opcode.GETTABLEKS]);
+  const primitiveLoad=(i:DecodedInstruction)=>{
+    if(i.opcode===Opcode.LOADN||i.opcode===Opcode.LOADNIL||i.opcode===Opcode.LOADB)return true;
+    const k=proto.constants[i.constantIndex??-1];
+    return (i.opcode===Opcode.LOADK||i.opcode===Opcode.LOADKX)&&
+      (k?.kind==="nil"||k?.kind==="number"||k?.kind==="string"||k?.kind==="boolean");
+  };
+  for(const component of components){
+    const inside=new Set(component);
+    const entries=component.flatMap(id=>{
+      const b=cfg.blocks[id]!;
+      const poll=b.instructions.at(-1);
+      return !b.unreachable&&poll?.opcode===Opcode.JUMPBACK&&b.branch!==undefined&&inside.has(b.branch)
+        ? [cfg.blocks[b.branch]!.startPc] : [];
+    });
+    if(entries.length!==1)continue;
+    const head=entries[0]!;
+    const header=cfg.blocks[cfg.blockOfPc.get(head)??-1];
+    if(!header)continue;
+    for(const pred of header.predecessors){
+      if(inside.has(pred)||cfg.blocks[pred]!.unreachable)continue;
+      const choose=cfg.blocks[pred]!.instructions.at(-1);
+      if(!choose||choose.opcode!==Opcode.JUMPIF&&choose.opcode!==Opcode.JUMPIFNOT)continue;
+      const home=cfg.blockOfPc.get(choose.pc), branch=choose.jumpTarget, fall=choose.pc+choose.width;
+      if(home===undefined||inside.has(home)||protectedPcs.has(choose.pc)||branch===undefined||
+         branch!==head&&fall!==head||branch===fall||branch<=choose.pc||Math.abs(branch-fall)>100)continue;
+      const trim=(start:number)=>{
+        let pc=start;
+        for(let n=0;n<5;n++){
+          const i=byPc.get(pc);
+          if(!i||protectedPcs.has(pc))return pc;
+          if(i.opcode===Opcode.NOP)pc+=i.width;
+          else if(i.opcode===Opcode.JUMP&&i.jumpTarget!==undefined)pc=i.jumpTarget;
+          else return pc;
+        }
+        return pc;
+      };
+      let budget=78, common=0;
+      const active=new Set<string>();
+      const equivalent=(a:number,b:number,prior?:number):boolean=>{
+        if(--budget<0)return false;
+        a=trim(a);b=trim(b);
+        if(a===b){
+          const ok=inside.has(cfg.blockOfPc.get(a)??-1);
+          if(ok)common++;
+          return ok;
+        }
+        const x=byPc.get(a),y=byPc.get(b),key=a+":"+b+":"+(prior??-1);
+        if(!x||!y||x.opcode!==y.opcode||protectedPcs.has(a)||protectedPcs.has(b)||active.has(key)||
+           a<=choose.pc||b<=choose.pc||Math.max(a,b)-choose.pc>180)return false;
+        const nx=a+x.width,ny=b+y.width;
+        active.add(key);
+        let result=false;
+        if(x.jumpTarget!==undefined&&y.jumpTarget!==undefined){
+          const intrinsic=x.opcode===Opcode.JUMPXEQKNIL||x.opcode===Opcode.JUMPXEQKB||
+            x.opcode===Opcode.JUMPXEQKN||x.opcode===Opcode.JUMPXEQKS;
+          const primitiveEq=(x.opcode===Opcode.JUMPIFEQ||x.opcode===Opcode.JUMPIFNOTEQ)&&prior!==undefined&&x.aux===prior;
+          result=(intrinsic||primitiveEq)&&x.a===y.a&&x.aux===y.aux&&
+            equivalent(x.jumpTarget,y.jumpTarget)&&equivalent(nx,ny);
+        }else if(straight.has(x.opcode)&&x.rawWord===y.rawWord&&x.aux===y.aux&&
+                 x.jumpTarget===undefined&&y.jumpTarget===undefined){
+          result=equivalent(nx,ny,primitiveLoad(x)?x.a:undefined);
+        }
+        active.delete(key);
+        return result;
+      };
+      if(!equivalent(fall,branch)||!common)continue;
+      const word=jump(Opcode.JUMP,choose.pc,head);
+      if(word===undefined)continue;
+      const code=proto.code.slice();code[choose.pc]=word;
+      const instructions=decodeCodeStream(code,proto.constants.length);
+      for(const [n,i] of instructions.entries())i.originalPc=ops[n]!.originalPc??i.pc;
+      return {...proto,code,instructions};
+    }
+  }
+  return proto;
+}
 
 /** A peeled first numeric iteration can start in two byte-for-byte copies of
  * a straight fixed-result body. Join only the exact native latch branch, so
