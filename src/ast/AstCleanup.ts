@@ -87,15 +87,15 @@ function annotateFoldedLocals(ast: Chunk, options: CleanupOptions): Chunk {
   };
 }
 
-function finalizeReturnExpressions(ast: Chunk, separate: CleanupOptions["nativeSeparateReturnSlots"]): Chunk {
-  // Only blocks can contain return arms. Preserve unchanged nodes and opaque
-  // bytecode provenance instead of copying every property in the tree.
-  const body = rewriteBlocks(ast.body, (block) => {
-    if (!block.statements.some(statement => statement.kind === "if")) return block;
-    const statements = recoverReturnIfExpressions(block.statements, separate);
-    return statements.every((statement, i) => statement === block.statements[i]) ? block : { ...block, statements };
-  });
-  return body === ast.body ? ast : { ...ast, body };
+function finalizeReturnExpressions<T>(node: T, separate: CleanupOptions["nativeSeparateReturnSlots"]): T {
+  if (!node || typeof node !== "object") return node;
+  if (Array.isArray(node)) return node.map(x=>finalizeReturnExpressions(x,separate)) as T;
+  const mapped = Object.fromEntries(Object.entries(node).map(([key, value]) =>
+    [key, finalizeReturnExpressions(value,separate)]));
+  if (mapped.kind === "block") {
+    mapped.statements = recoverReturnIfExpressions(mapped.statements as Statement[],separate);
+  }
+  return mapped as T;
 }
 
 function transformBlock(body: Block, options: CleanupOptions, functionBody = false): Block {
