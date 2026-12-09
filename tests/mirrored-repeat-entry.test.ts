@@ -26,3 +26,23 @@ it.each(["same prefix","detached suffix","different lookup","different test","ex
   expect(result.instructions.find(i=>i.pc===18)).toMatchObject({opcode:n.JUMPBACK,jumpTarget:8});
   expect([...result.code.slice(2)]).toEqual([...input.code.slice(2)]);
  });
+
+it.each(["same first iteration","first guard false","different body","polling adapter"] as const)(
+ "uses the real numeric while header only when the first copied packet matches (%s)",variant=>{
+  const n=Opcode;
+  const {module}=decode(proto({numParams:1,maxStackSize:7,constants:[{kind:"number",value:1},{kind:"number",value:10}],instructions:[
+   ad(n.LOADN,1,variant==="first guard false"?3:0),ad(n.JUMPIFNOT,0,9), // 1->11
+   ad(n.LOADN,2,2),abc(n.ADDK,1,1,0),abc(n.MULK,3,1,1),ad(n.LOADN,4,2),
+   ad(n.JUMPIFNOTEQ,1,2),4,ad(n.JUMP,0,1), // 6->9, 8->10
+   abc(n.SETTABLEN,3,0,0),ad(n.JUMPBACK,0,0), // 10->11
+   ad(n.LOADN,2,2),ad(n.JUMPIFNOTLT,1,7),2, // 12->20
+   abc(n.ADDK,1,1,0),abc(n.MULK,3,1,variant==="different body"?0:1),ad(n.LOADN,4,2),
+   ad(n.JUMPIFNOTEQ,1,-9),4,ad(variant==="polling adapter"?n.JUMPBACK:n.JUMP,0,-10), // 17->9, 19->10
+   abc(n.RETURN,1,2),
+  ]}));
+  const input=module.prototypes[module.mainProtoId]!,result=splitLoopEntryGuards(input);
+  const op=result.instructions.find(i=>i.pc===1);
+  if(variant!=="same first iteration"){expect(op?.opcode).toBe(n.JUMPIFNOT);return;}
+  expect(op).toMatchObject({opcode:n.JUMP,jumpTarget:11});
+  expect([...result.code.slice(2)]).toEqual([...input.code.slice(2)]);
+ });

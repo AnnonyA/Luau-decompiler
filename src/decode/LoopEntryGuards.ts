@@ -24,6 +24,7 @@ export function splitLoopEntryGuards(proto: Prototype): Prototype {
 }
 
 function splitLoopEntryGuardsImpl(proto:Prototype,checkMirrored:boolean):Prototype {
+  if(checkMirrored)proto=joinKnownFirstWhilePacket(proto);
   const insns = proto.instructions;
   if (proto.locals.length || proto.feedback.length ||
       !insns.some(i => i.jumpTarget !== undefined && i.jumpTarget <= i.pc)) return proto;
@@ -146,6 +147,68 @@ function splitLoopEntryGuardsImpl(proto:Prototype,checkMirrored:boolean):Prototy
   } };
 }
 
+
+/** When the exact initial numeric value already passes a while
+ * guard, both physical copies can use the native header. Match the
+ * entire primitive update packet and both exact continuation PCs. */
+function joinKnownFirstWhilePacket(proto:Prototype):Prototype {
+ if(proto.locals.length||proto.feedback.length||proto.instructions.length>4500)return proto;
+ const ops=proto.instructions;
+ const byPc=new Map(ops.map((i,n)=>[i.pc,n]));
+ const at=(pc:number|undefined)=>pc===undefined?undefined:ops[byPc.get(pc)??-1];
+ const next=(i:DecodedInstruction)=>at(i.pc+i.width);
+ const scalar=(i:DecodedInstruction)=>{
+  if(i.opcode===Opcode.LOADN)return i.d;
+  const c=(i.opcode===Opcode.LOADK||i.opcode===Opcode.LOADKX)?proto.constants[i.constantIndex??-1]:undefined;
+  return c?.kind==="number"&&Number.isFinite(c.value)?c.value:undefined;
+ };
+ if(!ops.some(i=>i.opcode===Opcode.JUMPBACK))return proto;
+ const cfg=buildControlFlowGraph(proto);
+ const covered=(pc:number)=>ops.some(i=>i.jumpTarget!==undefined&&i.pc<=pc&&pc<=i.jumpTarget&&
+     (isFastCall(i.opcode)||i.opcode===Opcode.LOADB||i.opcode===Opcode.FINCONSTRUCT));
+ const trim=(pc:number|undefined):number|undefined=>{
+  for(let n=0;n<4&&pc!==undefined;n++){
+   const i=at(pc);
+   if(!i||covered(pc))return;
+   if(i.opcode!==Opcode.JUMP)return pc;
+   pc=i.jumpTarget;
+  }
+ };
+ for(let n=1;n+2<ops.length;n++){
+  const choose=ops[n]!, initial=ops[n-1]!;
+  if((choose.opcode!==Opcode.JUMPIF&&choose.opcode!==Opcode.JUMPIFNOT)||choose.jumpTarget===undefined||
+     choose.jumpTarget<=choose.pc||choose.jumpTarget-choose.pc>35||covered(choose.pc))continue;
+  const home=cfg.blockOfPc.get(choose.pc);
+  if(home===undefined||cfg.blockOfPc.get(initial.pc)!==home||cfg.blocks[home]!.unreachable)continue;
+  const first=next(choose), limit=at(choose.jumpTarget);
+  if(!first||!limit||first.rawWord!==limit.rawWord||first.aux!==limit.aux||limit.a===initial.a||
+     covered(first.pc)||covered(limit.pc))continue;
+  const known=scalar(initial), bound=scalar(limit), guard=next(limit);
+  if(known===undefined||bound===undefined||!(known<bound)||guard?.opcode!==Opcode.JUMPIFNOTLT||
+     guard.a!==initial.a||guard.aux!==limit.a||covered(guard.pc))continue;
+  // The actual recurring header must be reached by a native poll.
+  if(!ops.some(i=>i.opcode===Opcode.JUMPBACK&&i.jumpTarget===limit.pc&&i.pc>=first.pc))continue;
+  let x=next(first),y=next(guard),copied=0;
+  for(;copied<7&&x&&y;copied++){
+   if(covered(x.pc)||covered(y.pc))break;
+   if(x.opcode===Opcode.JUMPIFNOTEQ&&y.opcode===x.opcode&&x.a===y.a&&x.aux===y.aux&&copied>=2){
+    const yes=trim(x.jumpTarget), no=trim(next(x)?.pc);
+    if(yes===undefined||no===undefined||yes===no||yes!==trim(y.jumpTarget)||no!==trim(next(y)?.pc))break;
+    const code=proto.code.slice();code[choose.pc]=encodeAd(Opcode.JUMP,0,limit.pc-choose.pc-1);
+    const instructions=decodeCodeStream(code,proto.constants.length);
+    for(const [i,o] of instructions.entries())o.originalPc=ops[i]!.originalPc??o.pc;
+    return {...proto,code,instructions};
+   }
+   if(x.rawWord!==y.rawWord||x.aux!==y.aux||x.jumpTarget!==undefined||y.jumpTarget!==undefined||
+      (x.opcode!==Opcode.ADDK&&x.opcode!==Opcode.MULK&&scalar(x)===undefined))break;
+   if(copied===0&&(x.opcode!==Opcode.ADDK||x.a!==initial.a||x.b!==initial.a))break;
+   if((x.opcode===Opcode.ADDK||x.opcode===Opcode.MULK)&&
+      (x.b!==initial.a||proto.constants[x.c]?.kind!=="number"))break;
+   x=next(x);y=next(y);
+  }
+ }
+ return proto;
+}
 
 /** A first repeat trip can start in one of two identical entry graphs.
  * Match every bounded route to the same physical body/condition so that
