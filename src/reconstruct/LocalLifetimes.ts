@@ -1,4 +1,4 @@
-import {block, cloneAst, type Block, type Chunk, type Statement, type Expression} from '../ast/Ast.js';
+import {block, cloneAst, ident, lit, type Block, type Chunk, type Statement, type Expression} from '../ast/Ast.js';
 import {mapStatementBlocks,mapStatementExpressions,rewriteExpression} from '../ast/AstWalk.js';
 import {analyzeBindings, replaceReferences, type LexicalBinding} from '../analysis/Bindings.js';
 import {rewriteRegisterCount} from './RegisterBudget.js';
@@ -153,35 +153,55 @@ function reusePrivateScalarIntervals(body:Block,parameters:number):void {
   }
   if(stages.length<32||stages.length>512)return;
   stages.sort((a,b)=>a.start-b.start);
-  const slots:{name:string;last:number}[]=[];
-  const edits=new Map<object,object>();
+  const slots:{name:string;last:number;index:number}[]=[];
+  const ownersBySlot:{binding:LexicalBinding;slot:typeof slots[number]}[]=[];
   for(const {binding,start,last} of stages){
     let slot=slots.find(x=>x.last<start);
     if(!slot){
       let name='luvexValue'+(slots.length+1);
       while(names.has(name))name+='_';
       names.add(name);
-      slot={name,last};
+      slot={name,last,index:slots.length+1};
       slots.push(slot);
     }
     slot.last=last;
-    const d=binding.declaration as Extract<Statement,{kind:'local'}>;
-    // One assignment target observes precisely one result, like the old local.
-    const store:Statement={kind:'assign',targets:[{kind:'identifier',name:slot.name}],values:d.values};
-    edits.set(d,store);
-    for(const ref of binding.reads)edits.set(ref.node,{...ref.node,name:slot.name});
+    ownersBySlot.push({binding,slot});
   }
-  if(stages.length-slots.length<24)return;
-  // Replace nested references before substituting their owning declaration:
-  // a candidate initializer can read a previous candidate in this same block.
-  const statements=body.statements.map(s=>{
-    const store=edits.get(s) as Statement|undefined;
-    return replaceReferences(store??s,edits);
-  });
-  const storage:Statement={kind:'local',names:slots.map(s=>s.name),values:[]};
-  const proposed=block([storage,...statements]);
-  if(activeLexicalPeak(proposed,parameters)<activeLexicalPeak(body,parameters))
-    body.statements=proposed.statements;
+  const minimumSavings=stages.length-slots.length>=24;
+  const build=(scratch?:string):Block=>{
+    const edits=new Map<object,object>();
+    for(const {binding,slot} of ownersBySlot){
+      const d=binding.declaration as Extract<Statement,{kind:'local'}>;
+      const storage=():Expression=>scratch===undefined?ident(slot.name):
+        {kind:'index',table:ident(scratch),key:lit(slot.index)};
+      // Like the scalar local, one assignment target consumes one result.
+      const store:Statement={kind:'assign',targets:[storage()],values:d.values};
+      edits.set(d,store);
+      for(const ref of binding.reads)edits.set(ref.node,scratch===undefined?{...ref.node,name:slot.name}:storage());
+    }
+    // Rewrite nested reads before substituting their owning declaration.
+    const statements=body.statements.map(s=>replaceReferences((edits.get(s) as Statement|undefined)??s,edits));
+    const storage:Statement=scratch===undefined
+      ? {kind:'local',names:slots.map(s=>s.name),values:[]}
+      : {kind:'local',names:[scratch],values:[{kind:'table',fields:[]}]};
+    return block([storage,...statements]);
+  };
+  const packed=build();
+  const scalarPeak=activeLexicalPeak(packed,parameters);
+  if(scalarPeak>190){
+    // A large set of simultaneously live scalar slots still cannot be
+    // declared as locals. Store only the already proved uncaptured values
+    // in a private table. Numeric keys have no side effects, no table
+    // reference escapes, and nil is preserved by a missing entry.
+    let scratch='luvexScratch';
+    while(names.has(scratch))scratch+='_';
+    const table=build(scratch);
+    if(activeLexicalPeak(table,parameters)<=190){
+      body.statements=table.statements;
+      return;
+    }
+  }
+  if(minimumSavings&&scalarPeak<activeLexicalPeak(body,parameters))body.statements=packed.statements;
 }
 
 /** Keep the original evaluations and allocation order in a constructor
