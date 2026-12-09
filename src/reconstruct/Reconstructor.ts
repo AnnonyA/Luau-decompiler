@@ -1480,6 +1480,74 @@ class SourceBuilder {
       values:[{kind: "binary", op: "+", left: ident(binding.name), right: value}]};
   }
 
+  /** The successful bottom test can write a captured iteration local
+   * immediately before closing it. Bind the write to the terminating
+   * iteration, not the value snapshot inherited by the continuation. */
+  private directCapturedExitUpdate(loop: NaturalLoop, test: BasicBlock, exit: number, follow: number): Statement | undefined {
+    if (loop.kind !== "infinite" || this.loopTails.has(loop) || this.openPacks.size ||
+        this.pendingStack.some(table => !table.flushed) || !loop.backEdges.length) return;
+    const cfg = this.ir.cfg, members = new Set(loop.blocks), seen = new Set<number>();
+    if (loop.blocks.some(id => cfg.blocks[id]!.successors.some(to =>
+        !members.has(to) && (id !== test.id || to !== exit)))) return;
+    let previous = test.id, target = exit;
+    for (;;) {
+      if (seen.size >= 6 || seen.has(target) || members.has(target) || this.emitted.has(target)) return;
+      const b = cfg.blocks[target];
+      if (!b || b.unreachable || b.predecessors.length !== 1 || b.predecessors[0] !== previous) return;
+      if (target === follow) break;
+      if (b.successors.length !== 1 || !b.instructions.every(i => i.opcode === Opcode.NOP || i.opcode === Opcode.JUMP)) return;
+      seen.add(target); previous = target; target = b.successors[0]!;
+    }
+    const tail = cfg.blocks[follow]!, ops = tail.instructions.filter(i => i.opcode !== Opcode.NOP);
+    const update = ops[0];
+    if (update?.opcode !== Opcode.ADDK || update.a !== update.b || !test.instructions.at(-1)?.uses.includes(update.a)) return;
+    const register = update.a, binding = this.env.get(register);
+    if (!binding?.name || !binding.forwardRef || !binding.pinned || binding.alias ||
+        !this.scopeStack.at(-1)!.has(binding.name) ||
+        [...this.env].some(([r,b]) => r > register && b.forwardRef) ||
+        loop.backEdges.some(({from}) => {
+          const latch = cfg.blocks[from]!.instructions.filter(i => i.opcode !== Opcode.NOP);
+          return latch.length !== 2 || latch[0]?.opcode !== Opcode.CLOSEUPVALS || latch[0].a !== register ||
+            latch[1]?.opcode !== Opcode.JUMPBACK || latch[1].jumpTarget !== cfg.blocks[loop.header]!.startPc;
+        })) return;
+    const bool = ops[1]?.opcode === Opcode.LOADB ? ops[1] : undefined;
+    const closeAt = bool ? 2 : 1, close = ops[closeAt];
+    if (close?.opcode !== Opcode.CLOSEUPVALS || close.a !== register ||
+        bool && (bool.c !== 0 || bool.a === register || this.env.get(bool.a)?.forwardRef) ||
+        [update,...(bool?[bool]:[]),close].some(i=>this.consumed.has(i.pc))) return;
+    const value = this.constantExpr(update.constantIndex ?? update.c);
+    if (value.kind !== "literal" || typeof value.value !== "number" || !Number.isFinite(value.value)) return;
+    // No post-close scalar observation may depend on a register whose write
+    // moved to the scope that owns the cell. Stop at real writes, not an
+    // open result that might contribute zero values, and bound the walk.
+    const dead = (slot: number): boolean => {
+      const visited = new Set<number>(), pending = [follow];
+      while (pending.length) {
+        const id = pending.pop()!;
+        if (visited.has(id)) continue;
+        if (visited.size >= 40) return false;
+        visited.add(id);
+        const b = cfg.blocks[id]!;
+        let killed = false;
+        for (const i of id === follow ? ops.slice(closeAt + 1) : b.instructions) {
+          if (isFastCall(i.opcode) || i.uses.includes(slot) ||
+              (i.opcode === Opcode.RETURN && i.b === 0 && slot >= i.a) ||
+              (i.opcode === Opcode.SETLIST && i.c === 0 && slot >= i.b) ||
+              (i.call?.argumentCount === "multret" && slot >= i.a)) return false;
+          if (i.a === slot && [Opcode.MOVE, Opcode.LOADN, Opcode.LOADNIL, Opcode.LOADK, Opcode.LOADKX,
+              Opcode.LOADB, Opcode.GETIMPORT, Opcode.NEWTABLE, Opcode.DUPTABLE, Opcode.DUPCLOSURE,
+              Opcode.NEWCLOSURE].includes(i.opcode)) { killed = true; break; }
+        }
+        if (!killed) pending.push(...b.successors);
+      }
+      return true;
+    };
+    if (!dead(register) || bool && !dead(bool.a)) return;
+    for (const op of [update,...(bool?[bool]:[]),close]) this.consumed.add(op.pc);
+    return {kind:"assign",targets:[ident(binding.name)],
+      values:[{kind:"binary",op:"+",left:ident(binding.name),right:value}]};
+  }
+
   private emitRepeat(loop: NaturalLoop, header: BasicBlock, visited: Set<number>): Statement {
     const testBlockId = loop.testBlock ?? loop.latch;
     const testBlock = this.ir.cfg.blocks[testBlockId]!;
@@ -2189,10 +2257,12 @@ class SourceBuilder {
           const jumpExits = thenInside;
           this.consumed.add(last.pc);
           const statements = this.emitStraight(basic);
+          const capturedUpdate = routed === undefined && follow !== undefined
+            ? this.directCapturedExitUpdate(activeLoop, basic, outsideId, follow) : undefined;
           statements.push({
             kind: "if",
             test: this.conditionFrom(last, !jumpExits),
-            consequent: block(routed ?? [{ kind: "break" }]),
+            consequent: block(routed ?? [...(capturedUpdate ? [capturedUpdate] : []), { kind: "break" }]),
             branches: [],
           });
           return { statements, follow: thenInside ? thenId : elseId };
@@ -2349,7 +2419,13 @@ class SourceBuilder {
       });
       // CLOSEUPVALS changes cell ownership even when the register has no live
       // SSA phi. Reusing the slot after both arms close it must make a new local.
-      this.env.set(register, closedOnBoth ? {...binding, forwardRef: false, alias: true} : binding);
+      const openedOnBoth = !binding.forwardRef && binding.name && binding.pinned && !binding.alias &&
+        this.isDeclaredInScope(binding.name) && [consequentEnv, alternateEnv].every(env => {
+          const end = env.get(register);
+          return end !== undefined && end.name === binding.name && end.forwardRef && !end.alias;
+        });
+      this.env.set(register, closedOnBoth ? {...binding, forwardRef: false, alias: true} :
+        openedOnBoth ? {...binding, forwardRef: true} : binding);
     }
     for (const phi of this.ir.ssa.phis.get(join) ?? []) {
       // Both paths still own the same open cell. Rebinding the register to
