@@ -1,0 +1,30 @@
+{
+  "generator": "typed-v3",
+  "cases": 1,
+  "profiles": [
+    "O0g2+x6+o2"
+  ],
+  "totals": {
+    "engine": {
+      "pass": 1
+    }
+  },
+  "by_profile": {},
+  "failures": {},
+  "quality": {
+    "round_trips": 1,
+    "by_decompiler": {
+      "engine": {
+        "round_trips": 1,
+        "similarity": 0.0028974105589441024,
+        "size": 0.35899870666024536,
+        "locals": 4.308880308880309,
+        "nesting": 1.0,
+        "endless": 0,
+        "names": 8.94308943089431,
+        "cpu_ms_median": 31998.676,
+        "cpu_ms_total": 31998.676
+      }
+    }
+  }
+}
