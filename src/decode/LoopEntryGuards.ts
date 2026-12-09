@@ -501,6 +501,24 @@ export function joinCopiedNumericCallBody(proto:Prototype,children:readonly Prot
     }
     return {b,body:a,tail:through(b.successors[0])};
   };
+  // Some numeric entries copy the private table/closure construction before
+  // a shared call body. Require the complete copy, including the import and
+  // setter, and no captured bindings on the closure template.
+  const closedTableLane = (id: number | undefined, base: number) => {
+    const b=id===undefined?undefined:cfg.blocks[id];
+    if(!b||b.successors.length!==1||b.instructions.some(i=>covered(i.pc)))return;
+    const end=b.instructions.at(-1);
+    const body=end?.opcode===Opcode.JUMP?b.instructions.slice(0,-1):b.instructions;
+    const [get,table,closure,write]=body;
+    if(body.length!==4||get?.opcode!==Opcode.GETIMPORT||table?.opcode!==Opcode.DUPTABLE||
+       closure?.opcode!==Opcode.DUPCLOSURE||write?.opcode!==Opcode.SETTABLEKS||
+       write.a!==closure.a||write.b!==table.a||
+       new Set([get.a,table.a,closure.a]).size!==3||
+       [get.a,table.a,closure.a].some(r=>r>=base&&r<=base+2))return;
+    const child=proto.constants[closure.constantIndex??-1];
+    if(child?.kind!=="closure"||children[child.protoId]?.numUpvalues!==0)return;
+    return {b,body,tail:through(b.successors[0])};
+  };
   const terminalByEntry=new Map<number, ReturnType<typeof buildControlFlowGraph>["blocks"]>();
   for(const b of cfg.blocks) {
     const i=b.instructions.at(-1);
@@ -517,6 +535,22 @@ export function joinCopiedNumericCallBody(proto:Prototype,children:readonly Prot
     if(!test||!pre||!chooser||(test.opcode!==Opcode.JUMPIF&&test.opcode!==Opcode.JUMPIFNOT)||
        chooser.instructions.length!==1||chooser.predecessors.length!==1||chooser.predecessors[0]!==pre.id||
        covered(test.pc))continue;
+    const ca=closedTableLane(chooser.fallthrough,prep.a), cb=closedTableLane(chooser.branch,prep.a);
+    if(ca&&cb&&ca.b!==cb.b&&ca.tail!==undefined&&ca.tail===cb.tail&&
+       ca.body.every((i,j)=>i.rawWord===cb.body[j]!.rawWord&&i.aux===cb.body[j]!.aux)) {
+      const tail=cfg.blocks[ca.tail]!, step=tail.instructions.at(-1), exit=through(tail.fallthrough);
+      if(step?.opcode===Opcode.FORNLOOP&&step.a===prep.a&&!covered(step.pc)&&
+         exit!==undefined&&exit===through(blockAt(prep.jumpTarget)?.id)) {
+        const next=through(tail.branch);
+        if(next===ca.b.id||next===cb.b.id) {
+          const delta=cfg.blocks[next]!.startPc-test.pc-1;
+          if(delta>=-32768&&delta<=32767) {
+            words??=proto.code.slice();words[test.pc]=encodeAd(Opcode.JUMP,0,delta);
+            continue;
+          }
+        }
+      }
+    }
     const p=prefix(chooser.fallthrough,prep.a), q=prefix(chooser.branch,prep.a);
     if(p&&q&&p.b!==q.b&&p.tail!==undefined&&p.tail===q.tail&&p.body.length===q.body.length&&
        p.body.some(i=>i.opcode===Opcode.GETGLOBAL||i.opcode===Opcode.GETIMPORT||i.opcode===Opcode.SETTABLE||i.opcode===Opcode.MULK)&&
