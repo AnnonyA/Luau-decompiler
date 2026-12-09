@@ -6302,7 +6302,7 @@ class SourceBuilder {
         : constant?.kind === "number" ? constant.value : undefined;
       if (typeof number === "number" && value && home !== undefined &&
           this.ir.dominators.dominates(value.block, home) && !this.referenceCaptureCanReach(register, insn.pc))
-        return lit(number);
+        return constant?.kind === "number" && op?.kind === "constant" ? this.constantExpr(op.constantIndex) : lit(number);
     }
     const debug = insn ? debugNameAt(this.proto, register, insn.pc) : undefined;
     return ident(debug ?? `r${register}`);
@@ -6325,7 +6325,8 @@ class SourceBuilder {
       return lit(constant.value);
     }
     if (constant.kind === "number") {
-      return lit(constant.value);
+      return constant.nanBits === undefined ? lit(constant.value)
+        : { kind: "literal", value: constant.value, negativeNaN: (constant.nanBits >> 63n) !== 0n };
     }
     if (constant.kind === "integer") {
       return lit(constant.value);

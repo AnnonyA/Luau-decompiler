@@ -234,7 +234,7 @@ class Printer {
       case "identifier":
         return expression.name;
       case "literal": {
-        const text = literalToSource(expression.value, this.options.unicodeStrings ?? true);
+        const text = literalToSource(expression.value, this.options.unicodeStrings ?? true, expression.negativeNaN);
         // Negative numeric literals parse as unary minus, below exponentiation.
         // Preserve the base in (-2)^n and (-0)^n, including integer literals.
         return text.startsWith("-") && parent > (PREC.unary ?? 7) ? `(${text})` : text;
@@ -540,7 +540,7 @@ function escapeInterp(value: string, unicodeStrings: boolean): string {
   return unicodeStrings ? escaped : escapeUnicode(escaped);
 }
 
-function literalToSource(value: Literal["value"], unicodeStrings: boolean): string {
+function literalToSource(value: Literal["value"], unicodeStrings: boolean, negativeNaN?: boolean): string {
   if (value === null) {
     return "nil";
   }
@@ -548,7 +548,7 @@ function literalToSource(value: Literal["value"], unicodeStrings: boolean): stri
     return value ? "true" : "false";
   }
   if (typeof value === "number") {
-    return formatNumber(value);
+    return formatNumber(value, negativeNaN);
   }
   if (typeof value === "bigint") {
     return formatInteger(value);

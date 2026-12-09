@@ -1,7 +1,9 @@
 import {readFileSync} from 'node:fs';
 import {describe, expect, it} from 'vitest';
 import {chunk, cloneAst, lit} from '../src/ast/Ast.ts';
-import {formatNumber} from '../src/decode/Constant.ts';
+import {constantAsLuauLiteral, formatNumber} from '../src/decode/Constant.ts';
+import {decodeBytecode} from '../src/decode/Decoder.ts';
+import {abc,ad,compile,Opcode,proto} from './helpers.ts';
 import {decompile} from '../src/decompile.ts';
 import {printLuau} from '../src/print/LuauPrinter.ts';
 import {boundLocalLifetimes} from '../src/reconstruct/LocalLifetimes.ts';
@@ -26,6 +28,26 @@ describe('observable NaN signs', () => {
     expect(formatNumber(positive)).toBe('(-(0/0))');
     expect(printLuau(chunk([{kind: 'return', values: [lit(negative), lit(positive)]}]))).toBe(
       'return (0/0), (-(0/0))\n');
+  });
+
+  it('retains serialized signs and payloads even when a host clone canonicalizes Numbers', () => {
+    const raw = [0xfff8000000001234n, 0x7ff8000000005678n, 0x3ff0000000000000n];
+    const input = proto({ constants: raw.map(bits => ({ kind: 'number', value: numberOf(bits) })), instructions: [
+      ad(Opcode.LOADK, 0, 0), ad(Opcode.LOADK, 1, 1), ad(Opcode.LOADK, 2, 2), abc(Opcode.RETURN, 0, 4, 0),
+    ] });
+    const bytecode = compile(input);
+    const {module} = decodeBytecode(bytecode);
+    const constants = structuredClone(module.prototypes[module.mainProtoId]!.constants);
+    expect(constants.map(c => c.kind === 'number' ? c.nanBits : undefined)).toEqual([raw[0], raw[1], undefined]);
+    expect(constants.map(constantAsLuauLiteral)).toEqual(['(0/0)', '(-(0/0))', '1']);
+    expect(decodeBytecode(compile({...input, constants: constants.map(c => {
+      if (c.kind !== 'number') throw new Error('Expected number');
+      return c;
+    })})).module.prototypes[0]!.constants).toEqual(constants);
+    const result = decompile(bytecode);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.error);
+    expect(printLuau(structuredClone(result.ast))).toBe('return (0/0), (-(0/0)), 1\n');
   });
 
   it('copies AST records without canonicalizing numbers or aliasing the input', () => {

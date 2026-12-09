@@ -185,6 +185,8 @@ export interface Identifier {
 export interface Literal {
   kind: "literal";
   value: null | boolean | number | string | bigint;
+  /** Serialized sign of a bytecode NaN, stable across host Number optimizations. */
+  negativeNaN?: boolean;
 }
 
 export interface VarargExpression {

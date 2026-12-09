@@ -3,7 +3,7 @@ import { escapedByte } from "./BytecodeString.js";
 export type LuauConstant =
   | { kind: "nil" }
   | { kind: "boolean"; value: boolean }
-  | { kind: "number"; value: number }
+  | { kind: "number"; value: number; nanBits?: bigint }
   | { kind: "string"; value: string; stringId: number }
   | { kind: "import"; id: number; path: string[] }
   | { kind: "table"; keys: number[] }
@@ -20,13 +20,13 @@ export function constantAsLuauLiteral(constant: LuauConstant): string | undefine
     case "boolean":
       return constant.value ? "true" : "false";
     case "number":
-      return formatNumber(constant.value);
+      return formatNumber(constant.value, constant.nanBits === undefined ? undefined : (constant.nanBits >> 63n) !== 0n);
     case "integer":
       return formatInteger(constant.value);
     case "string":
       return quoteLuauString(constant.value);
     case "vector":
-      return `vector.create(${[constant.x, constant.y, constant.z, constant.w].map(formatNumber).join(", ")})`;
+      return `vector.create(${[constant.x, constant.y, constant.z, constant.w].map(value => formatNumber(value)).join(", ")})`;
     default:
       return undefined;
   }
@@ -38,8 +38,9 @@ export function formatInteger(value: bigint): string {
   return value === -(1n << 63n) ? "0x8000000000000000i" : `${value}i`;
 }
 
-export function formatNumber(value: number): string {
+export function formatNumber(value: number, negativeNaN?: boolean): string {
   if (Number.isNaN(value)) {
+    if (negativeNaN !== undefined) return negativeNaN ? "(0/0)" : "(-(0/0))";
     // Luau's 0/0 produces the negative default NaN on the supported VM;
     // unary minus recovers the other sign without referring to a global.
     const bits = new DataView(new ArrayBuffer(8));
