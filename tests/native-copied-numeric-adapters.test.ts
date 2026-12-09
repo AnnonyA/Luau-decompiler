@@ -153,3 +153,34 @@ it.each(['same next instruction','different target','different exit value','poll
     expect(output.instructions.find(i=>i.pc===5)?.opcode).toBe(n.FORNLOOP);
     expect(output.instructions.find(i=>i.pc===5)?.jumpTarget).toBe(4);
   });
+
+it.each(['same append','different table','different capture','polling adapter'] as const)(
+  'reuses the copied append in a numeric loop without removing its effects (%s)',variant=>{
+    const n=Opcode;
+    const prefix=(alt:boolean)=>[
+      abc(n.LENGTH,5,1,0),ad(n.LOADK,6,0),abc(n.ADD,5,5,6),
+      ad(n.NEWCLOSURE,6,0),abc(n.CAPTURE,0,alt&&variant==='different capture'?3:4,0),
+      abc(n.SETTABLE,6,alt&&variant==='different table'?0:1,5),
+    ];
+    const {module}=decode(proto({numParams:2,maxStackSize:8,constants:[{kind:'number',value:1}],
+      children:[proto({numUpvalues:1,instructions:[abc(n.GETUPVAL,0,0,0),abc(n.RETURN,0,2,0)]})],
+      instructions:[
+        ad(n.LOADN,2,3),ad(n.LOADN,3,1),ad(n.LOADN,4,1),
+        ad(n.FORNPREP,2,15),ad(n.JUMPIFNOT,0,7), // 3 -> 19, 4 -> 12
+        ...prefix(false),
+        variant==='polling adapter'?encodeE(n.JUMPX,6):ad(n.JUMP,0,6), // 11 -> 18
+        ...prefix(true),
+        ad(n.FORNLOOP,2,-7),abc(n.RETURN,1,2,0),
+      ]}));
+    const input=module.prototypes[module.mainProtoId]!;
+    const output=joinCopiedNumericCallBody(input,module.prototypes);
+    if(variant!=='same append'){
+      expect(output).toBe(input);
+      return;
+    }
+    expect(output.instructions.find(i=>i.pc===3)?.jumpTarget).toBe(19);
+    expect(output.instructions.find(i=>i.pc===4)?.opcode).toBe(n.JUMP);
+    expect(output.instructions.find(i=>i.pc===4)?.jumpTarget).toBe(12);
+    expect(output.instructions.find(i=>i.pc===18)?.jumpTarget).toBe(4);
+    expect(output.instructions.find(i=>i.pc===17)?.opcode).toBe(n.SETTABLE);
+  });

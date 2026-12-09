@@ -141,7 +141,7 @@ export function joinCopiedNumericCallBody(proto:Prototype,children:readonly Prot
     for(let k=0;k<a.length;k++){
       const i=a[k]!;
       if(i.opcode!==Opcode.NOP&&i.a>=base&&i.a<=indexRegister)return;
-      if(setup.has(i.opcode))continue;
+      if(setup.has(i.opcode)||i.opcode===Opcode.LENGTH||i.opcode===Opcode.ADD||i.opcode===Opcode.MULK||i.opcode===Opcode.SETTABLE)continue;
       if(i.opcode===Opcode.SUBRK&&i.c===indexRegister&&proto.constants[i.b]?.kind==="number")continue;
       if(i.opcode!==Opcode.NEWCLOSURE)return;
       const child=children[proto.childProtoIds[i.d]??-1], cap=a[k+1];
@@ -170,7 +170,7 @@ export function joinCopiedNumericCallBody(proto:Prototype,children:readonly Prot
        covered(test.pc))continue;
     const p=prefix(chooser.fallthrough,prep.a), q=prefix(chooser.branch,prep.a);
     if(p&&q&&p.b!==q.b&&p.tail!==undefined&&p.tail===q.tail&&p.body.length===q.body.length&&
-       p.body.some(i=>i.opcode===Opcode.GETGLOBAL||i.opcode===Opcode.GETIMPORT)&&
+       p.body.some(i=>i.opcode===Opcode.GETGLOBAL||i.opcode===Opcode.GETIMPORT||i.opcode===Opcode.SETTABLE||i.opcode===Opcode.MULK)&&
        p.body.every((i,j)=>i.rawWord===q.body[j]!.rawWord&&i.aux===q.body[j]!.aux)) {
       const exits=through(blockAt(prep.jumpTarget)?.id);
       const latches=[p.b,q.b].flatMap(x=>(terminalByEntry.get(x.id)??[]).filter(b=>{
