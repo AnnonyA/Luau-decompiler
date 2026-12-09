@@ -39,9 +39,13 @@ export function shareEquivalentNumericRepeatGates(proto: Prototype): Prototype {
   return shareSelector(proto,"numeric-repeat");
 }
 
-function shareSelector(proto: Prototype, mode: "captured" | "scalar" | "constructor" | "numeric-repeat"): Prototype {
-  const numericRepeat = mode === "numeric-repeat";
-  const scalar = mode === "scalar" || numericRepeat, constructor = mode === "constructor";
+export function shareEquivalentLengthEntry(proto: Prototype): Prototype {
+  return shareSelector(proto,"length-entry");
+}
+
+function shareSelector(proto: Prototype, mode: "captured" | "scalar" | "constructor" | "numeric-repeat" | "length-entry"): Prototype {
+  const numericRepeat = mode === "numeric-repeat", lengthEntry = mode === "length-entry";
+  const scalar = mode === "scalar" || numericRepeat || lengthEntry, constructor = mode === "constructor";
   const ops = proto.instructions;
   if (proto.locals.length || proto.feedback.length || ops.length > 1200 || proto.maxStackSize > 80 ||
       (mode === "captured" && !ops.some(i => i.opcode === Opcode.NAMECALL)) ||
@@ -50,7 +54,7 @@ function shareSelector(proto: Prototype, mode: "captured" | "scalar" | "construc
   const captured = [...new Set(ops.filter(i => i.capture?.type === CaptureType.REF).map(i => i.capture!.source))].sort((a, b) => a - b);
   if ((!scalar && !captured.length) || captured.length > 8) return proto;
   const polls = new Set(ops.filter((i, n) => i.opcode === Opcode.JUMPBACK && i.jumpTarget !== undefined &&
-    i.jumpTarget < i.pc && (scalar || ops[n - 1]?.opcode === Opcode.CLOSEUPVALS)).map(i => i.jumpTarget!));
+    (lengthEntry || i.jumpTarget < i.pc) && (scalar || ops[n - 1]?.opcode === Opcode.CLOSEUPVALS)).map(i => i.jumpTarget!));
   const numericPreps = new Map<number, DecodedInstruction>();
   if (scalar) for (let n = 0; n + 1 < ops.length; n++) {
     const prep = ops[n]!, select = ops[n + 1]!;
@@ -79,7 +83,7 @@ function shareSelector(proto: Prototype, mode: "captured" | "scalar" | "construc
         select.jumpTarget - select.pc <= 50 &&
         ops.slice(pos+1,pos+45).some(op => op.opcode === Opcode.SETLIST && op.c > 0);
     }
-    if (numericRepeat) return polls.has(select.jumpTarget);
+    if (numericRepeat || lengthEntry) return polls.has(select.jumpTarget);
     const prep = numericPreps.get(select.pc);
     if (prep) return block.predecessors.length === 1 && block.instructions.length === 1 &&
       cfg.blocks[block.predecessors[0]!]!.instructions.at(-1) === prep;
@@ -237,6 +241,20 @@ function shareSelector(proto: Prototype, mode: "captured" | "scalar" | "construc
             target=choice===(opcode===Opcode.JUMPIFEQ)?i.jumpTarget:next;
             break;
           }
+          case Opcode.JUMPIFLE: case Opcode.JUMPIFNOTLE: {
+            if (!lengthEntry || i.aux===undefined) return;
+            // With unknown operand types this comparison may invoke user
+            // code. Match it as an ordered observation, not a pure fact.
+            const key=effect("less-or-equal",[read(a),read(i.aux)]);
+            if (truth.size>6) return;
+            const yes=opcode===Opcode.JUMPIFLE?i.jumpTarget:next;
+            if (yes===undefined) return;
+            pending.push({pc:yes,path:{values:values.slice(),truth:new Map(truth).set(key,true),
+              effects:effects.slice(),history:path.history,visited:new Set(visited)}});
+            truth.set(key,false);
+            target=opcode===Opcode.JUMPIFLE?next:i.jumpTarget;
+            break;
+          }
           case Opcode.ADD: {
             if (!numericRepeat) return;
             write(a,effect("plain-add",[read(b),read(c)]));break;
@@ -293,12 +311,15 @@ function shareSelector(proto: Prototype, mode: "captured" | "scalar" | "construc
       return result;
     };
     const frontiers: Array<Set<number>>=[];
-    if (numericRepeat) {
-      const pos=ops.findIndex(i=>i.pc===recurring), [init,add,number,test]=ops.slice(pos,pos+4);
-      if (pos<0 || !init || add?.opcode!==Opcode.ADD || add.a!==add.b || add.c!==init.a ||
+    if (numericRepeat || lengthEntry) {
+      const pos=ops.findIndex(i=>i.pc===recurring), [init,add,number,equality]=ops.slice(pos,pos+4);
+      const test=lengthEntry?add:equality;
+      if (lengthEntry && (init?.opcode!==Opcode.LENGTH || test?.opcode!==Opcode.JUMPIFNOTLE || test.aux!==init.a)) continue;
+      if (!lengthEntry && (pos<0 || !init || add?.opcode!==Opcode.ADD || add.a!==add.b || add.c!==init.a ||
           !number || (test?.opcode!==Opcode.JUMPIFEQ && test?.opcode!==Opcode.JUMPIFNOTEQ) ||
           test.a!==add.a || test.aux!==number.a || ![init,number].every(i=>i.opcode===Opcode.LOADN||
-            i.opcode===Opcode.LOADK&&proto.constants[i.constantIndex??-1]?.kind==="number")) continue;
+            i.opcode===Opcode.LOADK&&proto.constants[i.constantIndex??-1]?.kind==="number"))) continue;
+      if(!test)continue;
       const trim=(start:number|undefined)=>{
         for(let fuel=0; fuel<4 && start!==undefined;fuel++){
           const item=byPc.get(start);
@@ -341,7 +362,7 @@ function shareSelector(proto: Prototype, mode: "captured" | "scalar" | "construc
         return x.values.every((value, slot) => {
           if (value === y.values[slot]) return true;
           const key=`${x.end}:${slot}`;
-          if (!scratch.has(key)) scratch.set(key, scratch.size < (numericRepeat?6:3) && scratchUnused(x.end!, slot));
+          if (!scratch.has(key)) scratch.set(key, scratch.size < (numericRepeat||lengthEntry?6:3) && scratchUnused(x.end!, slot));
           return scratch.get(key)!;
         });
       }));
