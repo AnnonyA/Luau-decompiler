@@ -161,8 +161,8 @@ export class ClosureEffects {
   /** Describe the complete old contents of a still-private constructor.
    * Rebuilding all known fields in one list preserves the VM array shape
    * for holes as well as the final result count; scalar writes need not. */
-  privateListPlan(store: DecodedInstruction, prefixSize: number, fixed: number):
-    { hashKey?: string | number | boolean } | undefined {
+  privateListPlan(store: DecodedInstruction, prefixSize: number, fixed: number, open: number):
+    { constructorKeys: (string | number | boolean)[] } | undefined {
     const root = this.root(this.valueAt(store, store.a));
     const allocation = root === undefined ? undefined : this.ssa.values[root];
     const from = this.cfg.blockOfPc.get(store.pc);
@@ -171,11 +171,12 @@ export class ClosureEffects {
     const todo = [{id: from, through: store.pc}];
     const visited = new Map<number, number>();
     let budget = 260;
-    let hashKey: string | number | boolean | undefined;
-    let explicitArrayKey: number | undefined;
-    let conflictingArrayKeys = false;
+    type Key = string | number | boolean;
+    const hashWrites = new Map<Key, {block:number;pc:number}[]>();
+    const arrayKeys = new Set<number>();
+    const last = prefixSize + fixed + open;
     let referenceRegisters: Set<number> | undefined;
-    const keyOf = (op: DecodedInstruction): typeof hashKey => {
+    const keyOf = (op: DecodedInstruction): Key | undefined => {
       if (op.opcode === Opcode.SETTABLEN) return op.c + 1;
       if (op.opcode === Opcode.SETTABLEKS) {
         const k = this.proto.constants[op.constantIndex ?? -1];
@@ -185,7 +186,7 @@ export class ClosureEffects {
       referenceRegisters ??= new Set(this.proto.instructions.flatMap(i =>
         i.capture?.type === CaptureType.REF ? [i.capture.source] : []));
       let keyBudget = 24;
-      const resolve = (id: number | undefined): typeof hashKey => {
+      const resolve = (id: number | undefined): Key | undefined => {
         if (id === undefined || --keyBudget < 0) return;
         const definition = this.ssa.values[id];
         if (!definition || referenceRegisters!.has(definition.register)) return;
@@ -226,26 +227,64 @@ export class ClosureEffects {
           const key = keyOf(op);
           if (key === undefined || typeof key === "number" && !Number.isFinite(key)) return;
           if (typeof key === "number" && Number.isSafeInteger(key) && key >= 1) {
-            if (key > prefixSize) return;
-            if (explicitArrayKey !== undefined && explicitArrayKey !== key) conflictingArrayKeys = true;
-            explicitArrayKey = key;
+            if (key > last || key > allocation.op.arraySize || arrayKeys.size >= 8 && !arrayKeys.has(key)) return;
+            arrayKeys.add(key);
             continue;
           }
-          if (hashKey !== undefined && hashKey !== key) return;
-          hashKey = key;
+          const sites = hashWrites.get(key) ?? [];
+          if (sites.length >= 8 || hashWrites.size >= 4 && !hashWrites.has(key)) return;
+          sites.push({block:id,pc:op.pc});
+          hashWrites.set(key,sites);
         }
       }
       if (id !== allocation.block)
         todo.push(...block.predecessors.map(id => ({id, through: Infinity})));
     }
-    // One explicit numeric key can reserve a hash slot even if it was
-    // physically stored in the array. A duplicate pure read gives that
-    // constructor the same reserve without changing the final array cell.
-    const constructorKey = hashKey ?? (allocation.op.hashLog === 1 && !conflictingArrayKeys
-      ? explicitArrayKey : undefined);
-    if (allocation.op.hashLog !== (constructorKey === undefined ? 0 : 1) ||
-        !this.privateTable(root, store.pc)) return;
-    return {hashKey:constructorKey};
+    // Keep the common relative insertion order for hash keys. If two
+    // keys can be inserted in opposite orders, the constructor is not
+    // proved equivalent. Disjoint lanes cannot observe either order.
+    const reach = new Map<number, Set<number>>();
+    const after = (fromBlock: number) => {
+      let found = reach.get(fromBlock);
+      if (found) return found;
+      found = new Set();
+      const pending = fromBlock === from ? [] : [...this.cfg.blocks[fromBlock]!.successors];
+      while (pending.length) {
+        const id = pending.pop()!;
+        if (found.has(id) || !visited.has(id)) continue;
+        found.add(id);
+        if (id !== from) pending.push(...this.cfg.blocks[id]!.successors);
+      }
+      reach.set(fromBlock,found);
+      return found;
+    };
+    const canFollow=(a:{block:number;pc:number},b:{block:number;pc:number})=>
+      a.block===b.block&&a.pc<b.pc || after(a.block).has(b.block);
+    const keys=[...hashWrites.keys()];
+    const before=new Map(keys.map(k=>[k,new Set<Key>()]));
+    for(let i=0;i<keys.length;i++)for(let j=i+1;j<keys.length;j++){
+      const a=keys[i]!,b=keys[j]!, p=hashWrites.get(a)!, q=hashWrites.get(b)!;
+      const ab=p.some(x=>q.some(y=>canFollow(x,y))), ba=q.some(x=>p.some(y=>canFollow(x,y)));
+      if(ab&&ba)return;
+      if(ab)before.get(b)!.add(a);
+      if(ba)before.get(a)!.add(b);
+    }
+    const constructorKeys: Key[]=[];
+    while(before.size){
+      const next=[...before].find(([,pred])=>!pred.size);
+      if(!next)return;
+      constructorKeys.push(next[0]); before.delete(next[0]);
+      for(const pred of before.values())pred.delete(next[0]);
+    }
+    // Explicit array keys can account for extra hash reserve in the
+    // bytecode even though their values are actually stored in the array.
+    const hashLog=(count:number)=>count===0?0:1+Math.ceil(Math.log2(count));
+    for(const key of arrayKeys){
+      if(hashLog(constructorKeys.length)>=allocation.op.hashLog)break;
+      constructorKeys.push(key);
+    }
+    if(hashLog(constructorKeys.length)!==allocation.op.hashLog || !this.privateTable(root,store.pc))return;
+    return {constructorKeys};
   }
 
   /** The allocation must still be private on every path reaching this PC.

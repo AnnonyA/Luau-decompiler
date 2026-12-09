@@ -4380,15 +4380,15 @@ class SourceBuilder {
             !this.referenceCaptureCanReach(insn.a, insn.pc)) {
           const openArity = this.forwardedListArity(insn, fields.length - 1, tail);
           const plan = openArity && startIndex <= 48
-            ? this.closureEffects.privateListPlan(insn, startIndex - 1, fields.length - 1)
+            ? this.closureEffects.privateListPlan(insn, startIndex - 1, fields.length - 1, openArity)
             : undefined;
           if (plan) {
             // The old allocation has not escaped. Copy the entire prefix,
             // not just the last batch; retain implicit cells around nils.
             const prefix: TableField[] = Array.from({length:startIndex-1}, (_,i) =>
               ({list:true,value:{kind:"index",table:ownerExpr,key:lit(i+1)}}));
-            if (plan.hashKey !== undefined) {
-              const key = lit(plan.hashKey);
+            for (const plannedKey of plan.constructorKeys) {
+              const key = lit(plannedKey);
               prefix.push({key,value:{kind:"index",table:ownerExpr,key}});
             }
             const rest = fields.slice(0,-1).map(f => ({list:true,value:singleValue(f.value)}));
