@@ -1,7 +1,7 @@
 import { shareDirectOpenCallArms, shareIdenticalNumericFastPrelude, shareOpenProducerBeforeNamecall } from "./OpenCallContinuations.js";
 import { shareCopiedOpenCompareTrip } from "./CopiedOpenCompareTrip.js";
 import { joinIndexSnapshotTrip } from "./SnapshotTripSelector.js";
-import { shareCopiedListTripEntry, sharePeeledTableTripEntry } from "./PeeledTableTripEntry.js";
+import { shareCopiedListTripEntry, sharePeeledTableTripEntry, shareCopiedSingletonTripEntry } from "./PeeledTableTripEntry.js";
 import { retainProvenNumericSkip } from "./ZeroTripNumericEntry.js";
 import { shareMirroredLengthLatch } from "./MirroredLengthLatch.js";
 import { sharePeeledNumericTripEntry } from "./PeeledNumericTripEntry.js";
@@ -36,6 +36,7 @@ function jump(op: Opcode, from: number, to: number): number | undefined {
 export function splitLoopEntryGuards(proto: Prototype): Prototype {
   proto = sharePeeledTableTripEntry(proto);
   proto = shareCopiedListTripEntry(proto);
+  proto = shareCopiedSingletonTripEntry(proto);
   proto = retainProvenNumericSkip(proto);
   proto = shareMirroredLengthLatch(proto);
   proto = shareEquivalentLengthEntry(proto);

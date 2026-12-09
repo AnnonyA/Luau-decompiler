@@ -184,3 +184,52 @@ export function shareCopiedListTripEntry(proto:Prototype):Prototype {
   }
   return proto;
 }
+
+/** Join the two preparations for the same singleton iterator. The only
+ * permitted difference is a demonstrably unused scratch copy on entry. */
+export function shareCopiedSingletonTripEntry(proto: Prototype): Prototype {
+  const ops = proto.instructions;
+  if (proto.locals.length || proto.feedback.length || !ops.some((i,n) =>
+      i.opcode === Opcode.FORNPREP && ops[n+1] && truthJump(ops[n+1]!.opcode))) return proto;
+  const suffixAllowed = new Set([Opcode.NOP, Opcode.NEWTABLE, Opcode.DUPTABLE, Opcode.LOADN, Opcode.LOADK,
+    Opcode.LOADNIL, Opcode.MOVE, Opcode.SETLIST, Opcode.GETIMPORT, Opcode.GETGLOBAL, Opcode.CALL, Opcode.RETURN]);
+  for (const [n,prep] of ops.entries()) {
+    const choose = ops[n+1];
+    if (prep.opcode !== Opcode.FORNPREP || !choose || !truthJump(choose.opcode)) continue;
+    const [left,scratch,value,fill,state,transfer,right,rightValue,rightFill,rightState,nextState,gprep,gstep,nstep] =
+      ops.slice(n+2,n+16);
+    if (!left || !scratch || !value || !fill || !state || !transfer || !right || !rightValue ||
+        !rightFill || !rightState || !nextState || !gprep || !gstep || !nstep) continue;
+    if (left.opcode !== Opcode.NEWTABLE || left.a <= prep.a+2 || scratch.opcode !== Opcode.MOVE ||
+        value.opcode !== Opcode.LOADK || value.a < left.a+3 ||
+        fill.opcode !== Opcode.SETLIST || fill.a !== left.a || fill.b !== value.a || fill.c !== 2 || fill.aux !== 1 ||
+        state.opcode !== Opcode.LOADNIL || state.a !== left.a+1 ||
+        transfer.opcode !== Opcode.JUMP || transfer.jumpTarget !== nextState.pc ||
+        choose.jumpTarget !== right.pc || nextState.opcode !== Opcode.LOADNIL || nextState.a !== left.a+2 ||
+        gprep.opcode !== Opcode.FORGPREP || gprep.a !== left.a || gprep.jumpTarget !== gstep.pc ||
+        gstep.opcode !== Opcode.FORGLOOP || gstep.a !== left.a || gstep.jumpTarget !== gstep.pc ||
+        nstep.opcode !== Opcode.FORNLOOP || nstep.a !== prep.a || nstep.jumpTarget !== right.pc ||
+        prep.jumpTarget !== nstep.pc+nstep.width ||
+        ![left,value,fill,state].every((i,j) => i.rawWord === [right,rightValue,rightFill,rightState][j]!.rawWord &&
+          i.aux === [right,rightValue,rightFill,rightState][j]!.aux)) continue;
+    const reg = scratch.a;
+    if (reg <= value.a || ops.some(i =>
+      (i.capture?.type === CaptureType.REF && i.capture.source === reg) ||
+      (isFastCall(i.opcode) && i.pc <= nstep.pc && (i.jumpTarget ?? -1) >= choose.pc) ||
+      (i.jumpTarget !== undefined && i.jumpTarget >= choose.pc && i.jumpTarget <= nstep.pc &&
+        i !== choose && i !== transfer && i !== gprep && i !== gstep && i !== nstep))) continue;
+    const bounded = ops.slice(n+2,n+16);
+    const suffix = ops.slice(n+16);
+    if (!suffix.length || suffix.at(-1)?.opcode !== Opcode.RETURN ||
+        bounded.some(i => i.uses.includes(reg) || (i !== scratch && i.defs.includes(reg))) ||
+        suffix.some(i => !suffixAllowed.has(i.opcode) || i.jumpTarget !== undefined ||
+          i.uses.includes(reg) || i.call?.argumentCount === "multret" ||
+          (i.opcode === Opcode.SETLIST && i.c === 0) || (i.opcode === Opcode.RETURN && i.b === 0))) continue;
+    const code = proto.code.slice();
+    code[choose.pc] = encodeAd(Opcode.JUMP, 0, right.pc-choose.pc-1);
+    const instructions = decodeCodeStream(code, proto.constants.length);
+    for (const [i,op] of instructions.entries()) op.originalPc = ops[i]!.originalPc ?? op.pc;
+    return {...proto,code,instructions};
+  }
+  return proto;
+}
