@@ -179,7 +179,16 @@ export function joinCopiedNumericPrepStepAdapters(proto:Prototype):Prototype {
       return pc;
     }
   };
-  const traverses=(left:number|undefined,right:number|undefined,requireCopy=false):boolean=>{
+  // A truthiness test does not call a metamethod. If both routes enter the
+  // same instruction, the short adapter contributes no operations or poll.
+  const bypassRedundantTruthBranch=(at:number):number|undefined=>{
+    const test=code[at], fall=code[at+1];
+    if(!test||!fall||(test.opcode!==Opcode.JUMPIF&&test.opcode!==Opcode.JUMPIFNOT)||
+       fall.opcode!==Opcode.JUMP||test.jumpTarget===undefined||test.jumpTarget<=fall.pc||
+       fall.jumpTarget!==test.jumpTarget||protectedPc(test.pc)||protectedPc(fall.pc))return undefined;
+    return test.jumpTarget;
+  };
+  const traverses=(left:number|undefined,right:number|undefined,requireCopy=false,allowIdenticalLookups=false):boolean=>{
     for(let n=0;n<8;n++){
       left=thread(left);right=thread(right);
       if(left===undefined||right===undefined)return false;
@@ -187,7 +196,8 @@ export function joinCopiedNumericPrepStepAdapters(proto:Prototype):Prototype {
       // original first-entry/stepped edges alone when no pair was matched.
       if(left===right)return !requireCopy||n>0;
       const a=index.get(left)!,b=index.get(right)!,x=code[a]!,y=code[b]!;
-      if(!simple.has(x.opcode)||x.opcode!==y.opcode||x.jumpTarget!==undefined||y.jumpTarget!==undefined||
+      const lookup=allowIdenticalLookups&&(x.opcode===Opcode.GETGLOBAL||x.opcode===Opcode.GETIMPORT);
+      if((!simple.has(x.opcode)&&!lookup)||x.opcode!==y.opcode||x.jumpTarget!==undefined||y.jumpTarget!==undefined||
          x.rawWord!==y.rawWord||x.aux!==y.aux)return false;
       left=code[a+1]?.pc;right=code[b+1]?.pc;
     }
@@ -197,19 +207,26 @@ export function joinCopiedNumericPrepStepAdapters(proto:Prototype):Prototype {
   for(const [at,prep] of code.entries()){
     const body=code[at+1]?.pc;
     if(prep.opcode!==Opcode.FORNPREP||prep.jumpTarget===undefined||body===undefined||protectedPc(prep.pc))continue;
-    const candidates: Array<{step:typeof prep; exit:number}>=[];
+    const directBody=bypassRedundantTruthBranch(at+1);
+    const candidates: Array<{step:typeof prep; exit:number; collapseChooser?:number}>=[];
     for(let j=at+1;j<Math.min(code.length,at+192);j++){
       const step=code[j]!,exit=code[j+1]?.pc;
       if(step.opcode!==Opcode.FORNLOOP||step.a!==prep.a||exit===undefined||
          step.jumpTarget===undefined||protectedPc(step.pc)||step.jumpTarget<prep.pc||
          (step.jumpTarget===body&&prep.jumpTarget===exit))continue;
-      if(!traverses(body,step.jumpTarget,true)||!traverses(prep.jumpTarget,exit))continue;
-      candidates.push({step,exit});
+      if(traverses(body,step.jumpTarget,true)&&traverses(prep.jumpTarget,exit)) {
+        candidates.push({step,exit}); continue;
+      }
+      // The exit may start by loading a callee twice in the layout, but
+      // either original execution still performs just one identical lookup.
+      if(directBody===undefined||directBody!==step.jumpTarget||!traverses(prep.jumpTarget,exit,false,true))continue;
+      candidates.push({step,exit,collapseChooser:directBody});
     }
     if(candidates.length!==1)continue;
-    const {step,exit}=candidates[0]!,a=exit-prep.pc-1,b=body-step.pc-1;
+    const {step,exit,collapseChooser}=candidates[0]!,a=exit-prep.pc-1,b=body-step.pc-1;
     if(a<-32768||a>32767||b<-32768||b>32767)continue;
     words??=proto.code.slice();
+    if(collapseChooser!==undefined)words[body]=encodeAd(Opcode.JUMP,0,collapseChooser-body-1);
     words[prep.pc]=encodeAd(Opcode.FORNPREP,prep.a,a);
     words[step.pc]=encodeAd(Opcode.FORNLOOP,step.a,b);
   }

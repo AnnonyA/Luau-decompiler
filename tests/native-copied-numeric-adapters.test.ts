@@ -42,3 +42,32 @@ it.each(['equal adapters','different exit','different latch entry','polling adap
     expect(output.instructions.find(i=>i.pc===3)?.jumpTarget).toBe(variant==='equal adapters'?10:15);
     expect(output.instructions.find(i=>i.pc===9)?.jumpTarget).toBe(variant==='equal adapters'?4:11);
   });
+
+it.each(['ordinary chooser','other body','polling chooser','other exit lookup','polling exit'] as const)(
+  'rejoins split numeric prep only when the choice and exit preserve effects (%s)',variant=>{
+    const n=Opcode;
+    const {module}=decode(proto({numParams:1, maxStackSize:9, constants:strings('print','warn'), instructions:[
+      ad(n.LOADN,2,1),ad(n.LOADN,3,1),ad(n.LOADN,4,0),
+      ad(n.FORNPREP,2,14), // 3 -> 18, zero-trip exit copy
+      ad(n.JUMPIFNOT,0,2), // 4 -> 7
+      variant==='polling chooser'?encodeE(n.JUMPX,1):ad(n.JUMP,0,variant==='other body'?0:1),
+      ad(n.LOADN,4,99), // 6, normally dead
+      abc(n.GETGLOBAL,5,0,0),0,abc(n.MOVE,6,4,0),abc(n.CALL,5,2,1), // 7..10
+      ad(n.FORNLOOP,2,-5), // 11 -> 7
+      abc(n.GETGLOBAL,5,0,0),0,ad(n.LOADN,6,42), // 12..14
+      variant==='polling exit'?encodeE(n.JUMPX,6):ad(n.JUMP,0,6), // 15 -> 22
+      abc(n.RETURN,0,1,0),abc(n.RETURN,0,1,0),
+      abc(n.GETGLOBAL,5,0,0),variant==='other exit lookup'?1:0,ad(n.LOADN,6,42), // 18..20
+      ad(n.JUMP,0,0),abc(n.CALL,5,2,1),abc(n.RETURN,0,1,0),
+    ]}));
+    const input=module.prototypes[module.mainProtoId]!;
+    const output=joinCopiedNumericPrepStepAdapters(input);
+    if(variant!=='ordinary chooser'){
+      expect(output).toBe(input);
+      return;
+    }
+    expect(output.instructions.find(i=>i.pc===3)?.jumpTarget).toBe(12);
+    expect(output.instructions.find(i=>i.pc===4)?.opcode).toBe(n.JUMP);
+    expect(output.instructions.find(i=>i.pc===4)?.jumpTarget).toBe(7);
+    expect(output.instructions.find(i=>i.pc===11)?.jumpTarget).toBe(4);
+  });
