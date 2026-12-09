@@ -1,3 +1,4 @@
+import {shareCanonicalNumericAllocationExits} from "./ShareCanonicalNumericAllocationExits.js";
 import {removeDeadNumericPrepMoves} from "./RemoveDeadNumericPrepMoves.js";
 import {shareCopiedCapturedRepeat} from "./ShareCopiedCapturedRepeat.js";
 import {shareCapturedRepeatFrontier} from "./ShareCapturedRepeatFrontier.js";
@@ -144,7 +145,7 @@ function normalizeModule(module: BytecodeModule): BytecodeModule {
     const sharedRepeat = shareCopiedCapturedRepeat(shareCapturedRepeatFrontier(linkedLayout));
     const repeatLayout = sharedRepeat === linkedLayout ? linkedLayout : layoutControlFlow(sharedRepeat);
     const cleanPrep = removeDeadNumericPrepMoves(repeatLayout);
-    const normalized = cleanPrep === repeatLayout ? repeatLayout : layoutControlFlow(cleanPrep);
+    const normalized = shareCanonicalNumericAllocationExits(cleanPrep === repeatLayout ? repeatLayout : layoutControlFlow(cleanPrep));
     if (dualLane !== copiedLayout) {
       unlinked.set(prototype.id, copiedLayout);
       if (copiedLayout !== prototype) normalizationSources.set(copiedLayout, normalizationSource(source));
