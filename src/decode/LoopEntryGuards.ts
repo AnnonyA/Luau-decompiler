@@ -1,3 +1,4 @@
+import { shareEquivalentCapturedRepeatEntry, shareEquivalentScalarLoopEntries } from "./EquivalentCapturedRepeatEntries.js";
 import { buildControlFlowGraph } from "../cfg/ControlFlowGraph.js";
 import { findCyclicComponents } from "../cfg/Cycles.js";
 import { decodeCodeStream, type DecodedInstruction } from "./DecodedInstruction.js";
@@ -20,7 +21,7 @@ function jump(op: Opcode, from: number, to: number): number | undefined {
  * its latch test. Split off just the initial test on the checked edge, so the
  * body dominates the remaining cycle. Effects in the body are never copied. */
 export function splitLoopEntryGuards(proto: Prototype): Prototype {
-  return splitLoopEntryGuardsImpl(proto,true);
+  return splitLoopEntryGuardsImpl(shareEquivalentScalarLoopEntries(shareEquivalentCapturedRepeatEntry(proto)),true);
 }
 
 function splitLoopEntryGuardsImpl(proto:Prototype,checkMirrored:boolean):Prototype {
