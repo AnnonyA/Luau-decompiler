@@ -170,7 +170,8 @@ export class ClosureEffects {
         allocation.op.arraySize !== prefixSize + fixed + 1 || from === undefined) return;
     const todo = [{id: from, through: store.pc}];
     const visited = new Map<number, number>();
-    let budget = 260;
+    let budget = 260 + Math.max(0, prefixSize - 48) * 8;
+    let temporaryAliasCopies = 0;
     type Key = string | number | boolean;
     const hashWrites = new Map<Key, {block:number;pc:number}[]>();
     const arrayKeys = new Set<number>();
@@ -211,7 +212,10 @@ export class ClosureEffects {
         if (op.pc >= through || id === allocation.block && op.pc <= allocation.pc) continue;
         if (--budget < 0) return;
         if ((op.opcode === Opcode.MOVE || op.opcode === Opcode.CAPTURE) &&
-            op.uses.some(r => this.mayBe(this.valueAt(op, r), root))) return;
+            op.uses.some(r => this.mayBe(this.valueAt(op, r), root))) {
+          if (op.opcode !== Opcode.MOVE || op.a === store.a ||
+              ++temporaryAliasCopies > 4 || !this.privateTruthCopyDiesBefore(op, store)) return;
+        }
         if (op.call?.argumentCount === "multret" && op.call.argumentBase <= store.a ||
             op.opcode === Opcode.SETLIST && op.c === 0 && op.b <= store.a) return;
         if (op.opcode === Opcode.FASTPCALL || op.opcode === Opcode.FASTCALL) return;
@@ -283,15 +287,51 @@ export class ClosureEffects {
       if(hashLog(constructorKeys.length)>=allocation.op.hashLog)break;
       constructorKeys.push(key);
     }
-    if(hashLog(constructorKeys.length)!==allocation.op.hashLog || !this.privateTable(root,store.pc))return;
+    if(hashLog(constructorKeys.length)!==allocation.op.hashLog || !this.privateTable(root,store.pc,true))return;
     return {constructorKeys};
+  }
+
+  /** Only a locally killed truth-test scratch may copy the allocation.
+   * Replacing the owner must not leave an alias to the earlier identity.
+   * A plain truth test never calls user code or exposes that identity. */
+  private privateTruthCopyDiesBefore(copy: DecodedInstruction, store: DecodedInstruction): boolean {
+    const reg = copy.a;
+    if (this.proto.instructions.some(i=>i.capture?.type===CaptureType.REF && i.capture.source===reg)) return false;
+    const owner = this.cfg.blockOfPc.get(copy.pc);
+    if (owner===undefined) return false;
+    const todo=[{id:owner,from:copy.pc+copy.width}];
+    const visited=new Set<string>();
+    let budget=72;
+    while(todo.length){
+      const {id,from}=todo.pop()!;
+      const key=id+":"+from;
+      if(visited.has(key))continue;
+      visited.add(key);
+      const block=this.cfg.blocks[id]!;
+      let dead=false;
+      for(const i of block.instructions){
+        if(i.pc<from)continue;
+        if(--budget<0||i===store)return false;
+        if(i.opcode===Opcode.JUMPIF || i.opcode===Opcode.JUMPIFNOT)continue;
+        if(i.uses.includes(reg))return false;
+        if((i.opcode===Opcode.MOVE||i.opcode===Opcode.LOADK||i.opcode===Opcode.LOADKX||
+            i.opcode===Opcode.LOADN||i.opcode===Opcode.LOADNIL)&&i.a===reg){dead=true;break;}
+        // In this small adapter proof, other operations can consume a
+        // register through the VM top or change its identity transitively.
+        if(i.opcode!==Opcode.NOP&&i.opcode!==Opcode.JUMP&&i.opcode!==Opcode.MOVE&&
+           i.opcode!==Opcode.LOADK&&i.opcode!==Opcode.LOADKX&&i.opcode!==Opcode.LOADN&&
+           i.opcode!==Opcode.LOADNIL&&i.opcode!==Opcode.RETURN)return false;
+      }
+      if(!dead)for(const successor of block.successors)todo.push({id:successor,from:this.cfg.blocks[successor]!.startPc});
+    }
+    return true;
   }
 
   /** The allocation must still be private on every path reaching this PC.
    * Reads/writes of its contents are fine; passing, returning, capturing,
    * or storing the table itself ends the proof. That excludes __newindex and
    * aliases on which an unknown callee could install a metatable. */
-  private privateTable(value: number | undefined, pc: number): boolean {
+  private privateTable(value: number | undefined, pc: number, permitTruthTest=false): boolean {
     value = this.root(value);
     const definition = value === undefined ? undefined : this.ssa.values[value];
     if (!definition || (definition.op.kind !== "new-table" && definition.op.kind !== "dup-table")) return false;
@@ -306,7 +346,8 @@ export class ClosureEffects {
         if (insn.pc >= limit || (id === definition.block && insn.pc <= definition.pc)) continue;
         for (const register of insn.uses) {
           if (!this.mayBe(this.valueAt(insn, register), value!)) continue;
-          if (insn.opcode === Opcode.MOVE) continue;
+          if (insn.opcode === Opcode.MOVE || permitTruthTest &&
+              (insn.opcode === Opcode.JUMPIF || insn.opcode === Opcode.JUMPIFNOT)) continue;
           // Merely closing over a table does not publish it. A closure that is
           // still a private, uncalled local cannot install a metatable or write
           // the table on behalf of an unknown caller.

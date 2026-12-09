@@ -4386,7 +4386,7 @@ class SourceBuilder {
           // array keys after the fixed slots which could mask a resize.
           const openArity = tail.kind === "call" ? this.forwardedListArity(insn, fixed, tail)
             : this.isOwnedOpenMethodResult(insn, fixed, tail) ? 0 : undefined;
-          const plan = openArity !== undefined && startIndex <= 48
+          const plan = openArity !== undefined && startIndex <= 192
             ? this.closureEffects.privateListPlan(insn, startIndex - 1, fields.length - 1, openArity)
             : undefined;
           if (plan) {
