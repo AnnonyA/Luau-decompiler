@@ -1,7 +1,7 @@
 import { buildControlFlowGraph } from "../cfg/ControlFlowGraph.js";
 import { findCyclicComponents } from "../cfg/Cycles.js";
 import { decodeCodeStream } from "./DecodedInstruction.js";
-import { encodeAd, encodeE, isFastCall, Opcode } from "./Opcode.js";
+import { CaptureType, encodeAd, encodeE, isFastCall, Opcode } from "./Opcode.js";
 import { lineAt, type Prototype } from "./Prototype.js";
 
 const guardTests = new Set([Opcode.JUMPIF, Opcode.JUMPIFNOT, Opcode.JUMPIFEQ, Opcode.JUMPIFNOTEQ,
@@ -95,7 +95,7 @@ export function splitLoopEntryGuards(proto: Prototype): Prototype {
 /** A peeled first numeric iteration can start in two byte-for-byte copies of
  * a straight fixed-result body. Join only the exact native latch branch, so
  * the preheader and subsequent iterations enter the same observable body. */
-export function joinCopiedNumericCallBody(proto:Prototype):Prototype {
+export function joinCopiedNumericCallBody(proto:Prototype,children:readonly Prototype[]=[]):Prototype {
   const insns=proto.instructions;
   if(proto.locals.length || proto.feedback.length ||
      !insns.some((i,at)=>i.opcode===Opcode.FORNPREP &&
@@ -128,6 +128,38 @@ export function joinCopiedNumericCallBody(proto:Prototype):Prototype {
       !a.slice(0,-1).every(i=>setup.has(i.opcode)))return;
     return {b,body:a,tail:through(b.successors[0])};
   };
+  // Some first-iteration copies end before the call: the bytecode joins
+  // those argument setups into a single continuation that owns the call.
+  const prefix=(id:number|undefined,base:number)=>{
+    const b=id===undefined?undefined:cfg.blocks[id];
+    if(!b||b.successors.length!==1)return;
+    const last=b.instructions.at(-1);
+    if(last&&covered(last.pc))return;
+    const a=last?.opcode===Opcode.JUMP?b.instructions.slice(0,-1):b.instructions;
+    if(a.length<2||a.length>12||a.some(i=>covered(i.pc)||i.jumpTarget!==undefined))return;
+    const indexRegister=base+2;
+    for(let k=0;k<a.length;k++){
+      const i=a[k]!;
+      if(i.opcode!==Opcode.NOP&&i.a>=base&&i.a<=indexRegister)return;
+      if(setup.has(i.opcode))continue;
+      if(i.opcode===Opcode.SUBRK&&i.c===indexRegister&&proto.constants[i.b]?.kind==="number")continue;
+      if(i.opcode!==Opcode.NEWCLOSURE)return;
+      const child=children[proto.childProtoIds[i.d]??-1], cap=a[k+1];
+      // The fresh closure captures the current numeric index by value.
+      // No reads or writes of upvalue cells or reassignment of the index.
+      if(child?.numUpvalues!==1||cap?.opcode!==Opcode.CAPTURE||cap.a!==CaptureType.VAL||cap.b!==indexRegister)return;
+      k++;
+    }
+    return {b,body:a,tail:through(b.successors[0])};
+  };
+  const terminalByEntry=new Map<number, ReturnType<typeof buildControlFlowGraph>["blocks"]>();
+  for(const b of cfg.blocks) {
+    const i=b.instructions.at(-1);
+    if(!b.unreachable&&i?.opcode===Opcode.FORNLOOP&&b.branch!==undefined){
+      const hits=terminalByEntry.get(b.branch)??[];
+      hits.push(b); terminalByEntry.set(b.branch,hits);
+    }
+  }
   const origins=new Map(insns.map(i=>[i.pc,i.originalPc??i.pc]));
   let words:Uint32Array|undefined;
   for(const [at,prep] of insns.entries()){
@@ -136,6 +168,27 @@ export function joinCopiedNumericCallBody(proto:Prototype):Prototype {
     if(!test||!pre||!chooser||(test.opcode!==Opcode.JUMPIF&&test.opcode!==Opcode.JUMPIFNOT)||
        chooser.instructions.length!==1||chooser.predecessors.length!==1||chooser.predecessors[0]!==pre.id||
        covered(test.pc))continue;
+    const p=prefix(chooser.fallthrough,prep.a), q=prefix(chooser.branch,prep.a);
+    if(p&&q&&p.b!==q.b&&p.tail!==undefined&&p.tail===q.tail&&p.body.length===q.body.length&&
+       p.body.some(i=>i.opcode===Opcode.GETGLOBAL||i.opcode===Opcode.GETIMPORT)&&
+       p.body.every((i,j)=>i.rawWord===q.body[j]!.rawWord&&i.aux===q.body[j]!.aux)) {
+      const exits=through(blockAt(prep.jumpTarget)?.id);
+      const latches=[p.b,q.b].flatMap(x=>(terminalByEntry.get(x.id)??[]).filter(b=>{
+        const step=b.instructions.at(-1)!;
+        return step.a===prep.a&&step.pc>Math.max(p.b.startPc,q.b.startPc)&&
+          exits!==undefined&&exits===through(b.fallthrough);
+      }).map(latch=>({target:x.startPc,latch})));
+      if(latches.length===1){
+        const {target,latch}=latches[0]!, step=latch.instructions.at(-1)!;
+        const branch=target-test.pc-1, loop=test.pc-step.pc-1;
+        if(branch>=-32768&&branch<=32767&&loop>=-32768&&loop<=32767&&!covered(step.pc)) {
+          words??=proto.code.slice();
+          words[test.pc]=encodeAd(Opcode.JUMP,0,branch);
+          words[step.pc]=encodeAd(Opcode.FORNLOOP,step.a,loop);
+          continue;
+        }
+      }
+    }
     const x=lane(chooser.fallthrough), y=lane(chooser.branch);
     if(!x||!y||x.b===y.b||x.tail===undefined||x.tail!==y.tail||x.body.length!==y.body.length||
        !x.body.every((i,j)=>i.rawWord===y.body[j]!.rawWord&&i.aux===y.body[j]!.aux))continue;

@@ -71,3 +71,35 @@ it.each(['ordinary chooser','other body','polling chooser','other exit lookup','
     expect(output.instructions.find(i=>i.pc===4)?.jumpTarget).toBe(7);
     expect(output.instructions.find(i=>i.pc===11)?.jumpTarget).toBe(4);
   });
+
+it.each(['same captured prefix','capture by reference','different counter source','loop window overwritten',
+  'two continuations','polling continuation','different lookup'] as const)(
+  'shares only complete, identical prefixes of the first and stepped numeric body (%s)',variant=>{
+    const n=Opcode, num={kind:'number' as const,value:10};
+    const prefix=(alt:boolean)=>[
+      ad(n.NEWCLOSURE,5,0),
+      abc(n.CAPTURE,variant==='capture by reference'?1:0,4,0),
+      abc(n.SUBRK,variant==='loop window overwritten'?4:6,1,variant==='different counter source'?0:4),
+      abc(n.GETGLOBAL,7,0,0),alt&&variant==='different lookup'?2:0,
+    ];
+    const {module}=decode(proto({numParams:1,maxStackSize:10,constants:[...strings('print'),num,...strings('warn')],
+      children:[proto({numUpvalues:1,instructions:[abc(n.GETUPVAL,0,0,0),abc(n.RETURN,0,2,0)]})],
+      instructions:[
+        ad(n.LOADN,2,3),ad(n.LOADN,3,1),ad(n.LOADN,4,1),
+        ad(n.FORNPREP,2,15), ad(n.JUMPIFNOT,0,6),  // 3 -> 19, 4 -> 11
+        ...prefix(false),
+        variant==='polling continuation'?encodeE(n.JUMPX,5):ad(n.JUMP,0,variant==='two continuations'?6:5),
+        ...prefix(true),
+        abc(n.MOVE,8,6,0),abc(n.CALL,7,2,1),ad(n.FORNLOOP,2,-8),abc(n.RETURN,0,1,0),
+      ]}));
+    const input=module.prototypes[module.mainProtoId]!;
+    const output=joinCopiedNumericCallBody(input,module.prototypes);
+    if(variant!=='same captured prefix'){
+      expect(output).toBe(input);
+      return;
+    }
+    expect(output.instructions.find(i=>i.pc===3)?.jumpTarget).toBe(19);
+    expect(output.instructions.find(i=>i.pc===4)?.opcode).toBe(n.JUMP);
+    expect(output.instructions.find(i=>i.pc===4)?.jumpTarget).toBe(11);
+    expect(output.instructions.find(i=>i.pc===18)?.jumpTarget).toBe(4);
+  });
