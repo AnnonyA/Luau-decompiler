@@ -67,10 +67,13 @@ class Printer {
       this.indentLevel += 1;
     }
     let previous:Statement|undefined;
-    for (const statement of body.statements) {
+    for (const [index, statement] of body.statements.entries()) {
       if (this.indentLevel === 0 && previous && topLevelBoundary(previous,statement)) this.pendingBlank = true;
       const before=this.lines.length;
-      this.printStatement(statement, previous !== undefined);
+      // A break must end its lexical block in Luau. A plain do scope does
+      // not change the target loop; keep the trailing AST and its bindings.
+      if (statement.kind === "break" && index + 1 < body.statements.length) this.write("do break end");
+      else this.printStatement(statement, previous !== undefined);
       if (previous && before>0 && this.lines.length===before+1 && !this.options.functionLineComments &&
           !this.options.upvalueComments && this.canShareNativeLine(previous,statement) &&
           !this.lines[before]!.includes("\n")) {
