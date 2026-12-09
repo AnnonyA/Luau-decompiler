@@ -161,3 +161,30 @@ it.each(["private scratch", "fast argument", "open fast argument", "unknown buil
   expect(output.instructions.find(i=>i.pc===6)).toMatchObject({opcode:n.JUMP,jumpTarget:11});
   expect([...output.code.slice(13)]).toEqual([...input.code.slice(13)]);
  });
+
+const guardedProductFixture=(variant:string)=>{
+ const n=Opcode,scratch=9;
+ return decode(proto({numParams:2,maxStackSize:10,
+  constants:[{kind:"number",value:2},{kind:"number",value:3},...strings("table","insert"),importConst(["table","insert"])],
+  instructions:[
+   ad(n.LOADN,2,3),ad(n.LOADN,3,1),ad(n.LOADN,4,1),ad(n.FORNPREP,2,14),ad(n.JUMPIF,0,7), // 3->18, 4->12
+   abc(n.MULK,scratch,4,variant==="different product"?1:0),abc(n.MOVE,6,scratch),
+   ad(n.JUMPXEQKN,4,9),variant==="different continue"?0x80000000:0, // 7->17
+   abc(n.MOVE,7,6),ad(n.JUMP,0,6),abc(n.NOP), // 10->17
+   abc(n.MULK,6,4,0),ad(n.JUMPXEQKN,4,3),0, // 13->17
+   ad(variant==="extra poll"?n.JUMPBACK:n.JUMP,0,-7),abc(n.NOP), // 15->9
+   ad(n.FORNLOOP,2,-6), // 17->12
+   abc(n.RETURN,variant==="scratch read"?scratch:6,2),
+  ],
+ })).module;
+};
+
+it.each(["same product","different product","different continue","extra poll","scratch read"] as const)(
+ "unifies a multiply/copy only across both of its original continuations (%s)",variant=>{
+  const module=guardedProductFixture(variant),input=module.prototypes[module.mainProtoId]!;
+  const output=joinEquivalentNumericPreludes(input);
+  if(variant!=="same product"){expect(output).toBe(input);return;}
+  expect(output.instructions.find(i=>i.pc===4)).toMatchObject({opcode:Opcode.JUMP,jumpTarget:12});
+  expect([...output.code.slice(5)]).toEqual([...input.code.slice(5)]);
+ },
+);

@@ -233,6 +233,40 @@ export function joinEquivalentNumericPreludes(proto:Prototype):Prototype {
    if(cyclic.has(entry.id))continue;
   }
   const latch=latches[0]!, target=latch.jumpTarget!, limit=latch.pc+1;
+  // Both copies can reach two different shared continuations: a
+  // guarded continue at the native latch and the actual closure body.
+  // Compare that whole primitive multiply/copy prefix and prove scratch
+  // dead on *both* continuations before choosing the canonical route.
+  if(numeric){
+   const canonical=at(target), peeled=at(target===a?b:a);
+   const move=peeled&&at(next(peeled)), also=move&&at(next(move)), check=canonical&&at(next(canonical));
+   const ordinary=(pc:number|undefined)=>{
+    const seen=new Set<number>();
+    while(pc!==undefined&&seen.size<4&&!seen.has(pc)){
+     seen.add(pc);
+     const i=at(pc);
+     if(i?.opcode!==Opcode.JUMP||covered(i))return pc;
+     pc=i.jumpTarget;
+    }
+   };
+   if(canonical?.opcode===Opcode.MULK&&peeled?.opcode===Opcode.MULK&&move?.opcode===Opcode.MOVE&&
+      also?.opcode===Opcode.JUMPXEQKN&&check?.opcode===Opcode.JUMPXEQKN&&
+      [canonical,peeled,move,also,check].every(i=>!covered(i))&&
+      canonical.b===prep.a+2&&peeled.b===canonical.b&&peeled.c===canonical.c&&
+      proto.constants[canonical.c]?.kind==="number"&&
+      move.a===canonical.a&&move.b===peeled.a&&peeled.a!==canonical.a&&
+      ![canonical.a,peeled.a].some(r=>r>=prep.a&&r<=prep.a+2||refs.has(r))&&
+      also.a===prep.a+2&&check.a===also.a&&check.aux===also.aux&&
+      check.jumpTarget===latch.pc&&also.jumpTarget===latch.pc){
+    const continuation=ordinary(next(check)), other=ordinary(next(also));
+    const offset=target-test.pc-1;
+    if(continuation!==undefined&&continuation===other&&offset>=0&&offset<=32767&&
+       deadAfter(latch.pc,peeled.a)&&deadAfter(continuation,peeled.a)){
+     code??=proto.code.slice();code[test.pc]=encodeAd(Opcode.JUMP,0,offset);
+     break findPrep;
+    }
+   }
+  }
   const lower=Math.min(a,b);
   const x=bound(a,lower,limit),y=bound(b,lower,limit);
   postdom??=computePostDominators(cfg);
