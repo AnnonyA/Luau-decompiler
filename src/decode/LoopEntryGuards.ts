@@ -127,7 +127,16 @@ function splitLoopEntryGuardsImpl(proto:Prototype,checkMirrored:boolean):Prototy
               !bypass.instructions.some(i=>protectedPcs.has(i.pc)) &&
               seed?.a===test.a && limit.a===test.aux && limit.a!==test.a &&
               initial!==undefined && upper!==undefined && initial<upper &&
-              next.instructions.slice(0,-1).every(i=>guardSetup.has(i.opcode)&&i.jumpTarget===undefined) &&
+              next.instructions.slice(0,-1).every((i,j)=>{
+                if(i.jumpTarget!==undefined)return false;
+                if(guardSetup.has(i.opcode))return true;
+                // Also admit one exact primitive increment whose scratch
+                // addend is loaded immediately before use on both lanes.
+                const addend=next.instructions[j-1];
+                return next.instructions.length===3&&j===1&&i.opcode===Opcode.ADD&&
+                  i.a===test.a&&i.b===test.a&&i.c!==test.a&&
+                  addend?.a===i.c&&scalar(addend)!==undefined;
+              }) &&
               canonical.length===bypassBody.length &&
               canonical.every((i,j)=>i.rawWord===bypassBody[j]!.rawWord&&i.aux===bypassBody[j]!.aux)) {
             words??=Array.from(proto.code);
@@ -224,7 +233,10 @@ function joinKnownFirstWhilePacket(proto:Prototype):Prototype {
   let x=next(first),y=next(guard),copied=0;
   for(;copied<7&&x&&y;copied++){
    if(covered(x.pc)||covered(y.pc))break;
-   if(x.opcode===Opcode.JUMPIFNOTEQ&&y.opcode===x.opcode&&x.a===y.a&&x.aux===y.aux&&copied>=2){
+   // The constant-number equality packet keeps its constant and polarity
+   // in AUX; the relative branch word may differ across copies.
+   if((x.opcode===Opcode.JUMPIFNOTEQ||x.opcode===Opcode.JUMPXEQKN)&&
+      y.opcode===x.opcode&&x.a===y.a&&x.aux===y.aux&&copied>=2){
     const yes=trim(x.jumpTarget), no=trim(next(x)?.pc);
     if(yes===undefined||no===undefined||yes===no||yes!==trim(y.jumpTarget)||no!==trim(next(y)?.pc))break;
     const code=proto.code.slice();code[choose.pc]=encodeAd(Opcode.JUMP,0,limit.pc-choose.pc-1);
