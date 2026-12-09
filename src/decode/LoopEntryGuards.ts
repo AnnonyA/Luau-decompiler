@@ -38,7 +38,8 @@ function splitLoopEntryGuardsImpl(proto:Prototype,checkMirrored:boolean):Prototy
   }
   const components=findCyclicComponents(cfg);
   if(checkMirrored){
-    const mirrored=joinMirroredRepeatEntry(proto,cfg,protectedPcs,components);
+    const guarded=joinMirroredRepeatEntry(proto,cfg,protectedPcs,components);
+    const mirrored=guarded===proto?joinMirroredDirectRepeatEntry(proto,cfg,protectedPcs,components):guarded;
     // Rebuild the graph before the existing guard splitter so matching one
     // repeat does not suppress unrelated loop repairs in the same prototype.
     if(mirrored!==proto)return splitLoopEntryGuardsImpl(mirrored,false);
@@ -255,6 +256,68 @@ function joinMirroredRepeatEntry(proto:Prototype,cfg:ReturnType<typeof buildCont
       for(const [n,i] of instructions.entries())i.originalPc=ops[n]!.originalPc??i.pc;
       return {...proto,code,instructions};
     }
+  }
+  return proto;
+}
+
+/** When a repeat's condition directly enters its next increment,
+ * its first trip may be a matching suffix in the initial block. Retain
+ * that block's initialization, but enter the native body at its increment. */
+function joinMirroredDirectRepeatEntry(proto:Prototype,cfg:ReturnType<typeof buildControlFlowGraph>,
+  protectedPcs:Set<number>,components:ReturnType<typeof findCyclicComponents>):Prototype {
+  const ops=proto.instructions;
+  const through=(id:number|undefined)=>{
+    const seen=new Set<number>();
+    while(id!==undefined&&seen.size<6&&!seen.has(id)){
+      seen.add(id);
+      const b=cfg.blocks[id]!, i=b.instructions[0];
+      if(b.instructions.length!==1||i?.opcode!==Opcode.JUMP||protectedPcs.has(i.pc))return id;
+      id=b.branch;
+    }
+  };
+  const comparisons=new Set([Opcode.JUMPIFLT,Opcode.JUMPIFLE,Opcode.JUMPIFNOTLT,Opcode.JUMPIFNOTLE]);
+  const eq=new Set([Opcode.JUMPIFEQ,Opcode.JUMPIFNOTEQ]);
+  for(const component of components){
+    const inside=new Set(component);
+    if(component.some(id=>cfg.blocks[id]!.instructions.some(i=>i.opcode===Opcode.JUMPBACK)))continue;
+    const latches=component.map(id=>cfg.blocks[id]!).filter(b=>
+      b.successors.length===2&&b.successors.some(s=>!inside.has(s))&&comparisons.has(b.instructions.at(-1)!.opcode));
+    if(latches.length!==1)continue;
+    const terminal=latches[0]!, test=terminal.instructions.at(-1)!;
+    const next=terminal.successors.find(s=>inside.has(s));
+    if(next===undefined)continue;
+    const canonical=cfg.blocks[next]!;
+    if(canonical.instructions.length!==3||canonical.instructions.some(i=>protectedPcs.has(i.pc)))continue;
+    const [add,constant,guard]=canonical.instructions;
+    if(!add||!constant||!guard||(add.opcode!==Opcode.ADD&&add.opcode!==Opcode.ADDK)||add.a!==add.b||
+       test.a!==add.a&&test.aux!==add.a||constant.a===add.a||!eq.has(guard.opcode)||
+       guard.a!==add.a||guard.aux!==constant.a)continue;
+    const k=proto.constants[constant.constantIndex??-1];
+    if(constant.opcode!==Opcode.LOADN&&
+       !((constant.opcode===Opcode.LOADK||constant.opcode===Opcode.LOADKX)&&k?.kind==="number"))continue;
+    const candidates=new Set(component.flatMap(id=>cfg.blocks[id]!.predecessors.filter(p=>!inside.has(p))));
+    const matches=[...candidates].flatMap(id=>{
+      const b=cfg.blocks[id]!;
+      if(b.unreachable||b.successors.length!==2||!b.successors.every(x=>inside.has(x)))return [];
+      const [x,y,z]=b.instructions.slice(-3);
+      if(!x||!y||!z||[x,y,z].some(i=>protectedPcs.has(i.pc))||
+         x.rawWord!==add.rawWord||x.aux!==add.aux||y.rawWord!==constant.rawWord||y.aux!==constant.aux||
+         z.opcode!==guard.opcode||z.a!==guard.a||z.aux!==guard.aux)return [];
+      const fall=through(b.fallthrough),branch=through(b.branch);
+      if(fall===undefined||branch===undefined||fall!==through(canonical.fallthrough)||branch!==through(canonical.branch))return [];
+      if([fall,branch].some(id=>{
+        const call=cfg.blocks[id]?.instructions[0]?.call;
+        return call?.argumentCount==="multret"||call?.resultCount==="multret";
+      }))return [];
+      return [x];
+    });
+    if(matches.length!==1)continue;
+    const first=matches[0]!, word=jump(Opcode.JUMP,first.pc,canonical.startPc);
+    if(word===undefined)continue;
+    const code=proto.code.slice();code[first.pc]=word;
+    const instructions=decodeCodeStream(code,proto.constants.length);
+    for(const [i,op] of instructions.entries())op.originalPc=ops[i]!.originalPc??op.pc;
+    return {...proto,code,instructions};
   }
   return proto;
 }
