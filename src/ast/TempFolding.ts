@@ -53,17 +53,17 @@ export function foldTemporaries(ast: Chunk, options: TempFoldingOptions = {}): C
     const names = declaration.definition && options.declarationNamesByPrototype?.get(declaration.definition.prototypeId);
     return names ? names.has(name) : Boolean(options.debugNames?.has(name) || options.inferredSourceNames?.has(name));
   };
-  const { bindings, globals } = analyzeBindings(ast.body);
+  const assignedGlobals = new Set<string>();
+  const { bindings, globals } = analyzeBindings(ast.body, undefined, assignedGlobals);
   const byDeclaration = new Map<Statement, LexicalBinding>();
   const byRead = new Map<Expression, LexicalBinding>();
-  const assignedGlobals = new Set<string>();
   for (const binding of bindings) {
     if (binding.declaration.kind === "local" && binding.declaration.names.length === 1) {
       byDeclaration.set(binding.declaration, binding);
     }
     for (const read of binding.reads) byRead.set(read.node, binding);
   }
-  collectAssignedGlobals(ast.body, globals, assignedGlobals);
+  for (const name of assignedGlobals) if (!globals.has(name)) assignedGlobals.delete(name);
   const helperArguments = new Set<Expression>();
   if (options.argumentsOf) {
     const helpers = options.argumentsOf;
@@ -129,31 +129,45 @@ function foldRun(
   stableIdentifier: (node: Expression & { kind: "identifier" }) => boolean,
   isGlobal: (node: Expression) => boolean,
 ): Statement[] {
-  let out = statements;
-  for (let index = out.length - 1; index > 0; index--) {
-    const consumer = out[index]!;
-    const candidate = foldable(out[index - 1]!, consumer);
-    if (!candidate) continue;
+  const foldPair = (declaration: Statement, consumer: Statement): Statement | undefined => {
+    const candidate = foldable(declaration, consumer);
+    if (!candidate) return;
     const read = candidate.binding.reads[0]!.node;
     const site = locate(consumer, read, stableIdentifier, isGlobal);
-    if (!site || !site.ordered) continue;
+    if (!site || !site.ordered) return;
     const value = candidate.value;
     const pack = value.kind === "call" || value.kind === "method-call" || value.kind === "vararg";
-    const declaration = out[index - 1]!;
     const returned = consumer.kind === "return" && consumer.values.length === 1 && consumer.values[0] === read;
     // Unknown AST locals keep the existing declaration policy. Additional
     // list-tail motion requires ownership from an actual bytecode producer.
-    if (pack && site.tail && !returned && (declaration.kind !== "local" || !declaration.definition)) continue;
+    if (pack && site.tail && !returned && (declaration.kind !== "local" || !declaration.definition)) return;
     // A local keeps one value. In every list tail, parentheses retain that
     // adjustment, including a zero-result call becoming one explicit nil.
     // A table bound before it is returned is the module or record it names.
-    if (value.kind === "table" && consumer.kind === "return") continue;
-    if (weight(value) > 3 && site.weight - 1 + weight(value) > MAX_FOLDED_WEIGHT) continue;
-    if (out === statements) out = [...statements];
-    out[index] = replaceInStatement(consumer, read, pack && site.tail ? { kind: "paren", expression: value } : value);
-    out.splice(index - 1, 1);
+    if (value.kind === "table" && consumer.kind === "return") return;
+    const valueWeight = weight(value);
+    if (valueWeight > 3 && site.weight - 1 + valueWeight > MAX_FOLDED_WEIGHT) return;
+    return replaceInStatement(consumer, read, pack && site.tail ? { kind: "paren", expression: value } : value);
+  };
+  if (statements.length < 2) return statements;
+  // Keep the same reverse visit order and chain opportunities without each
+  // fold shifting an already-finished suffix of a potentially wide block.
+  let consumer = statements[statements.length - 1]!;
+  let suffix: Statement[] | undefined;
+  for (let index = statements.length - 2; index >= 0; index--) {
+    const declaration = statements[index]!;
+    const folded = foldPair(declaration, consumer);
+    if (folded) {
+      if (!suffix) suffix = statements.slice(index + 2).reverse();
+      consumer = folded;
+    } else {
+      suffix?.push(consumer);
+      consumer = declaration;
+    }
   }
-  return out;
+  if (!suffix) return statements;
+  suffix.push(consumer);
+  return suffix.reverse();
 }
 
 interface ReadSite {
@@ -324,9 +338,10 @@ function absorbFieldStores(
   statements: Statement[],
   rebind: (previous: Statement, next: Statement, consumed: Expression) => void,
 ): Statement[] {
-  const out: Statement[] = [];
-  for (const statement of statements) {
-    const previous = out.at(-1);
+  let out: Statement[] | undefined;
+  for (let index = 0; index < statements.length; index++) {
+    const statement = statements[index]!;
+    const previous = out ? out.at(-1) : statements[index - 1];
     if (
       previous?.kind === "local" && previous.names.length === 1 && previous.values.length === 1 &&
       previous.values[0]!.kind === "table" &&
@@ -359,13 +374,14 @@ function absorbFieldStores(
         const fields: TableField[] = [...(replacesReservation ? [] : table.fields), { name: field, value }];
         const merged: Statement = { ...previous, values: [{ ...table, fields }] };
         rebind(previous, merged, receiver!);
+        out ??= statements.slice(0, index);
         out[out.length - 1] = merged;
         continue;
       }
     }
-    out.push(statement);
+    out?.push(statement);
   }
-  return out.length === statements.length ? statements : out;
+  return out ?? statements;
 }
 
 function containsFunctionLiteral(expression: Expression): boolean {
@@ -450,22 +466,6 @@ function propagateLiterals(body: Block, sourceDeclared: (declaration: LocalDecla
     }),
   });
   return block(body);
-}
-
-function collectAssignedGlobals(body: Block, globals: ReadonlySet<string>, out: Set<string>): void {
-  rewriteBlocks(body, (block) => {
-    for (const statement of block.statements) {
-      if (statement.kind === "assign") {
-        for (const target of statement.targets) {
-          if (target.kind === "identifier" && globals.has(target.name)) out.add(target.name);
-        }
-      }
-      if (statement.kind === "function-decl" && !statement.local && !/[.:]/.test(statement.name) && globals.has(statement.name)) {
-        out.add(statement.name);
-      }
-    }
-    return block;
-  });
 }
 
 function isLibraryMember(expression: Expression, isGlobal: (node: Expression) => boolean): boolean {

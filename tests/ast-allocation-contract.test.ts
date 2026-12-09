@@ -1,8 +1,9 @@
 import { expect,it } from "vitest";
 import { cloneAst } from "../src/ast/AstClone.js";
-import { chunk,lit } from "../src/ast/Ast.js";
+import { chunk,lit,type Expression } from "../src/ast/Ast.js";
 import { replaceReferences } from "../src/analysis/Bindings.js";
 
+import { forEachChildExpression, mapChildExpressions } from "../src/ast/AstWalk.js";
 function ownProto(target: object, value: unknown): void {
   Object.defineProperty(target,"__proto__",{value,enumerable:true,writable:true,configurable:true});
 }
@@ -43,4 +44,25 @@ it("replaces only exact AST identities and retains own __proto__ data",()=>{
   expect(1 in copy.values).toBe(false);
   expect(Object.getPrototypeOf(copy)).toBe(Object.prototype);
   expect(Object.getOwnPropertyDescriptor(copy,"__proto__")?.value).toEqual(lookalike);
+});
+
+it("visits the same direct expressions as the rewriter, in order, with original identities", () => {
+  const a = lit(1), b = lit(2), c = lit(3), d = lit(4);
+  const args = [b, , c, b] as Expression[];
+  const samples: Expression[] = [
+    {kind:"call", callee:a, args},
+    {kind:"method-call", object:a, method:"m", args},
+    {kind:"index", table:a, key:b},
+    {kind:"table", fields:[{key:a, value:b}, {value:c}]},
+    {kind:"if-expr", test:a, consequent:b, branches:[{test:c,value:d}], alternate:b},
+    {kind:"interp", parts:[{kind:"expr",value:a},{kind:"expr",value:"raw"},{kind:"expr",value:b}]},
+    a,
+  ];
+  for (const node of samples) {
+    const expected: Expression[] = [], actual: Expression[] = [];
+    expect(mapChildExpressions(node, child => { expected.push(child); return child; })).toBe(node);
+    forEachChildExpression(node, child => { actual.push(child); });
+    expect(actual).toHaveLength(expected.length);
+    expected.forEach((child, index) => expect(actual[index]).toBe(child));
+  }
 });

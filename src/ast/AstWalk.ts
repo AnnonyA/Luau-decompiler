@@ -65,10 +65,45 @@ export function rewriteExpression(expression: Expression, rewrite: (node: Expres
 }
 
 export function forEachChildExpression(expression: Expression, visit: (child: Expression) => void): void {
-  mapChildExpressions(expression, (child) => {
-    visit(child);
-    return child;
-  });
+  // Follow rebuildExpression's traversal order without creating a new AST.
+  switch (expression.kind) {
+    case "unary": visit(expression.argument); break;
+    case "binary": visit(expression.left); visit(expression.right); break;
+    case "call":
+      visit(expression.callee);
+      for (let i = 0, n = expression.args.length; i < n; i++) if (i in expression.args) visit(expression.args[i]!);
+      break;
+    case "method-call":
+      visit(expression.object);
+      for (let i = 0, n = expression.args.length; i < n; i++) if (i in expression.args) visit(expression.args[i]!);
+      break;
+    case "index": visit(expression.table); visit(expression.key); break;
+    case "property": visit(expression.object); break;
+    case "table":
+      for (let i = 0, n = expression.fields.length; i < n; i++) if (i in expression.fields) {
+        const field = expression.fields[i]!;
+        if (field.key) visit(field.key);
+        visit(field.value);
+      }
+      break;
+    case "paren": visit(expression.expression); break;
+    case "if-expr":
+      visit(expression.test);
+      visit(expression.consequent);
+      for (let i = 0, n = expression.branches.length; i < n; i++) if (i in expression.branches) {
+        const branch = expression.branches[i]!;
+        visit(branch.test);
+        visit(branch.value);
+      }
+      visit(expression.alternate);
+      break;
+    case "interp":
+      for (let i = 0, n = expression.parts.length; i < n; i++) if (i in expression.parts) {
+        const part = expression.parts[i]!;
+        if (part.kind === "expr" && typeof part.value !== "string") visit(part.value);
+      }
+      break;
+  }
 }
 
 /** Rebuild a statement from the expressions it evaluates itself. Nested

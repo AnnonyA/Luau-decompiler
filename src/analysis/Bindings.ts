@@ -22,7 +22,9 @@ export interface LexicalBinding {
 
 /** Resolve identifier nodes, not spellings. Local initializers see the preceding
  * scope; repeat tests see body locals; loop bounds do not see loop variables. */
-export function analyzeBindings(root: Block, captures?: Map<Block, Set<string>>): { bindings: LexicalBinding[]; globals: Set<string>; globalWrites: Set<string> } {
+export function analyzeBindings(
+  root: Block, captures?: Map<Block, Set<string>>, assignmentSpellings?: Set<string>,
+): { bindings: LexicalBinding[]; globals: Set<string>; globalWrites: Set<string> } {
   const bindings: LexicalBinding[] = [], globals = new Set<string>();
   const globalWrites = new Set<string>();
   const scopes: Map<string, LexicalBinding>[] = [new Map()];
@@ -105,13 +107,26 @@ export function analyzeBindings(root: Block, captures?: Map<Block, Set<string>>)
     for(const s of body.statements){
       switch(s.kind){
         case 'local':expressions(s.values,body,s);s.names.forEach((n,i)=>declare(n,s,body,i));break;
-        case 'assign':expressions(s.values,body,s);for(let i=0;i<s.targets.length;i++)if(i in s.targets)target(s.targets[i]!,body,s);break;
+        case 'assign':
+          expressions(s.values,body,s);
+          for (let i = 0; i < s.targets.length; i++) if (i in s.targets) {
+            const item = s.targets[i]!;
+            // Some motion rules deliberately protect a global spelling even
+            // from assignments to a same-spelled local elsewhere.
+            if (assignmentSpellings && item.kind === 'identifier') assignmentSpellings.add(item.name);
+            target(item,body,s);
+          }
+          break;
         case 'compound-assign':expr(s.target,body,s);target(s.target,body,s);expr(s.value,body,s);break;
         case 'expression-stmt':expr(s.expression,body,s);break;
         case 'return':expressions(s.values,body,s);break;
         case 'function-decl':
           if(s.local)declare(s.name,s,body);
-          else reference({kind:'identifier',name:s.name.split(/[.:]/)[0]!},body,s,!/[.:]/.test(s.name),true);
+          else {
+            const simple = !/[.:]/.test(s.name);
+            if (simple) assignmentSpellings?.add(s.name);
+            reference({kind:'identifier',name:s.name.split(/[.:]/)[0]!},body,s,simple,true);
+          }
           functions.push(s.body);nested(s.body,()=>{
             if(s.name.includes(':'))declare('self',s,s.body);
             s.params.forEach((n,i)=>declare(n,s,s.body,i));

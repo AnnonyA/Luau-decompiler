@@ -4993,7 +4993,8 @@ function isInert(opcode: Opcode): boolean {
 // additional predecessors become executable; unknown branches retain both arms.
 function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>, retainNumericJoin = false,
   freshTableTruth = false, numericTruthQueries?: Map<number, number>): Map<number, Facts> {
-  const insns = proto.instructions, byPc = new Map(insns.map((insn, index) => [insn.pc, index]));
+  const insns = proto.instructions, byPc = new Map<number, number>();
+  for (let i = 0; i < insns.length; i++) byPc.set(insns[i]!.pc, i);
   // An immediately consumed empty allocation has no alias, keys, or
   // metatable. Follow only a unique, ordinary incoming path through
   // layout adapters; no operation may publish or populate the table.
@@ -5072,7 +5073,9 @@ function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>, re
       }
       const previous = incoming.get(target);
       let changed = previous === undefined;
-      if (previous === undefined) incoming.set(target, new Map(edgeState));
+      // With a single successor this freshly constructed map has no other
+      // owner. A join may mutate it later, so multiple edges still copy.
+      if (previous === undefined) incoming.set(target, edges.length === 1 ? edgeState : new Map(edgeState));
       else for (const [register, value] of previous) {
         const incomingValue=edgeState.get(register);
         if (incomingValue!==undefined && same(value,incomingValue)) continue;

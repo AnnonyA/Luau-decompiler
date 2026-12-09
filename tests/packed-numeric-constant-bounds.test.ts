@@ -62,6 +62,20 @@ describe("packed large numeric constant pools", () => {
     expect(result.ok && result.source.trim()).toBe("return 100000.125");
   });
 
+  it("packs large integer-heavy pools without changing rare wide values or signed zero", () => {
+    const values: WrittenConstant[] = Array.from({length: 159_958}, (_, value) => ({kind:"number", value}));
+    const wide = [-0, -0x80000000, 2 ** 51, Math.PI, Infinity, -Infinity, -NaN];
+    for (const [i, value] of wide.entries()) values[27_100 + 19_001 * i] = {kind:"number", value};
+    const input = chunk(frame(values, [abc(Opcode.LOADKX, 0), 159_957, abc(Opcode.RETURN,0,2)]));
+    const pool = decodeBytecode(input).module.prototypes[0]!.constants;
+    for (const [i, value] of wide.entries()) {
+      const stored = pool[27_100 + 19_001 * i];
+      expect(stored?.kind === "number" && formatNumber(stored.value)).toBe(formatNumber(value));
+      expect(stored?.kind === "number" && Object.is(stored.value,value)).toBe(true);
+    }
+    expect(pool.at(-1)).toEqual({kind:"number",value:159_957});
+  });
+
   it("does not relax an explicit entry count", () => {
     const input = chunk(frame(pool(), [ret()]));
     expect(() => decodeBytecode(input, {limits:{maxConstantsPerPrototype:100_000}}))
@@ -84,5 +98,41 @@ describe("packed large numeric constant pools", () => {
   it("rejects packed pools with more than one mebibyte of numeric payload", () => {
     const input = chunk(frame(pool(131_073), [ret()]));
     expect(() => decodeBytecode(input)).toThrow(/constant count 131073 exceeds limit 100000/);
+  });
+});
+
+
+describe("framed instruction and AUX budgets", () => {
+  it("counts official instruction boundaries, preserving AUX indices and explicit raw caps", () => {
+    const words: number[] = [];
+    for (let i = 0; i < 250_000; i++) words.push(abc(Opcode.LOADKX, 0), 0);
+    words.push(abc(Opcode.RETURN, 0, 2));
+    const bytecode = chunk(frame([{kind:"number", value: 7}], words));
+    const decoded = decodeBytecode(bytecode, {opcodeEncoding:"official"}).module.prototypes[0]!;
+    expect(decoded.code).toHaveLength(500_001);
+    expect(decoded.instructions).toHaveLength(250_001);
+    expect(decoded.instructions[249_999]?.constantIndex).toBe(0);
+    expect(() => decodeBytecode(bytecode, {opcodeEncoding:"official", limits:{maxInstructionsPerPrototype:500_000}}))
+      .toThrow(/instruction count 500001 exceeds limit 500000/);
+  });
+
+  it("rejects a frame that exceeds the hard auxiliary byte budget", () => {
+    const words: number[] = [];
+    // 565,537 words: one word beyond the 256 KiB supplementary budget.
+    for (let i = 0; i < 282_768; i++) words.push(abc(Opcode.LOADKX, 0), 0);
+    words.push(ret());
+    expect(() => decodeBytecode(chunk(frame([{kind:"number",value:7}], words)), {opcodeEncoding:"official"}))
+      .toThrow(/instruction count 565537 exceeds limit 500000/);
+  });
+
+  it("still rejects excess real operations and truncated AUX", () => {
+    const singleWord = Array(500_001).fill(abc(Opcode.LOADNIL, 0));
+    expect(() => decodeBytecode(chunk(frame([], singleWord)), {opcodeEncoding:"official"}))
+      .toThrow(/instruction count 500001 exceeds limit 500000/);
+    const words: number[] = [];
+    for (let i = 0; i < 250_000; i++) words.push(abc(Opcode.LOADKX, 0), 0);
+    words.push(abc(Opcode.LOADKX, 0)); // AUX may not run into metadata.
+    expect(() => decodeBytecode(chunk(frame([{kind:"number",value:7}], words)), {opcodeEncoding:"official"}))
+      .toThrow(/instruction count 500001 exceeds limit 500000/);
   });
 });

@@ -64,8 +64,11 @@ export function decodeBytecode(input: Uint8Array | ArrayBuffer, options: DecodeO
   // Large homogeneous number pools use a compact, separately bounded
   // representation. An explicitly supplied constant count remains a hard cap.
   const numericPoolBudget = { remaining: options.limits?.maxConstantsPerPrototype === undefined ? 1 << 20 : 0 };
+  // Only proven AUX payload can use this separate physical-byte budget.
+  // An explicit reader instruction limit keeps its existing raw-word meaning.
+  const auxStorageBudget = {remaining: options.limits?.maxInstructionsPerPrototype === undefined ? 256 * 1024 : 0};
   for (let id = 0; id < protoCount; id++) {
-    prototypes.push(readPrototype(reader, id, version, typesVersion, strings, limits, encoding, numericPoolBudget));
+    prototypes.push(readPrototype(reader, id, version, typesVersion, strings, limits, encoding, numericPoolBudget, auxStorageBudget));
   }
   if (encoding.value === "roblox") {
     profile.notes.push("Roblox opcode encoding was detected and normalized");
@@ -154,6 +157,7 @@ function readPrototype(
   limits: SafetyLimits,
   encoding: OpcodeEncodingState,
   numericPoolBudget: { remaining: number },
+  auxStorageBudget: { remaining: number },
 ): Prototype {
   let protoSize = 0;
   let protoStart = reader.offset;
@@ -180,7 +184,16 @@ function readPrototype(
     }
   }
 
-  const codeSize = reader.boundedVarint(limits.maxInstructionsPerPrototype, "instruction count");
+  const codeSize = reader.varint();
+  if (codeSize > limits.maxInstructionsPerPrototype) {
+    const excessBytes = (codeSize - limits.maxInstructionsPerPrototype) * Uint32Array.BYTES_PER_ELEMENT;
+    const frameEnd = protoStart + protoSize;
+    if (version < 12 || encoding.value !== "official" || excessBytes > auxStorageBudget.remaining ||
+        !fitsFramedInstructionBudget(reader, codeSize, frameEnd, limits.maxInstructionsPerPrototype)) {
+      throw new BytecodeError("limit", `instruction count ${codeSize} exceeds limit ${limits.maxInstructionsPerPrototype}`, reader.offset);
+    }
+    auxStorageBudget.remaining -= excessBytes;
+  }
   let code: Uint32Array = new Uint32Array(codeSize);
   for (let i = 0; i < codeSize; i++) {
     code[i] = reader.u32();
@@ -288,20 +301,84 @@ function readPrototype(
   };
 }
 
+/** Count opcode boundaries in the encoded frame; raw AUX data never starts
+ * an instruction and may contain arbitrary low-byte values. The ordinary
+ * decoder still validates operands, references, and proto metadata. */
+function fitsFramedInstructionBudget(
+  reader: BytecodeReader, words: number, frameEnd: number, instructionsLimit: number,
+): boolean {
+  const start = reader.offset;
+  if (frameEnd > reader.bytes.length || start + words * 4 >= frameEnd) return false;
+  let instructions = 0;
+  let pc = 0;
+  while (pc < words) {
+    const opcode = reader.bytes[start + pc * 4]!;
+    if (!opcodeDescriptor(opcode) || ++instructions > instructionsLimit) return false;
+    pc += instructionWidth(opcode);
+  }
+  return pc === words;
+}
+
 /** Check the entire fixed-width layout before allocating. Never admit
  * oversized mixed pools, template payloads, or a cross-prototype read. */
 function readPackedNumericPool(
   reader: BytecodeReader, count: number, protoEnd: number, budget: { remaining: number },
 ): LuauConstant[] | undefined {
-  const stored = count * Float64Array.BYTES_PER_ELEMENT, wire = count * 9, start = reader.offset;
-  if (stored > budget.remaining || wire > reader.remaining || start + wire > protoEnd) return;
+  const wire = count * 9, start = reader.offset;
+  let stored = count * Float64Array.BYTES_PER_ELEMENT;
+  if (count * Int32Array.BYTES_PER_ELEMENT > budget.remaining ||
+      wire > reader.remaining || start + wire > protoEnd) return;
   const bytes = reader.bytes;
   for (let i = 0; i < count; i++) {
     if (bytes[start + i * 9] !== ConstantTag.NUMBER) return;
   }
-  const values = new Float64Array(count);
   const view = new DataView(bytes.buffer, bytes.byteOffset + start, wire);
-  for (let i = 0; i < count; i++) values[i] = view.getFloat64(i * 9 + 1, true);
+  const wireNumber = (i: number): number => view.getFloat64(i * 9 + 1, true);
+  let readNumber: (i: number) => number;
+  if (stored <= budget.remaining) {
+    const values = new Float64Array(count);
+    for (let i = 0; i < count; i++) values[i] = wireNumber(i);
+    readNumber = i => values[i]!;
+  } else {
+    // Try exact int32 storage plus a sorted spill for uncommon full-width
+    // values. Object.is deliberately excludes -0 from the int32 lane.
+    const spillMarker = -0x80000000;
+    const isNarrow = (n: number) => n !== spillMarker && Object.is(n | 0, n);
+    const spillBytes = Uint32Array.BYTES_PER_ELEMENT + Float64Array.BYTES_PER_ELEMENT;
+    stored = count * Int32Array.BYTES_PER_ELEMENT;
+    let spillCount = 0;
+    for (let i = 0; i < count; i++) {
+      if (!isNarrow(wireNumber(i))) {
+        stored += spillBytes;
+        if (stored > budget.remaining) return;
+        spillCount++;
+      }
+    }
+    const narrow = new Int32Array(count);
+    const spillIndices = new Uint32Array(spillCount);
+    const spill = new Float64Array(spillCount);
+    let next = 0;
+    for (let i = 0; i < count; i++) {
+      const n = wireNumber(i);
+      if (isNarrow(n)) narrow[i] = n;
+      else {
+        narrow[i] = spillMarker;
+        spillIndices[next] = i;
+        spill[next++] = n;
+      }
+    }
+    readNumber = i => {
+      const n = narrow[i]!;
+      if (n !== spillMarker) return n;
+      let lo = 0, hi = spillCount;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (spillIndices[mid]! < i) lo = mid + 1;
+        else hi = mid;
+      }
+      return spill[lo]!;
+    };
+  }
   reader.skipTo(start + wire);
   budget.remaining -= stored;
   // The engine's consumers retain indexed access and the ordinary array
@@ -312,7 +389,7 @@ function readPackedNumericPool(
     const i = Number(key);
     return i >= 0 && i < count && Number.isInteger(i) && String(i) === key ? i : -1;
   };
-  const at = (i: number): LuauConstant => ({kind: "number", value: values[i]!});
+  const at = (i: number): LuauConstant => ({kind: "number", value: readNumber(i)});
   return new Proxy(target, {
     get(array, key, receiver) {
       const i = index(key);
