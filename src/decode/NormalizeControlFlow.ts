@@ -4993,30 +4993,46 @@ function isInert(opcode: Opcode): boolean {
 // additional predecessors become executable; unknown branches retain both arms.
 function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>, retainNumericJoin = false,
   freshTableTruth = false, numericTruthQueries?: Map<number, number>): Map<number, Facts> {
-  const insns = proto.instructions, byPc = new Map<number, number>();
-  for (let i = 0; i < insns.length; i++) byPc.set(insns[i]!.pc, i);
+  const insns = proto.instructions;
+  // AUX words are holes. Use a compact index only for a bounded dense
+  // layout, and keep the original sparse behavior for other layouts.
+  const dense = proto.code.length <= 2 * insns.length
+    && insns.every(insn => Number.isInteger(insn.pc) && insn.pc >= 0 && insn.pc < proto.code.length)
+      ? new Int32Array(proto.code.length) : undefined;
+  const sparse = dense ? undefined : new Map<number, number>();
+  for (let i = 0; i < insns.length; i++) {
+    const pc = insns[i]!.pc;
+    if (dense) dense[pc] = i + 1;
+    else sparse!.set(pc, i);
+  }
+  const indexAt = (pc: number): number => dense ? (dense[pc] ?? 0) - 1 : sparse!.get(pc) ?? -1;
   // An immediately consumed empty allocation has no alias, keys, or
   // metatable. Follow only a unique, ordinary incoming path through
   // layout adapters; no operation may publish or populate the table.
   const freshEmptyLengths = new Set<number>();
   if (insns.some(i => i.opcode === Opcode.LENGTH) && insns.some(i => i.opcode === Opcode.NEWTABLE)) {
-    const parents = new Map<number, DecodedInstruction[]>();
-    for (const [at, op] of insns.entries()) {
+    // The consumer only distinguishes no predecessor, one, and multiple.
+    // A second edge from the same instruction is not a second predecessor.
+    const parents = new Int32Array(insns.length);
+    for (let at = 0; at < insns.length; at++) {
+      const op = insns[at]!;
       const targets = successors(op, insns[at + 1]?.pc);
       if (isFastCall(op.opcode) && op.jumpTarget !== undefined) targets.push(op.jumpTarget);
-      for (const dest of new Set(targets)) {
-        const list = parents.get(dest);
-        if (list) list.push(op);
-        else parents.set(dest, [op]);
+      for (const dest of targets) {
+        const index = indexAt(dest);
+        if (index < 0) continue;
+        const observed = parents[index];
+        if (observed === 0) parents[index] = at + 1;
+        else if (observed !== at + 1) parents[index] = -1;
       }
     }
     for (const length of insns) {
       if (length.opcode !== Opcode.LENGTH) continue;
       let pc = length.pc;
       for (let depth = 0; pc > 0 && depth < 8; depth++) {
-        const incoming = parents.get(pc);
-        if (incoming?.length !== 1) break;
-        const prev = incoming[0]!;
+        const parent = parents[indexAt(pc)] ?? 0;
+        if (parent <= 0) break;
+        const prev = insns[parent - 1]!;
         if (prev.opcode === Opcode.NEWTABLE && prev.a === length.b) freshEmptyLengths.add(length.pc);
         if (prev.opcode !== Opcode.JUMP && prev.opcode !== Opcode.NOP) break;
         pc = prev.pc;
@@ -5036,7 +5052,7 @@ function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>, re
   let budget = Math.max(10000, insns.length * 256);
   while (cursor < work.length && --budget >= 0) {
     const pc = work[cursor++]!; queued.delete(pc);
-    const index = byPc.get(pc)!;
+    const index = indexAt(pc);
     const inputs = incoming.get(pc)!;
     const query = numericTruthQueries?.get(pc);
     if (query !== undefined) {
@@ -5058,15 +5074,15 @@ function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>, re
     // type lattice must not assume writes from that skipped arm dominate.
     if (fastEdge!==undefined && !edges.includes(fastEdge)) edges.push(fastEdge);
     for (const target of edges) {
-      if (!byPc.has(target)) continue;
+      const targetIndex = indexAt(target);
+      if (targetIndex < 0) continue;
       let edgeState=state;
       if (fastEdge===target) {
         edgeState=new Map();
         // The optimized builtin can skip fallback writes entirely. Carry
         // only previously known table slots below the CALL window, with
         // no REF cell through which user code can replace the value.
-        const continuation=byPc.get(target);
-        const call=continuation===undefined?undefined:insns[continuation-1];
+        const call=insns[targetIndex-1];
         if(freshTableTruth && call?.call) for(const [reg,value] of state) {
           if(reg<call.a && value===allocatedTableTruth && !captured.has(reg))edgeState.set(reg,value);
         }
