@@ -1,10 +1,11 @@
-import type { Block, Expression, Statement } from "./Ast.js";
+import type { Block, Expression, Statement, TableExpression, TableField } from "./Ast.js";
 
 /** Rebuild an expression from its direct children. Function bodies are blocks,
  * not child expressions: `rewriteBlocks` reaches them. A node whose children
  * all map to themselves is returned as is, so analyses keyed by node identity
  * stay valid for every subtree a rewrite does not touch. */
 export function mapChildExpressions(expression: Expression, map: (child: Expression) => Expression): Expression {
+  if (expression.kind === "table") return rewriteTableFields(expression, map);
   let changed = false;
   const rebuilt = rebuildExpression(expression, (child) => {
     const next = map(child);
@@ -12,6 +13,29 @@ export function mapChildExpressions(expression: Expression, map: (child: Express
     return next;
   });
   return changed ? rebuilt : expression;
+}
+
+function rewriteTableFields(expression: TableExpression, map: (child: Expression) => Expression): TableExpression {
+  const original = expression.fields, count = original.length;
+  let rewritten: TableField[] | undefined;
+  for (let i = 0; i < count; i++) {
+    if (!(i in original)) continue;
+    const field = original[i]!;
+    const originalKey = field.key;
+    const key = originalKey ? map(originalKey) : undefined;
+    const originalValue = field.value;
+    const value = map(originalValue);
+    if (!rewritten) {
+      if (key === originalKey && value === originalValue) continue;
+      // Prefix fields already visited without changing their children. Copy
+      // their records only now; preserve sparse slots, as Array.map did.
+      rewritten = new Array<TableField>(count);
+      for (let before = 0; before < i; before++)
+        if (before in original) rewritten[before] = { ...original[before]! };
+    }
+    rewritten[i] = { ...field, ...(originalKey ? { key } : {}), value };
+  }
+  return rewritten ? { ...expression, fields: rewritten } : expression;
 }
 
 function rebuildExpression(expression: Expression, map: (child: Expression) => Expression): Expression {
@@ -28,15 +52,6 @@ function rebuildExpression(expression: Expression, map: (child: Expression) => E
       return { ...expression, table: map(expression.table), key: map(expression.key) };
     case "property":
       return { ...expression, object: map(expression.object) };
-    case "table":
-      return {
-        ...expression,
-        fields: expression.fields.map((field) => ({
-          ...field,
-          ...(field.key ? { key: map(field.key) } : {}),
-          value: map(field.value),
-        })),
-      };
     case "paren":
       return { ...expression, expression: map(expression.expression) };
     case "if-expr":

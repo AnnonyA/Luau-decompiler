@@ -66,3 +66,34 @@ it("visits the same direct expressions as the rewriter, in order, with original 
     expected.forEach((child, index) => expect(actual[index]).toBe(child));
   }
 });
+
+it("rewrites a late table child once, preserving evaluation order, holes and provenance", () => {
+  const a = lit(1), b = lit(2), c = lit(3), d = lit(4), updated = lit(5);
+  const first = { key: a, value: b }, second = { list: true, value: c }, last = { name: "named", value: d };
+  const input: Extract<Expression, { kind: "table" }> = {
+    kind: "table",
+    fields: [first, , second, last] as Array<typeof first | typeof second | typeof last>,
+    nativeTableSite: { ownerProtoId: 1, pc: 19, register: 3 },
+  };
+  const visits: Expression[] = [];
+  const unchanged = mapChildExpressions(input, e => { visits.push(e); return e; });
+  expect(unchanged).toBe(input);
+  expect(visits).toEqual([a, b, c, d]);
+  visits.length = 0;
+  const output = mapChildExpressions(input, e => { visits.push(e); return e === c ? updated : e; });
+  expect(visits).toEqual([a, b, c, d]);
+  if (output.kind !== "table") throw Error("expected table");
+  expect(output).not.toBe(input);
+  expect(output.nativeTableSite).toBe(input.nativeTableSite);
+  expect(output.fields).toHaveLength(4);
+  expect(1 in output.fields).toBe(false);
+  expect(output.fields[0]).not.toBe(first);
+  expect(output.fields[0]?.key).toBe(a);
+  expect(output.fields[0]?.value).toBe(b);
+  expect(output.fields[2]?.list).toBe(true);
+  expect(output.fields[2]?.value).toBe(updated);
+  expect(output.fields[3]).not.toBe(last);
+  expect(output.fields[3]?.name).toBe("named");
+  expect(output.fields[3]?.value).toBe(d);
+  expect(input.fields[2]?.value).toBe(c);
+});
