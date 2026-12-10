@@ -1,0 +1,23 @@
+import { expect, it } from "vitest";
+import { block, ident, lit, type Statement } from "../src/ast/Ast.ts";
+import { indexRequestedLifetimeOwners } from "../src/reconstruct/LocalLifetimes.ts";
+
+it("indexes requested nested use statements, including a later shared owner", () => {
+  const read = {kind: "return", values: [ident("x")]} satisfies Statement;
+  const update = {kind: "assign", targets: [ident("x")], values: [lit(3)]} satisfies Statement;
+  const hidden = {kind: "return", values: []} satisfies Statement;
+  const miss = {kind: "return", values: []} satisfies Statement;
+  const root = [
+    {kind: "local", names:["x"], values:[lit(1)]},
+    {kind: "local", names:["f"], values:[
+      {kind:"function-expr", params:[], isVararg:false, body:block([update,read,hidden])},
+    ]},
+    {kind: "do", body:block([read])},
+  ] satisfies Statement[];
+  const keys: object[] = [root[0]!, update, read, miss];
+  const owners = new Map<object,number|undefined>(keys.map(key=>[key,undefined]));
+  indexRequestedLifetimeOwners(root, owners);
+  expect([...owners.values()]).toEqual([0,1,2,undefined]);
+  expect(owners.size).toBe(keys.length);
+  expect(owners.has(hidden)).toBe(false);
+});

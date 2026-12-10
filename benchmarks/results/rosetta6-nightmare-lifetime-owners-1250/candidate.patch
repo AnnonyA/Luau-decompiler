@@ -1,0 +1,44 @@
+--- a/src/reconstruct/LocalLifetimes.ts
++++ b/src/reconstruct/LocalLifetimes.ts
+@@ -719,19 +719,33 @@
+   body.statements = body.statements.map(statement => assignments.get(statement) ?? statement);
+ }
+ 
+-function closeCompletedIntervals(body: Block): void {
+-  // Map every nested reference's owning statement back to this block. A closure
+-  // body belongs to its creation statement, while later writes keep its cell live.
+-  const owners = new Map<object, number>();
++/** @internal Fill only requested entries, retaining the last top-level owner
++ * for an object reused in several AST positions. The rest of the traversal
++ * remains structural, including nested function bodies. */
++export function indexRequestedLifetimeOwners(
++  statements: readonly Statement[], owners: Map<object, number | undefined>,
++): void {
+   const index = (node: unknown, owner: number): void => {
+     if (!node || typeof node !== 'object') return;
+-    owners.set(node, owner);
++    if (owners.has(node)) owners.set(node, owner);
+     Object.values(node).forEach(child => index(child, owner));
+   };
+-  body.statements.forEach((s, i) => index(s, i));
++  statements.forEach((s, i) => index(s, i));
++}
++
++function closeCompletedIntervals(body: Block): void {
++  // A closure body belongs to its creation statement, while later writes keep
++  // its cell live. Only declaration and use identities are queried here.
++  const bindings = analyzeBindings(body).bindings.filter(binding => binding.scope === body);
++  const owners = new Map<object, number | undefined>();
++  for (const binding of bindings) {
++    owners.set(binding.declaration, undefined);
++    for (const use of binding.reads) owners.set(use.statement, undefined);
++    for (const use of binding.writes) owners.set(use.statement, undefined);
++  }
++  indexRequestedLifetimeOwners(body.statements, owners);
+   const lastUse = new Map<number, number>();
+-  for (const binding of analyzeBindings(body).bindings) {
+-    if (binding.scope !== body) continue;
++  for (const binding of bindings) {
+     const start = owners.get(binding.declaration);
+     if (start === undefined) continue;
+     let end = lastUse.get(start) ?? start;
