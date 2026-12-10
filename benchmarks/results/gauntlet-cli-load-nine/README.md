@@ -1,0 +1,5 @@
+# Gauntlet CLI load diagnostic: nine processes
+
+b7f2c4f4e4939221ada22e227780e1776b082252 and 404ce4eb53ad13dc142babb16f4e651ae64c20c8; same local host and Node 24.22.3, same nine frozen inputs and 30 s direct per-process deadline. Four separate concurrent batches in ABBA order with reversed seed order, then serial rechecks of nonzero exits. No Rosetta run.
+
+31/36 concurrent processes exited 0. Five returned -9 (SIGKILL outside the Python 30 s timeout branch) after 12.13–20.21 s: two on the official engine and three on the candidate. All five corresponding serial controls exited 0, and normalized output hashes match among all successful executions for each profile, even across engines. No process exceeded the harness deadline. Host kernel logs were unavailable; -9 is not proof of OOM. Official runner uses different Node and resource conditions, so this diagnoses local load sensitivity, not which CI mechanism reported `timeout`. It does not verify semantic behavior (one input is a known mismatch) or change benchmark scores.
