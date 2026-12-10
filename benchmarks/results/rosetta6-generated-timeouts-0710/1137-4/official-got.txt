@@ -1,0 +1,2 @@
+L1	32	-inf inf nan 0 0 nan 0 0 true true true true false false -inf true -4 2 -2 1.5 -3 nan 9007199254740992 0.30000000000000004 inf -inf 0.3333333333333333 33.333333333333336 nan nan inf nan
+== Errored("prog:?: attempt to call a nil value")
