@@ -1,0 +1,14 @@
+{
+  "base": {
+    "elapsed_s": 7.078868163996958,
+    "cpu_user_s": 10.238568,
+    "cpu_system_s": 1.963388,
+    "output_sha256": "37fa9641de2d922bd8357a89a27c5196324f2ac0d14945d427e79ea6b70a561f"
+  },
+  "phases": {
+    "elapsed_s": 6.748023328007548,
+    "cpu_user_s": 10.599491,
+    "cpu_system_s": 0.9887170000000001,
+    "output_sha256": "37fa9641de2d922bd8357a89a27c5196324f2ac0d14945d427e79ea6b70a561f"
+  }
+}
