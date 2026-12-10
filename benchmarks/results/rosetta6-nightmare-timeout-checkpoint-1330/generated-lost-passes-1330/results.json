@@ -1,0 +1,38 @@
+[
+  {
+    "case": "nasty1319",
+    "profile": "O1g2+x6+o3",
+    "bytes": 3663755,
+    "input_sha256": "198c9d980bab9dcff1c8b9d8993c965c273b756eabc843068273f066bf6ec1a1",
+    "baseline": {
+      "profile": "O1g2+x6+o3",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 32238.128000000004
+    },
+    "candidate": {
+      "profile": "O1g2+x6+o3",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 28987.309
+    }
+  },
+  {
+    "case": "nasty1557",
+    "profile": "O0g1+x7+o1",
+    "bytes": 332791,
+    "input_sha256": "7575cc5727ec8f7e42310cec19d51f277146912eb2ffe7a2beaeaabacf3675bd",
+    "baseline": {
+      "profile": "O0g1+x7+o1",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 8606.052
+    },
+    "candidate": {
+      "profile": "O0g1+x7+o1",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 7645.758
+    }
+  }
+]

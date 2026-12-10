@@ -1,0 +1,301 @@
+{
+  "official_reports": [
+    {
+      "run": 47746108075,
+      "sha256": "679f0aeead3fb2fea7bf4d5ce0906bb18938d5ada675463627ed9b5976104122",
+      "score": {
+        "passed": 221,
+        "total": 740
+      },
+      "suite": {
+        "name": "rosetta-6",
+        "tier": "nightmare",
+        "hash": "32d8b442d145c0c7"
+      },
+      "profiles": [
+        "O0g1+x7+o1",
+        "O1g1+x6+o4",
+        "O2g1+x7+o3",
+        "O0g2+x6+o2",
+        "O1g2+x6+o3",
+        "O2g2+x7+o4"
+      ]
+    },
+    {
+      "run": 48222859033,
+      "sha256": "7f56b216c51beef83a83690a791b3d1e4d8f0bb5a4c1498fbd4ddc28d56cde0f",
+      "score": {
+        "passed": 306,
+        "total": 739
+      },
+      "suite": {
+        "name": "rosetta-6",
+        "tier": "nightmare",
+        "hash": "32d8b442d145c0c7"
+      },
+      "profiles": [
+        "O0g1+x7+o1",
+        "O1g1+x6+o4",
+        "O2g1+x7+o3",
+        "O0g2+x6+o2",
+        "O1g2+x6+o3",
+        "O2g2+x7+o4"
+      ]
+    }
+  ],
+  "profile_rows_per_report": 1230,
+  "new_passes": 106,
+  "lost_passes": 21,
+  "lost_passes_by_section": {
+    "cases": 8,
+    "generated": 2,
+    "libraries": 2,
+    "mutants": 9
+  },
+  "eligibility_changes": [
+    {
+      "section": "gauntlet",
+      "case": "seed24713",
+      "profile": "O2g1+x7+o3",
+      "before": [
+        "decompile_failed",
+        "timeout"
+      ],
+      "after": [
+        "unusable",
+        "obfuscating changed what the program does: printed 65 lines, want 50"
+      ]
+    }
+  ],
+  "rows": [
+    {
+      "section": "cases",
+      "case": "builtins",
+      "profile": "O1g2+x6+o3",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout",
+      "serial_evidence": {
+        "baseline_engine": "b7f2c4f4e4939221ada22e227780e1776b082252",
+        "candidate_engine": "404ce4eb53ad13dc142babb16f4e651ae64c20c8",
+        "input_hash_multiplicities": {
+          "511617afc14897e6ef952c331a161834e4599eb8110bda3d08d5ddc17428749b": 1
+        },
+        "baseline_status": "pass",
+        "candidate_status": "pass"
+      }
+    },
+    {
+      "section": "cases",
+      "case": "iterators",
+      "profile": "O0g1+x7+o1",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout",
+      "serial_evidence": {
+        "baseline_engine": "b7f2c4f4e4939221ada22e227780e1776b082252",
+        "candidate_engine": "404ce4eb53ad13dc142babb16f4e651ae64c20c8",
+        "input_hash_multiplicities": {
+          "51b312720b93ed4d435c46bf43d30a3560d0e7d164084d71534fa6c1dd76845b": 1
+        },
+        "baseline_status": "pass",
+        "candidate_status": "pass"
+      }
+    },
+    {
+      "section": "cases",
+      "case": "nested_inlining",
+      "profile": "O2g1+x7+o3",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout",
+      "serial_evidence": {
+        "baseline_engine": "b7f2c4f4e4939221ada22e227780e1776b082252",
+        "candidate_engine": "404ce4eb53ad13dc142babb16f4e651ae64c20c8",
+        "input_hash_multiplicities": {
+          "2aaca1b3ab30304c45d0f4a42a90a2b1afa43ff709274864008ade5a58f12c4d": 1
+        },
+        "baseline_status": "pass",
+        "candidate_status": "pass"
+      }
+    },
+    {
+      "section": "cases",
+      "case": "oop",
+      "profile": "O0g2+x6+o2",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout",
+      "serial_evidence": {
+        "baseline_engine": "b7f2c4f4e4939221ada22e227780e1776b082252",
+        "candidate_engine": "9a4be25bb654772014959046d5b27b14f962d2c3",
+        "input_hash_multiplicities": {
+          "f092f579409bb5afded8d0c951ef22eeb7aea1a8ca1b9f07e71f7b5150b36d88": 1
+        },
+        "baseline_status": "pass",
+        "candidate_status": "pass"
+      }
+    },
+    {
+      "section": "cases",
+      "case": "register_pressure",
+      "profile": "O1g2+x6+o3",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout",
+      "serial_evidence": {
+        "baseline_engine": "b7f2c4f4e4939221ada22e227780e1776b082252",
+        "candidate_engine": "404ce4eb53ad13dc142babb16f4e651ae64c20c8",
+        "input_hash_multiplicities": {
+          "7c80dbc64b8b44154523c950e4f24336eac7567e3386a21fb0ab673dacf9209c": 1
+        },
+        "baseline_status": "pass",
+        "candidate_status": "pass"
+      }
+    },
+    {
+      "section": "cases",
+      "case": "roblox_leaderstats",
+      "profile": "O2g1+x7+o3",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout",
+      "serial_evidence": {
+        "baseline_engine": "b7f2c4f4e4939221ada22e227780e1776b082252",
+        "candidate_engine": "404ce4eb53ad13dc142babb16f4e651ae64c20c8",
+        "input_hash_multiplicities": {
+          "09319e87e2f2989abc06e19cd0f1c1e22c723cf89dfca1a4668cd989a3ee60b9": 1
+        },
+        "baseline_status": "pass",
+        "candidate_status": "pass"
+      }
+    },
+    {
+      "section": "cases",
+      "case": "scopes",
+      "profile": "O0g2+x6+o2",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout",
+      "serial_evidence": {
+        "baseline_engine": "b7f2c4f4e4939221ada22e227780e1776b082252",
+        "candidate_engine": "dd982b2b43208515c9262e3c8ff825b6b238aa72",
+        "input_hash_multiplicities": {
+          "7123f3d60266eecc6cca9b2c40374fa1d315add552fd278333e14df54280718e": 1
+        },
+        "baseline_status": "pass",
+        "candidate_status": "pass"
+      }
+    },
+    {
+      "section": "cases",
+      "case": "services",
+      "profile": "O0g2+x6+o2",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout",
+      "serial_evidence": {
+        "baseline_engine": "b7f2c4f4e4939221ada22e227780e1776b082252",
+        "candidate_engine": "dd982b2b43208515c9262e3c8ff825b6b238aa72",
+        "input_hash_multiplicities": {
+          "acbb31b1088c8cdfe647b8428a7c74a597bad66cf23ee18c7e43857bb00df682": 1
+        },
+        "baseline_status": "pass",
+        "candidate_status": "pass"
+      }
+    },
+    {
+      "section": "generated",
+      "case": "nasty1319",
+      "profile": "O1g2+x6+o3",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout"
+    },
+    {
+      "section": "generated",
+      "case": "nasty1557",
+      "profile": "O0g1+x7+o1",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout"
+    },
+    {
+      "section": "libraries",
+      "case": "binaryheap",
+      "profile": "O0g1+x7+o1",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout",
+      "local_library_evidence": {
+        "engine": "5d5b600ce39c91fb5ae8d7e303b92d7f54900a70",
+        "verdict": "pass",
+        "bytecode_sha256": "176f68601de239e4e3e92dfed4e0edb36a979862ed22570292cbe4d34bbe41a1"
+      }
+    },
+    {
+      "section": "libraries",
+      "case": "binaryheap",
+      "profile": "O1g2+x6+o3",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout",
+      "local_library_evidence": {
+        "engine": "5d5b600ce39c91fb5ae8d7e303b92d7f54900a70",
+        "verdict": "pass",
+        "bytecode_sha256": "1a7dc8a75d1741437a998783dccb2acff317448bbe0ea3dfe2674419ea6d696d"
+      }
+    },
+    {
+      "section": "mutants",
+      "case": "mut1-142",
+      "profile": "O1g2+x6+o3",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout"
+    },
+    {
+      "section": "mutants",
+      "case": "mut1-172",
+      "profile": "O2g1+x7+o3",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout"
+    },
+    {
+      "section": "mutants",
+      "case": "mut1-201",
+      "profile": "O0g1+x7+o1",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout"
+    },
+    {
+      "section": "mutants",
+      "case": "mut1-209",
+      "profile": "O0g1+x7+o1",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout"
+    },
+    {
+      "section": "mutants",
+      "case": "mut1-209",
+      "profile": "O2g1+x7+o3",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout"
+    },
+    {
+      "section": "mutants",
+      "case": "mut1-520",
+      "profile": "O0g1+x7+o1",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout"
+    },
+    {
+      "section": "mutants",
+      "case": "mut1-599",
+      "profile": "O0g1+x7+o1",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout"
+    },
+    {
+      "section": "mutants",
+      "case": "mut1-599",
+      "profile": "O1g2+x6+o3",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout"
+    },
+    {
+      "section": "mutants",
+      "case": "mut1-642",
+      "profile": "O0g1+x7+o1",
+      "new_verdict": "decompile_failed",
+      "new_detail": "timeout"
+    }
+  ]
+}
