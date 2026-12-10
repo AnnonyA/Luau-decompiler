@@ -1,0 +1,6 @@
+
+ Test Files  77 passed (77)
+      Tests  532 passed (532)
+      Run timestamp omitted
+   Duration  44.87s (transform 2.09s, setup 0ms, collect 23.51s, tests 8.96s, environment 10ms, prepare 3.56s)
+

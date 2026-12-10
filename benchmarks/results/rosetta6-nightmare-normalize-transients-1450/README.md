@@ -1,0 +1,3 @@
+# Normalizer allocation pilot (not integrated)
+Base engine: dd982b2b43208515c9262e3c8ff825b6b238aa72. The pilot avoids several temporary arrays, reuses the existing PC index when available, and allocates the trampoline cycle guard lazily. It does not change proof criteria or official runner settings.
+Node v24.22.3; two invocations per side/case on identical input bytes, in ABBA or BAAB order. Timestamp header removed solely for the stdout comparison. Exact output equality across the four inputs; TypeScript build and 532 focused tests pass. The median CPU differences are mixed, with changes smaller than individual-run variation. Median peak RSS also moves in both directions. This is not integrated as a speed or timeout fix.

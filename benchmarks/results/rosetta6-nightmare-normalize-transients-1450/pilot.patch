@@ -1,0 +1,80 @@
+--- a/src/decode/NormalizeControlFlow.ts
++++ b/src/decode/NormalizeControlFlow.ts
+@@ -5526,12 +5526,20 @@
+   // tests, including copies on shuffled paths to the open SETLIST.
+   const openVarargTable=facts!==undefined && proto.isVararg && proto.locals.length===0 && proto.feedback.length===0 &&
+     original.some(i=>i.opcode===Opcode.NEWTABLE) && original.some(i=>i.opcode===Opcode.SETLIST && i.c===0);
+-  const numericCandidates = new Set(proto.locals.length === 0 && proto.feedback.length === 0 &&
+-    original.some(i=>i.opcode===Opcode.JUMPBACK) ? original.flatMap((i,n)=>{
+-      const move=original[n-1];
+-      return (i.opcode===Opcode.JUMPIF || i.opcode===Opcode.JUMPIFNOT) &&
+-        move?.opcode===Opcode.MOVE && move.a===i.a ? [i.pc] : [];
+-    }) : []);
++  const numericCandidates = new Set<number>();
++  if (proto.locals.length === 0 && proto.feedback.length === 0 &&
++      original.some(i => i.opcode === Opcode.JUMPBACK)) {
++    for (let n = 1; n < original.length; n++) {
++      const i = original[n]!, move = original[n - 1]!;
++      if ((i.opcode === Opcode.JUMPIF || i.opcode === Opcode.JUMPIFNOT) &&
++          move.opcode === Opcode.MOVE && move.a === i.a) numericCandidates.add(i.pc);
++    }
++  }
++  const originalPcIndex = () => {
++    const result = new Map<number, number>();
++    for (let i = 0; i < original.length; i++) result.set(original[i]!.pc, i);
++    return result;
++  };
+   // FORNPREP validates or converts its three control slots before entering
+   // the first trip. A direct truth test on the index therefore has one
+   // outcome, but only if no branch can enter it without that preparation.
+@@ -5539,7 +5547,8 @@
+   let directTargets: Set<number> | undefined;
+   let pcToIndex: Map<number, number> | undefined;
+   const rewritten = linearDead?.instructions ?? (facts === undefined ? [...original] : original.map((insn, at) => {
+-    let decision = branchOf(insn,facts.get(insn.pc)??new Map(),proto);
++    const state = facts.get(insn.pc);
++    let decision = state === undefined ? undefined : branchOf(insn,state,proto);
+     const prep = original[at - 1];
+     if (decision === undefined && !proto.locals.length && !proto.feedback.length &&
+         (insn.opcode === Opcode.JUMPIF || insn.opcode === Opcode.JUMPIFNOT) &&
+@@ -5547,7 +5556,7 @@
+       directTargets ??= new Set(original.flatMap(i => i.jumpTarget === undefined ? [] : [i.jumpTarget]));
+       // Keep only independently identified evidence for a later exact
+       // lane rejoin, not every target that happens to repeat.
+-      pcToIndex ??= new Map(original.map((op,i)=>[op.pc,i]));
++      pcToIndex ??= originalPcIndex();
+       const pairedLookup = hasRepeatedNumericLookupTruth(original,pcToIndex,at,prep.a,insn);
+       if (!directTargets.has(insn.pc) && !pairedLookup) decision = insn.opcode === Opcode.JUMPIF;
+     }
+@@ -5605,20 +5614,22 @@
+     if (dead.has(insn.pc)) rewritten[index] = { ...insn, opcode: Opcode.NOP, rawWord: 0, width: 1, aux: undefined,
+       jumpTarget: undefined, uses: [], defs: [] };
+   }
+-  const indexOf = new Map(original.map((insn, index) => [insn.pc, index]));
++  const indexOf = pcToIndex ?? originalPcIndex();
+   // Short C-field skips are local instruction bundles. Preserve their landing
+   // stub instead of threading it into a distant block and widening the bundle.
+-  const pinned = new Set(original.filter(insn => insn.opcode === Opcode.LOADB || isFastCall(insn.opcode))
+-    .flatMap(insn => insn.jumpTarget === undefined ? [] : [insn.jumpTarget]));
++  const pinned = new Set<number>();
++  for (const insn of original) if (insn.jumpTarget !== undefined &&
++      (insn.opcode === Opcode.LOADB || isFastCall(insn.opcode))) pinned.add(insn.jumpTarget);
+   const thread = (pc: number): number => {
+-    const seen = new Set<number>();
+-    while (!seen.has(pc) && !pinned.has(pc)) {
+-      seen.add(pc);
++    // Ordinary destinations don't need a visited set.
++    let seen: Set<number> | undefined;
++    while (!seen?.has(pc) && !pinned.has(pc)) {
+       const index = indexOf.get(pc), insn = index === undefined ? undefined : rewritten[index];
+       if (!insn) break;
+-      if (insn.opcode === Opcode.NOP) { pc = original[index! + 1]?.pc ?? proto.code.length; continue; }
+-      if (insn.opcode === Opcode.JUMP || insn.opcode === Opcode.JUMPX) { pc = insn.jumpTarget!; continue; }
+-      break;
++      const op = insn.opcode;
++      if (op !== Opcode.NOP && op !== Opcode.JUMP && op !== Opcode.JUMPX) break;
++      (seen ??= new Set()).add(pc);
++      pc = op === Opcode.NOP ? original[index! + 1]?.pc ?? proto.code.length : insn.jumpTarget!;
+     }
+     return pc;
+   };
