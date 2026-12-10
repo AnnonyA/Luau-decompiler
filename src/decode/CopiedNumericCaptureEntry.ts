@@ -6,6 +6,9 @@ const bodyOps = new Set([Opcode.NOP, Opcode.MOVE, Opcode.LOADK, Opcode.LOADN, Op
   Opcode.SUB, Opcode.SUBK, Opcode.ADD, Opcode.ADDK, Opcode.NEWCLOSURE, Opcode.CAPTURE,
   Opcode.SETTABLE, Opcode.SETTABLEKS, Opcode.SETTABLEN, Opcode.CLOSEUPVALS]);
 
+const exitOps = new Set([Opcode.MOVE, Opcode.LOADN, Opcode.LOADNIL, Opcode.LOADK, Opcode.LOADKX,
+  Opcode.GETIMPORT, Opcode.GETGLOBAL, Opcode.GETTABLE, Opcode.GETTABLEKS, Opcode.GETTABLEN]);
+
 /** A loop's first iteration may choose two literal copies of the same
  * capture packet. Retain one allocation/close per trip and the native
  * step; only the pure selector ceases to branch. */
@@ -49,7 +52,22 @@ export function shareCopiedNumericCaptureEntry(proto: Prototype): Prototype {
     if (!latch || !rest.slice(0,rest.indexOf(latch)).every(i=>bodyOps.has(i.opcode))) continue;
     const after=ops[follow]!;
     const next=ops[index.get(latch.pc)!+1];
-    if (!next || (next!==after && (next.opcode!==Opcode.JUMP || next.jumpTarget!==after.pc))) continue;
+    if (!next) continue;
+    if (next!==after && (next.opcode!==Opcode.JUMP || next.jumpTarget!==after.pc)) {
+      // The first-trip skip and the physical step may each run the same
+      // ordered exit setup. Keep both routes and their lookups intact.
+      const nextIdx=index.get(next.pc)!;
+      const adapter=ops[follow-1]!, count=follow-nextIdx-1;
+      if (count<1 || count>5 || adapter.opcode!==Opcode.JUMP ||
+          !ops[follow+count] || adapter.jumpTarget!==ops[follow+count]!.pc ||
+          edges.has(adapter.pc) || pins.some(([a,b])=>a<=ops[follow+count-1]!.pc&&b>=next.pc) ||
+          !ops.slice(nextIdx,follow-1).every((i,j)=>{
+            const other=ops[follow+j]!;
+            return exitOps.has(i.opcode)&&i.jumpTarget===undefined&&other.jumpTarget===undefined&&
+              i.rawWord===other.rawWord&&i.aux===other.aux&&
+              (!j||!edges.has(i.pc)&&!edges.has(other.pc));
+          })) continue;
+    }
     // The recurrent arm has just the first test and this exact native latch
     // as explicit predecessors. No branch may land in either capture packet.
     if ([...left,skip,...ops.slice(right+1,merge)].some(i=>edges.has(i.pc)) ||

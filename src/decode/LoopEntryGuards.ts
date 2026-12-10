@@ -1,3 +1,4 @@
+import { shareCopiedNumericModuloEntry } from "./CopiedNumericModuloEntry.js";
 import { shareDuplicatedBoundWhileEntry } from "./DuplicatedBoundWhileEntry.js";
 import { shareCopiedNumericCaptureEntry } from "./CopiedNumericCaptureEntry.js";
 import { shareDirectOpenCallArms, shareIdenticalNumericFastPrelude, shareOpenProducerBeforeNamecall } from "./OpenCallContinuations.js";
@@ -40,6 +41,7 @@ export function splitLoopEntryGuards(proto: Prototype): Prototype {
   proto = shareCopiedListTripEntry(proto);
   proto = shareCopiedSingletonTripEntry(proto);
   proto = shareCopiedNumericCaptureEntry(proto);
+  proto = shareCopiedNumericModuloEntry(proto);
   proto = retainProvenNumericSkip(proto);
   proto = shareMirroredLengthLatch(proto);
   proto = shareEquivalentLengthEntry(proto);
