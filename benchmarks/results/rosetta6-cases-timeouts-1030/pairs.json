@@ -1,0 +1,74 @@
+{
+  "baseline": "b7f2c4f4e4939221ada22e227780e1776b082252",
+  "candidate": "404ce4eb53ad13dc142babb16f4e651ae64c20c8",
+  "rosetta": "cfbdabca80a74b7742aa39bd62483c5b6075c5ac",
+  "comparison_scope": "serial stock check; separate Node 24 V8 sample of deep_branches in instrumented copy, not an official score",
+  "pairs": [
+    {
+      "case": "coroutine_edges",
+      "sha256": "ca8e859a5acb748b6b9ce6e5d0e9de2109295c4330dd9eabc4dab7e144c6828f",
+      "official": {
+        "pass": 1
+      },
+      "profile": "O0g2+x6+o2",
+      "candidate": {
+        "pass": 1
+      }
+    },
+    {
+      "case": "deep_branches",
+      "sha256": "4335fc26ef2cf11f431c06800a55639ac7de43809317194ed5529ff4f69e17d8",
+      "official": {
+        "decompile_failed": 1
+      },
+      "profile": "O0g1+x7+o1",
+      "candidate": {
+        "decompile_failed": 1
+      }
+    },
+    {
+      "case": "inlining",
+      "sha256": "d9e5836d6fdc2e25550fefcbc79a1d80ad39cc0b1838dda17d115797db6c1f90",
+      "official": {
+        "pass": 1
+      },
+      "profile": "O0g2+x6+o2",
+      "candidate": {
+        "pass": 1
+      }
+    },
+    {
+      "case": "iterators",
+      "sha256": "51b312720b93ed4d435c46bf43d30a3560d0e7d164084d71534fa6c1dd76845b",
+      "official": {
+        "pass": 1
+      },
+      "profile": "O0g1+x7+o1",
+      "candidate": {
+        "pass": 1
+      }
+    },
+    {
+      "case": "metatables",
+      "sha256": "174dbb4f2896f20a4f31fa29b85a15e10b6af29cae9adb3a97b71e515d3deeae",
+      "official": {
+        "pass": 1
+      },
+      "profile": "O0g2+x6+o2",
+      "candidate": {
+        "pass": 1
+      }
+    },
+    {
+      "case": "roblox_leaderstats",
+      "sha256": "09319e87e2f2989abc06e19cd0f1c1e22c723cf89dfca1a4668cd989a3ee60b9",
+      "official": {
+        "pass": 1
+      },
+      "profile": "O2g1+x7+o3",
+      "candidate": {
+        "pass": 1
+      }
+    }
+  ]
+}

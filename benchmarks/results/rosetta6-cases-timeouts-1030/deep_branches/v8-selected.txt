@@ -1,0 +1,44 @@
+Statistical profiling result from isolate-0x38768000-9-v8.log, (27501 ticks, 2179 unaccounted, 0 excluded).
+
+ [Shared libraries]:
+   ticks  total  nonlib   name
+    256    0.9%          /usr/lib/x86_64-linux-gnu/libc.so.6
+      4    0.0%          /usr/lib/x86_64-linux-gnu/libstdc++.so.6.0.33
+      2    0.0%          [vdso]
+
+ [JavaScript]:
+   ticks  total  nonlib   name
+  10469   38.1%   38.4%  JS: *definitionUseInfo dist/reconstruct/Reconstructor.js:7334:22
+   6890   25.1%   25.3%  Builtin: MapPrototypeSet
+   1848    6.7%    6.8%  JS: *restoreValueIf dist/reconstruct/Reconstructor.js:3914:19
+    786    2.9%    2.9%  JS: *dependsOnLoopPhi dist/reconstruct/Reconstructor.js:7496:21
+    496    1.8%    1.8%  Builtin: LoadIC_Megamorphic
+    403    1.5%    1.5%  JS: *phiBinding dist/reconstruct/Reconstructor.js:7439:15
+    373    1.4%    1.4%  Builtin: FindOrderedHashMapEntry
+    319    1.2%    1.2%  Builtin: StringEqual
+    220    0.8%    0.8%  Builtin: MapIteratorPrototypeNext
+    211    0.8%    0.8%  Builtin: FindOrderedHashSetEntry
+    165    0.6%    0.6%  Builtin: LoadIC
+    154    0.6%    0.6%  Builtin: MapConstructor
+    143    0.5%    0.5%  Builtin: SetPrototypeAdd
+    138    0.5%    0.5%  JS: *setPhiName dist/reconstruct/Reconstructor.js:3370:15
+
+[Selected bottom-up callers]
+   6890   25.1%  Builtin: MapPrototypeSet
+   5742   83.3%    JS: *restoreValueIf dist/reconstruct/Reconstructor.js:3914:19
+   2094   36.5%      JS: +tryValueIf dist/reconstruct/Reconstructor.js:3471:15
+   2094  100.0%        JS: +tryIf dist/reconstruct/Reconstructor.js:2526:10
+   2094  100.0%          JS: +emitRange dist/reconstruct/Reconstructor.js:866:14
+   2094  100.0%            JS: +tryIf dist/reconstruct/Reconstructor.js:2526:10
+   1797   31.3%      JS: ^tryBooleanGuardPrelude dist/reconstruct/Reconstructor.js:3445:27
+    933   51.9%        JS: +tryBooleanAssign dist/reconstruct/Reconstructor.js:3398:21
+    933  100.0%          JS: +tryIf dist/reconstruct/Reconstructor.js:2526:10
+    933  100.0%            JS: +emitRange dist/reconstruct/Reconstructor.js:866:14
+    864   48.1%        JS: ^tryBooleanAssign dist/reconstruct/Reconstructor.js:3398:21
+    742   85.9%          JS: +tryIf dist/reconstruct/Reconstructor.js:2526:10
+    742  100.0%            JS: +emitRange dist/reconstruct/Reconstructor.js:866:14
+    122   14.1%          JS: ^tryIf dist/reconstruct/Reconstructor.js:2526:10
+     97   79.5%            JS: +emitRange dist/reconstruct/Reconstructor.js:866:14
+     25   20.5%            JS: ^emitRange dist/reconstruct/Reconstructor.js:866:14
+   1048   18.3%      JS: +tryBooleanGuardPrelude dist/reconstruct/Reconstructor.js:3445:27
+   1048  100.0%        JS: +tryBooleanAssign dist/reconstruct/Reconstructor.js:3398:21
