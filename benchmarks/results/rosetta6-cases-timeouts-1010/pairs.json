@@ -1,0 +1,74 @@
+{
+  "baseline": "b7f2c4f4e4939221ada22e227780e1776b082252",
+  "candidate": "404ce4eb53ad13dc142babb16f4e651ae64c20c8",
+  "rosetta": "cfbdabca80a74b7742aa39bd62483c5b6075c5ac",
+  "comparison_scope": "six individual serial stock check replays, not official score",
+  "pairs": [
+    {
+      "case": "builtins",
+      "sha256": "511617afc14897e6ef952c331a161834e4599eb8110bda3d08d5ddc17428749b",
+      "official": {
+        "pass": 1
+      },
+      "profile": "O1g2+x6+o3",
+      "candidate": {
+        "pass": 1
+      }
+    },
+    {
+      "case": "error_paths",
+      "sha256": "9d32fdb19aeae2a1728823a109a4e8371ba772acb8a7bcdd1e8143af451066de",
+      "official": {
+        "pass": 1
+      },
+      "profile": "O0g2+x6+o2",
+      "candidate": {
+        "pass": 1
+      }
+    },
+    {
+      "case": "evaluation_order",
+      "sha256": "71527f56d5a0042189e288f943a039c918da43f732b60c04d32e69afa871d116",
+      "official": {
+        "pass": 1
+      },
+      "profile": "O0g2+x6+o2",
+      "candidate": {
+        "pass": 1
+      }
+    },
+    {
+      "case": "nested_inlining",
+      "sha256": "2aaca1b3ab30304c45d0f4a42a90a2b1afa43ff709274864008ade5a58f12c4d",
+      "official": {
+        "pass": 1
+      },
+      "profile": "O2g1+x7+o3",
+      "candidate": {
+        "pass": 1
+      }
+    },
+    {
+      "case": "register_pressure",
+      "sha256": "7c80dbc64b8b44154523c950e4f24336eac7567e3386a21fb0ab673dacf9209c",
+      "official": {
+        "pass": 1
+      },
+      "profile": "O1g2+x6+o3",
+      "candidate": {
+        "pass": 1
+      }
+    },
+    {
+      "case": "upvalue_identity",
+      "sha256": "63c55f045a6b73d522e64534cf96c05f0505d40ac6725d7bf8f265975d5b22e2",
+      "official": {
+        "pass": 1
+      },
+      "profile": "O0g2+x6+o2",
+      "candidate": {
+        "pass": 1
+      }
+    }
+  ]
+}
