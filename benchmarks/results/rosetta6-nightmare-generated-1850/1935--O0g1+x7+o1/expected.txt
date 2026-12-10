@@ -1,0 +1,75 @@
+L1	8	"k,v,a,b,b2,a2,x,y,l,r,m,p,z,c1,c2,ck,cv,s1,s2,s3" 2 1 7 2 true "abc" {"count"=1,"key"=1,"x"=2,"y"=1}
+L2	17	false "plain" false 5 false "prog:?: attempt to index nil with 'field'" false "prog:?: attempt to perform arithmetic (add) on number and table" true -2 false "handled: prog:?: x" true false "nested" false nil
+L3	5	4 4 1 nil nil
+L4	3	1 1 3
+L5	5	1 {1=1,2=2,3=3} {1=1,2=9} "b" "c"
+L6	3	0 0 {"n"=0}
+L14	0	
+L15	7	{1.5=7} {1={1=-1,2="  spaced  "},2={1=127,2="  spaced  "}} {"1abc"="back\\slash\r	",1={1=127,2="é"},2="nil-0",3=1095216660480} 69 0 8 9
+L16	9	"then" 0 true false 0 nil false false nil
+L17	1	{1=2,2=6,3=12}
+L18	1	"10,two words,x,y"
+L19	2	{1=12,2=6,3=2} {1=24,2=12,3=4}
+L20	3	false inf false
+L20	3	false inf false
+L20	3	false inf false
+L20	3	false inf false
+L21	0	
+L22	2	"x y" 0
+L23	5	"a!" "zz!" nil 2 "one"
+L24	3	"hi child" true true
+L25	3	12 13 24
+L26	4	11 12 nil 2
+L27	5	"a!" "zz!" nil 10 "one"
+L28	3	"hi child" true true
+L29	3	nil nil 0
+L35	0	
+L36	1	2.5
+L37	4	0.5 0.5 9 0.5
+L38	8	nil nil nil "b1" "b2" nil nil nil
+L39	0	
+L40	4	1.5 -2 1 -0.5
+L41	1	-0.5
+L42	4	"-3.5��" -0.5 "a]]b" "singleA"
+L44	4	8.5 20.5 22.5 16.5
+L45	1	16.5
+L47	6	7 nil nil nil "back\\slashback\\slashfalse" 14.000000100000001
+L48	32	1 -1 5e-324 5e-324 0 5e-324 -5e-324 0 false false true true false false -inf true -4 2 -2 1.5 -3 nan 9007199254740992 0.30000000000000004 inf -inf 0.3333333333333333 33.333333333333336 nan nan inf nan
+L49	4	nan nan nan nan
+L52	2	-11 -7
+L54	4	-21 -17.5 -16.5 -19
+L55	1	-19
+L54	4	-33 -29.5 -28.5 -31
+L55	1	-31
+L54	4	-45 -41.5 -40.5 -43
+L55	1	-43
+L56	0	
+L57	4	nil -4294967289 false nan
+L58	1	{1=2,2=6}
+L59	1	"10,two words,x,y"
+L60	2	{1=6,2=2} {1=12,2=4}
+L61	2	"fake1.5" 2
+L62	3	"ABC" 2 1
+Lx	1	20
+Ly	1	1
+Ly	1	2
+L63	2	"mine" 1
+L64	2	false 123456789.125
+L65	0	
+L66	6	{""=0,1e+300=1.4953487812212205} "1e+300t|8.1e-09" {1="nil",2="true",3="😀😀|8.1e-09",4="nil"} false {1="😀",2="  spaced  😀😀😀",3="t"} "😀"
+L67	3	2 3 6
+L68	4	11 12 41 4
+L69	5	"a!" "zz!" nil 0 "one"
+L70	3	"hi child" true true
+L71	2	"fake1.5" 2
+L72	3	"ABC" 2 1
+Lx	1	20
+Ly	1	1
+Ly	1	2
+L73	2	"mine" 1
+L74	4	9007199254740992 true 5e-324 0.0025
+L80	5	1 {"1abc"=0.0025,"_hidden"=8,"two words"=1000,1.5="inf"} nil true "inf|0"
+L81	3	1 3 2
+L82	4	nan 0 nan -1
+L87	0	
+== Returned
