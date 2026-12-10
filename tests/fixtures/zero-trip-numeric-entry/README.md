@@ -1,0 +1,1 @@
+Frozen stock Rosetta 6 gauntlet bytecode, full generator seed 20281, profile O1g2+x6, Luau 0.747. SHA-256 8349b6d241dca83bfaf894e4a1a4cc7917a35340e5e6861bd6582983f4d34cb6. The unchanged stock runner is used separately to check all seven observations including values; the native unit test only observes the seven ordered labels. Source is not an input to the decompiler.

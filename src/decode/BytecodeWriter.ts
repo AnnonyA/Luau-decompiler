@@ -28,7 +28,7 @@ export interface WrittenPrototype {
 export type WrittenConstant =
   | { kind: "nil" }
   | { kind: "boolean"; value: boolean }
-  | { kind: "number"; value: number }
+  | { kind: "number"; value: number; nanBits?: bigint }
   | { kind: "string"; value: string }
   | { kind: "import"; path: string[] }
   | { kind: "table"; keys: number[] }
@@ -70,9 +70,11 @@ class ByteSink {
     this.chunks.push(...new Uint8Array(buffer));
   }
 
-  f64(value: number): void {
+  f64(value: number, nanBits?: bigint): void {
     const buffer = new ArrayBuffer(8);
-    new DataView(buffer).setFloat64(0, value, true);
+    const view = new DataView(buffer);
+    if (nanBits !== undefined && Number.isNaN(value)) view.setBigUint64(0, nanBits, true);
+    else view.setFloat64(0, value, true);
     this.chunks.push(...new Uint8Array(buffer));
   }
 
@@ -272,7 +274,7 @@ function writeConstant(
       break;
     case "number":
       sink.u8(ConstantTag.NUMBER);
-      sink.f64(constant.value);
+      sink.f64(constant.value, constant.nanBits);
       break;
     case "string":
       sink.u8(ConstantTag.STRING);

@@ -1,6 +1,7 @@
 import type { SafetyLimits } from "../safety/Limits.js";
 import { BytecodeError } from "./BytecodeError.js";
 import { decodeByteString } from "./BytecodeString.js";
+import type { LuauConstant } from "./Constant.js";
 
 export class BytecodeReader {
   readonly bytes: Uint8Array;
@@ -61,6 +62,17 @@ export class BytecodeReader {
     const value = view.getFloat64(0, true);
     this.offset += 8;
     return value;
+  }
+
+  numberConstant(): Extract<LuauConstant, { kind: "number" }> {
+    this.ensure(8);
+    const view = new DataView(this.bytes.buffer, this.bytes.byteOffset + this.offset, 8);
+    this.offset += 8;
+    const value = view.getFloat64(0, true);
+    // Keep the serialized bits independent of the host Number. A JIT can
+    // canonicalize NaNs as they pass through object fields or calls.
+    return Number.isNaN(value) ? { kind: "number", value, nanBits: view.getBigUint64(0, true) }
+      : { kind: "number", value };
   }
 
   varint(): number {

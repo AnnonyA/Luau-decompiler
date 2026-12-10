@@ -1,0 +1,1 @@
+Frozen stock Rosetta 6 full generator seed 1000, profile O2g2+x7, Luau 0.747. SHA-256 d42800bf72368eb27277b4215385b9b6e82cf4c9b1ccca646e5f792a91a9dcaa. Native regression observes all 27 labels and reaches L16; the unchanged stock runner separately compares exact values. The decompiler receives only bytecode.

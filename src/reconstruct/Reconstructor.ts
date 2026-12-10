@@ -1480,6 +1480,74 @@ class SourceBuilder {
       values:[{kind: "binary", op: "+", left: ident(binding.name), right: value}]};
   }
 
+  /** The successful bottom test can write a captured iteration local
+   * immediately before closing it. Bind the write to the terminating
+   * iteration, not the value snapshot inherited by the continuation. */
+  private directCapturedExitUpdate(loop: NaturalLoop, test: BasicBlock, exit: number, follow: number): Statement | undefined {
+    if (loop.kind !== "infinite" || this.loopTails.has(loop) || this.openPacks.size ||
+        this.pendingStack.some(table => !table.flushed) || !loop.backEdges.length) return;
+    const cfg = this.ir.cfg, members = new Set(loop.blocks), seen = new Set<number>();
+    if (loop.blocks.some(id => cfg.blocks[id]!.successors.some(to =>
+        !members.has(to) && (id !== test.id || to !== exit)))) return;
+    let previous = test.id, target = exit;
+    for (;;) {
+      if (seen.size >= 6 || seen.has(target) || members.has(target) || this.emitted.has(target)) return;
+      const b = cfg.blocks[target];
+      if (!b || b.unreachable || b.predecessors.length !== 1 || b.predecessors[0] !== previous) return;
+      if (target === follow) break;
+      if (b.successors.length !== 1 || !b.instructions.every(i => i.opcode === Opcode.NOP || i.opcode === Opcode.JUMP)) return;
+      seen.add(target); previous = target; target = b.successors[0]!;
+    }
+    const tail = cfg.blocks[follow]!, ops = tail.instructions.filter(i => i.opcode !== Opcode.NOP);
+    const update = ops[0];
+    if (update?.opcode !== Opcode.ADDK || update.a !== update.b || !test.instructions.at(-1)?.uses.includes(update.a)) return;
+    const register = update.a, binding = this.env.get(register);
+    if (!binding?.name || !binding.forwardRef || !binding.pinned || binding.alias ||
+        !this.scopeStack.at(-1)!.has(binding.name) ||
+        [...this.env].some(([r,b]) => r > register && b.forwardRef) ||
+        loop.backEdges.some(({from}) => {
+          const latch = cfg.blocks[from]!.instructions.filter(i => i.opcode !== Opcode.NOP);
+          return latch.length !== 2 || latch[0]?.opcode !== Opcode.CLOSEUPVALS || latch[0].a !== register ||
+            latch[1]?.opcode !== Opcode.JUMPBACK || latch[1].jumpTarget !== cfg.blocks[loop.header]!.startPc;
+        })) return;
+    const bool = ops[1]?.opcode === Opcode.LOADB ? ops[1] : undefined;
+    const closeAt = bool ? 2 : 1, close = ops[closeAt];
+    if (close?.opcode !== Opcode.CLOSEUPVALS || close.a !== register ||
+        bool && (bool.c !== 0 || bool.a === register || this.env.get(bool.a)?.forwardRef) ||
+        [update,...(bool?[bool]:[]),close].some(i=>this.consumed.has(i.pc))) return;
+    const value = this.constantExpr(update.constantIndex ?? update.c);
+    if (value.kind !== "literal" || typeof value.value !== "number" || !Number.isFinite(value.value)) return;
+    // No post-close scalar observation may depend on a register whose write
+    // moved to the scope that owns the cell. Stop at real writes, not an
+    // open result that might contribute zero values, and bound the walk.
+    const dead = (slot: number): boolean => {
+      const visited = new Set<number>(), pending = [follow];
+      while (pending.length) {
+        const id = pending.pop()!;
+        if (visited.has(id)) continue;
+        if (visited.size >= 40) return false;
+        visited.add(id);
+        const b = cfg.blocks[id]!;
+        let killed = false;
+        for (const i of id === follow ? ops.slice(closeAt + 1) : b.instructions) {
+          if (isFastCall(i.opcode) || i.uses.includes(slot) ||
+              (i.opcode === Opcode.RETURN && i.b === 0 && slot >= i.a) ||
+              (i.opcode === Opcode.SETLIST && i.c === 0 && slot >= i.b) ||
+              (i.call?.argumentCount === "multret" && slot >= i.a)) return false;
+          if (i.a === slot && [Opcode.MOVE, Opcode.LOADN, Opcode.LOADNIL, Opcode.LOADK, Opcode.LOADKX,
+              Opcode.LOADB, Opcode.GETIMPORT, Opcode.NEWTABLE, Opcode.DUPTABLE, Opcode.DUPCLOSURE,
+              Opcode.NEWCLOSURE].includes(i.opcode)) { killed = true; break; }
+        }
+        if (!killed) pending.push(...b.successors);
+      }
+      return true;
+    };
+    if (!dead(register) || bool && !dead(bool.a)) return;
+    for (const op of [update,...(bool?[bool]:[]),close]) this.consumed.add(op.pc);
+    return {kind:"assign",targets:[ident(binding.name)],
+      values:[{kind:"binary",op:"+",left:ident(binding.name),right:value}]};
+  }
+
   private emitRepeat(loop: NaturalLoop, header: BasicBlock, visited: Set<number>): Statement {
     const testBlockId = loop.testBlock ?? loop.latch;
     const testBlock = this.ir.cfg.blocks[testBlockId]!;
@@ -2189,10 +2257,12 @@ class SourceBuilder {
           const jumpExits = thenInside;
           this.consumed.add(last.pc);
           const statements = this.emitStraight(basic);
+          const capturedUpdate = routed === undefined && follow !== undefined
+            ? this.directCapturedExitUpdate(activeLoop, basic, outsideId, follow) : undefined;
           statements.push({
             kind: "if",
             test: this.conditionFrom(last, !jumpExits),
-            consequent: block(routed ?? [{ kind: "break" }]),
+            consequent: block(routed ?? [...(capturedUpdate ? [capturedUpdate] : []), { kind: "break" }]),
             branches: [],
           });
           return { statements, follow: thenInside ? thenId : elseId };
@@ -2349,7 +2419,13 @@ class SourceBuilder {
       });
       // CLOSEUPVALS changes cell ownership even when the register has no live
       // SSA phi. Reusing the slot after both arms close it must make a new local.
-      this.env.set(register, closedOnBoth ? {...binding, forwardRef: false, alias: true} : binding);
+      const openedOnBoth = !binding.forwardRef && binding.name && binding.pinned && !binding.alias &&
+        this.isDeclaredInScope(binding.name) && [consequentEnv, alternateEnv].every(env => {
+          const end = env.get(register);
+          return end !== undefined && end.name === binding.name && end.forwardRef && !end.alias;
+        });
+      this.env.set(register, closedOnBoth ? {...binding, forwardRef: false, alias: true} :
+        openedOnBoth ? {...binding, forwardRef: true} : binding);
     }
     for (const phi of this.ir.ssa.phis.get(join) ?? []) {
       // Both paths still own the same open cell. Rebinding the register to
@@ -3313,6 +3389,11 @@ class SourceBuilder {
       return false;
     };
     for (const insn of block.instructions) {
+      // A scalar expression cannot close an existing reference cell.
+      // Keep this arm in the statement emitter so both incoming closes
+      // still detach the old captured identity at their join.
+      if (insn.opcode === Opcode.CLOSEUPVALS &&
+          [...this.env].some(([register, binding]) => register >= insn.a && binding.forwardRef)) return fail();
       if (this.consumed.has(insn.pc) || isControlOnly(insn.opcode)) {
         continue;
       }
@@ -4371,6 +4452,44 @@ class SourceBuilder {
           });
           break;
         }
+        const binding = this.env.get(insn.a);
+        const ownerExpr = binding?.expression;
+        const tail = fields.at(-1)?.value;
+        if (insn.b > insn.a && startIndex > 0 && startIndex <= 0x7fffffff - this.proto.maxStackSize &&
+            binding?.pinned && !binding.alias && !binding.forwardRef &&
+            (tail?.kind === "call" || tail?.kind === "method-call" || tail?.kind === "vararg") &&
+            ownerExpr?.kind === "identifier" && this.isDeclaredInScope(ownerExpr.name) &&
+            !this.referenceCaptureCanReach(insn.a, insn.pc)) {
+          const fixed = fields.length - 1;
+          // A native method CALL owns a pack even when its argument list
+          // is fixed. Prove the exact owner and do not assume its arity.
+          // With a lower bound of zero, the old plan rejects all explicit
+          // array keys after the fixed slots which could mask a resize.
+          const block = this.ir.cfg.blocks[this.ir.cfg.blockOfPc.get(insn.pc) ?? -1];
+          const producer = block?.instructions[(block?.instructions.indexOf(insn)??0)-1];
+          const keyedVararg = tail.kind === "vararg" && startIndex === 1 && fixed === 0 &&
+            producer?.opcode === Opcode.GETVARARGS && producer.a === insn.b && producer.b === 0;
+          const openArity = tail.kind === "call" ? this.forwardedListArity(insn, fixed, tail)
+            : tail.kind === "method-call" && this.isOwnedOpenMethodResult(insn, fixed, tail) || keyedVararg ? 0 : undefined;
+          const plan = openArity !== undefined && startIndex <= 192
+            ? this.closureEffects.privateListPlan(insn, startIndex - 1, fields.length - 1, openArity, keyedVararg)
+            : undefined;
+          if (plan) {
+            // The old allocation has not escaped. Copy the entire prefix,
+            // not just the last batch; retain implicit cells around nils.
+            const prefix: TableField[] = Array.from({length:startIndex-1}, (_,i) =>
+              ({list:true,value:{kind:"index",table:ownerExpr,key:lit(i+1)}}));
+            for (const plannedKey of plan.constructorKeys) {
+              const key = lit(plannedKey);
+              prefix.push({key,value:{kind:"index",table:ownerExpr,key}});
+            }
+            const rest = fields.slice(0,-1).map(f => ({list:true,value:singleValue(f.value)}));
+            statements.push({kind:"assign",targets:[ownerExpr],values:[{
+              kind:"table",fields:[...prefix,...rest,{list:true,value:tail.kind === "call" ? {...tail,open:true} : tail}],
+            }]});
+            break;
+          }
+        }
         const replacement: Expression={kind:"table",fields:normalizeArrayFields(fields)};
         const owner=this.privateOpenListOwner(insn);
         if(owner) statements.push({kind:"assign",targets:[ident(owner)],values:[replacement]});
@@ -5355,6 +5474,58 @@ class SourceBuilder {
 
   // -------------------------------------------------------- open packs
 
+  private isOwnedOpenMethodResult(store: DecodedInstruction, fixed: number,
+    tail: Extract<Expression, {kind:"method-call"}>): boolean {
+    const block = this.ir.cfg.blocks[this.ir.cfg.blockOfPc.get(store.pc) ?? -1];
+    const index = block?.instructions.indexOf(store) ?? -1;
+    const producer = block?.instructions[index - 1];
+    const name = block?.instructions[index - 2];
+    return (name?.opcode === Opcode.NAMECALL || name?.opcode === Opcode.NAMECALLUDATA) &&
+      producer?.opcode === Opcode.CALL && name.a === producer.a &&
+      producer.call?.resultCount === "multret" && producer.call.argumentCount !== "multret" &&
+      producer.a === store.b + fixed && tail.evaluation?.ownerProtoId === this.proto.id &&
+      tail.evaluation.pc === producer.pc;
+  }
+
+  /** Recognize a fixed-input call to an inert exact vararg forwarder. This
+   * proves arity, not purity of the caller's argument evaluation. */
+  private forwardedListArity(store: DecodedInstruction, fixed: number,
+    tail: Extract<Expression, {kind:"call"}>): number | undefined {
+    const blockId = this.ir.cfg.blockOfPc.get(store.pc);
+    const ops = blockId === undefined ? [] : this.ir.cfg.blocks[blockId]!.instructions;
+    const producer = ops[ops.indexOf(store)-1];
+    const call = producer?.call;
+    if (!producer || producer.opcode !== Opcode.CALL || !call ||
+        typeof call.argumentCount !== "number" || call.resultCount !== "multret" ||
+        producer.a !== store.b + fixed || call.argumentCount < 1 || call.argumentCount > 12 ||
+        tail.evaluation?.ownerProtoId !== this.proto.id || tail.evaluation.pc !== producer.pc) return;
+    const seen = new Set<number>();
+    let budget = 48;
+    const forwarder = (id: number | undefined): boolean => {
+      if (id === undefined || seen.has(id) || --budget < 0) return false;
+      const value = this.ir.ssa.values[id];
+      if (!value || this.referenceCaptureCanReach(value.register, producer.pc)) return false;
+      seen.add(id);
+      const op = value.op;
+      const target = op.kind === "move" ? forwarder(op.source)
+        : op.kind === "phi" ? op.operands.length > 0 &&
+            op.operands.every(x => x.pred >= 0 && forwarder(x.value))
+        : (() => {
+            if (op.kind !== "constant" && op.kind !== "closure") return false;
+            const child = this.closurePrototype(id);
+            if (!child?.isVararg || child.numParams || child.numUpvalues) return false;
+            const code = child.instructions.filter(i => i.opcode !== Opcode.NOP);
+            const [prep, take, ret] = code;
+            return code.length === 3 && prep?.opcode === Opcode.PREPVARARGS &&
+              take?.opcode === Opcode.GETVARARGS && take.b === 0 &&
+              ret?.opcode === Opcode.RETURN && ret.b === 0 && ret.a === take.a;
+          })();
+      seen.delete(id);
+      return target;
+    };
+    if (forwarder(this.closureEffects.valueAt(producer, producer.a))) return call.argumentCount;
+  }
+
   /** Number of fixed elements before the open pack of a SETLIST MULTRET. */
   private openPackFixed(register: number): number {
     let fixed = 0;
@@ -6302,7 +6473,7 @@ class SourceBuilder {
         : constant?.kind === "number" ? constant.value : undefined;
       if (typeof number === "number" && value && home !== undefined &&
           this.ir.dominators.dominates(value.block, home) && !this.referenceCaptureCanReach(register, insn.pc))
-        return lit(number);
+        return constant?.kind === "number" && op?.kind === "constant" ? this.constantExpr(op.constantIndex) : lit(number);
     }
     const debug = insn ? debugNameAt(this.proto, register, insn.pc) : undefined;
     return ident(debug ?? `r${register}`);
@@ -6325,7 +6496,8 @@ class SourceBuilder {
       return lit(constant.value);
     }
     if (constant.kind === "number") {
-      return lit(constant.value);
+      return constant.nanBits === undefined ? lit(constant.value)
+        : { kind: "literal", value: constant.value, negativeNaN: (constant.nanBits >> 63n) !== 0n };
     }
     if (constant.kind === "integer") {
       return lit(constant.value);

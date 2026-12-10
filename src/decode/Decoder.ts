@@ -283,7 +283,7 @@ function readConstant(reader: BytecodeReader, strings: string[], prior: LuauCons
     case ConstantTag.BOOLEAN:
       return { kind: "boolean", value: reader.u8() !== 0 };
     case ConstantTag.NUMBER:
-      return { kind: "number", value: reader.f64() };
+      return reader.numberConstant();
     case ConstantTag.STRING: {
       const id = reader.varint();
       if (id === 0) {
