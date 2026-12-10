@@ -1,0 +1,68 @@
+L1	9	"then" 1 true false 0 false false false nil
+L2	10	"{braces}" 8 123 98 114 97 99 101 115 125
+Ls	3	"long\
+string--not a comment" false "\"long\\\
+string\"| 3.14|ab  |ff"
+Lt	5	"abcabc" "--NOT A COMMENT" 4 19 "{--not a comment}"
+L4	4	"true" 2 100000000 2
+L4	4	"true" 1 100000000 1
+L6	0	
+L7	9	"b9" "other" "b0" "b1" "b0" "other" "other" "b6" "other"
+L8	3	"\
+" 1 10
+Ls	3	"[[back\\slash" true "\"[[\"| 3.14|ab  |ff"
+Lt	5	"abcabc" "BACK\\SLASH" nil 3 "{back\\slash}"
+L9	3	nil nil 0
+L10	4	4.5 2 4.5 3
+L11	1	3
+L12	3	nil nil 0
+L13	4	18 1.7976931348623157e+308 "1" 4294967296
+L15	1	2.208036205385044e+307
+L16	9	"then" 0 true false nil 1 false true ""
+L17	13	"long\
+string" 11 108 111 110 103 10 115 116 114 105 110 103
+Ls	3	"a]]b--not a comment" false "\"a]]b\"| 3.14|ab  |ff"
+Lt	5	"abcabc" "--NOT A COMMENT" nil 15 "{--not a comment}"
+L18	1	4
+L19	4	3 3 5 3
+L20	4	9 19 19 15
+L21	1	15
+L22	3	"endnil{x}-inf" 15 "endnil{x}-inf1"
+L23	2	14 13.5
+L25	4	-6 4 4 0
+L26	1	0
+L27	3	false nan "\r	"
+L30	2	true false
+L31	4	nil "a]]b0x1Ffalse" false 254
+L32	4	7 7 6 nan
+L33	32	1.7976931348623157e+308 -1.7976931348623157e+308 5.393079404586948e+307 1.6688053938804e-309 0 0.30000000000000004 -0.30000000000000004 0.09000000000000002 false false true true false false -inf true -4 2 -2 1.5 -3 nan 9007199254740992 0.30000000000000004 inf -inf 0.3333333333333333 33.333333333333336 nan nan inf nan
+L34	1	{}
+L35	1	"10,two words,x,y"
+L36	2	{} {}
+L37	2	10 11
+L39	3	true 11 11
+L40	0	
+L48	1	1.881676377504747e+24
+L49	5	nil nil nil {1="10",2="x y",3=""} 4400
+L50	7	"hello" 5 104 101 108 108 111
+Ls	3	"x yx y" false "\"x y\"| 3.14|ab  |ff"
+Lt	5	"abcabc" "X Y" nil 8 "{x y}"
+L51	1	8
+L52	4	11 11 3 11
+L53	8	"b1" "b4" "b0" "b0" nil nil nil "b0"
+L54	4	0.5 -2 0.5 -1
+L55	1	-1
+L54	4	0.5 -2 0.5 -1
+L55	1	-1
+L54	4	0.5 -2 0.5 -1
+L55	1	-1
+L54	4	0.5 -2 0.5 -1
+L55	1	-1
+L56	2	1.5 5.5
+L58	4	6 12 14 10
+L59	1	10
+L60	4	{"_hidden"=0,"x"=nan} {"_hidden"=0,"x"=nan} true 10
+L63	2	12.5 22.5
+L65	2	"s" 0
+L67	6	{1="AA"} "s" 0 nil "" "single"
+== Errored("prog:?: attempt to perform arithmetic (add) on nil and number")

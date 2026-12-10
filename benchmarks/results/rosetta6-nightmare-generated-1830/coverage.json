@@ -1,0 +1,1061 @@
+{
+  "official_count": 96,
+  "rows": [
+    {
+      "case": "nasty1017",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-opt-1017-1-0650",
+          "pass",
+          "pass",
+          "078c505f91d1e1347cdace45db81a6c76b4f3d6545586d521815230573522a1f"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1017",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1330",
+          "pass",
+          "pass",
+          "dd5b7cd29d6090bf21ae565819ff217c81621150c5b932f862bf94a8b42ac753"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1017",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1330",
+          "pass",
+          "pass",
+          "fd9ee60e2daae0e4dbed9b234fc6a9a7c64a61769bdb39000754763621910ad7"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1021",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-opt-1021-1-0710",
+          "mismatch",
+          "mismatch",
+          "85edf97a70a0d4dd27c6ee28e846292b1bd5e753f0057fa75e6a50120370985f"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1037",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1330",
+          "pass",
+          "pass",
+          "7b186a839a5e0809e885fd2e6afd3c53026b68331685cd3034c892908f99036e"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1037",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1530",
+          "pass",
+          "pass",
+          "0e2eef81805ed5b9be9d283541d4aa95a5774246c65145554204e3f31790953e"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1037",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1330",
+          "pass",
+          "pass",
+          "25adcc23a5b017b1c876b812fdb081a74a3e7cd05aebca325edc9a61ea865e1e"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1073",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-opt-1073-4-0650",
+          "pass",
+          "pass",
+          "2ad1053394d94fba39684044b5bc02893e89409b9d1bd4662a53a3e1c206c3a9"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1073",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1530",
+          "pass",
+          "pass",
+          "27ecc07a937c861a61b2b693504e7d4520bfcc2178a37068753b4f2661cd1084"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1079",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1510",
+          "pass",
+          "pass",
+          "7f57b8500a1ac259ea373af730202ecd3e0540a41153c26e908437c54343d9f2"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1079",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-opt-1079-5-0650",
+          "pass",
+          "pass",
+          "c037ffe42336f30278fbd796501064bf075ee1ca4f9316a8c0514860a01dfc95"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1117",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-opt-1117-6-0650",
+          "mismatch",
+          "mismatch",
+          "da972f5b321e815a888caba8714a417df9783b48fc0b8269a6643e4a325fff3d"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1117",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-opt-1117-2-0710",
+          "pass",
+          "pass",
+          "a9a2f415e7d8d037425d0010524a27ad46c4cb5090c2795911097d5916b605cd"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1117",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-opt-1117-3-0710",
+          "mismatch",
+          "mismatch",
+          "8b87d130b5188b6e44485b677e29b8806d7f833ec533bd79bceb83c356c261ff"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1137",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-opt-1137-4-0710",
+          "mismatch",
+          "mismatch",
+          "46b5c9f4fab7c49fea640791b592e8561a42a2e18db5739f91d6c8efa8766c91"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1137",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1510",
+          "pass",
+          "pass",
+          "edce1e395e6c2a2f090bcc968f3a81ab9cb8c64c5c745ac7499e793eb1c01bd7"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1137",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-opt-1137-5-0710",
+          "pass",
+          "pass",
+          "6acbfb3608116c7999d29c75d21e7d61899b870ffa68fc58e6080cca18350f08"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1153",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1510",
+          "mismatch",
+          "mismatch",
+          "569c8b6c2898ad8849c9050e33556355103921da5e09f94964240a50c839dd36"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1175",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1510",
+          "mismatch",
+          "mismatch",
+          "5ce9703f1690feb5dcb341b829c44443c1436cf1cada895bbc2c737daaccacd9"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1185",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-opt-1185-6-0710",
+          "pass",
+          "pass",
+          "1b6bf3a0febc5f299577ea566414b6e0c1d1c5072ea4f77899be1362719f1547"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1185",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1530",
+          "pass",
+          "pass",
+          "831b6af4724fe952224c5e3554d67c7d4cdb6f90dc2e928b99938471be956022"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1227",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1530",
+          "pass",
+          "pass",
+          "9713455bee21fc3cb72049e39e70cfa23f8c6bf68d8894f314e3e129b2573189"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1227",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1510",
+          "pass",
+          "pass",
+          "281c434b75a64565c50406d460a301fb2d42753fdbe19f8d73618a684bf93c4f"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1227",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-opt-1227-2-0650",
+          "pass",
+          "pass",
+          "8cfe4433f0c24030488c802832ba2b61d23199402afe422ae30cd5305a0724f6"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1257",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1530",
+          "mismatch",
+          "mismatch",
+          "fd9c4b34ecf5f27a6dc75840bd8986ef9b81277e2fabc4341639eb76c0dd44e6"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1257",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1530",
+          "pass",
+          "pass",
+          "450cde223f2a337ea4f07b59e0d47b8e874aa1b276231338ddca5d4babba2cfd"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1257",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1510",
+          "pass",
+          "pass",
+          "e72a602e6f23b88048a97df31f322460e0dcf46d749b42dc47d07f38c3320135"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1285",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1550",
+          "pass",
+          "pass",
+          "36f1cd170868f61a73e6d640010fa8342d4748d957c14666d6b707c8bfa78815"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1285",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1550",
+          "pass",
+          "pass",
+          "c42f28764825524fcf0cb30f7147566495641c5a0d2fbdfe98adc2eceaf96062"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1313",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1550",
+          "mismatch",
+          "mismatch",
+          "3822b7ceb0dfb2bc08b27c4b70a17a55330e1a8630d636a16243c4647f1ac427"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1319",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-lost-passes-1330",
+          "pass",
+          "pass",
+          "198c9d980bab9dcff1c8b9d8993c965c273b756eabc843068273f066bf6ec1a1"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1319",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1550",
+          "pass",
+          "pass",
+          "11a07b5968149655e95a2cdc6783f35a7ad338bac57438696a8947dc36c16372"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1419",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1550",
+          "pass",
+          "pass",
+          "6b481598638d7cf97835c27724f5cf67d3ec8626d4a6cf902351acbdc78fe434"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1419",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1550",
+          "pass",
+          "pass",
+          "a677b2edf317f8fd2259d10359c3b8a23ff54e3e5a850280981ad4068e783559"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1483",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1610",
+          "pass",
+          "pass",
+          "9ff52eb39d9168f282b8469800d007e2bc17b8aa5a0213d9073f5181278afdb2"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1485",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1610",
+          "mismatch",
+          "mismatch",
+          "d32da0d428e2b4173e92855a2756d46b9707aaf613b6eeb99e8af00979a7423a"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1485",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1610",
+          "pass",
+          "pass",
+          "f221d52e965bafd2c3e211c57caa1463eeb02dcf1160011ee688d5bd5b594a19"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1485",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1610",
+          "pass",
+          "pass",
+          "01ae0d2874cbc97ff5b7801091cdc560b6563e2851c6838e83349280232e3f76"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1527",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1610",
+          "mismatch",
+          "mismatch",
+          "0da2235d51433fe73053c77b189f462a1c4c9914b2916cab9085f486e673a500"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1527",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1610",
+          "pass",
+          "pass",
+          "3c546629a143031bea06d5971969f37a11eb305f8c515d2266b43bad58bdb009"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1527",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1630",
+          "pass",
+          "pass",
+          "5cf279f80f23c4526e18511d79d9e9b66a19a41db7a024cd854585c7408d28fa"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1557",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-lost-passes-1330",
+          "pass",
+          "pass",
+          "7575cc5727ec8f7e42310cec19d51f277146912eb2ffe7a2beaeaabacf3675bd"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1557",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1630",
+          "pass",
+          "pass",
+          "94fe5f377589f753f8d79d5fc3bae8752df3798552f08dd4ff2d27767c7a88e4"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1557",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1630",
+          "pass",
+          "pass",
+          "ba614f3a9f4e750d22c0919810f87fd2dd2c00a4cd1f35820d114898c1103660"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1589",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1630",
+          "pass",
+          "pass",
+          "58cdbb09a7b32073ed9bdaa8d253de72b66cf36b8b36b74958bbf556435518c0"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1589",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1630",
+          "pass",
+          "pass",
+          "2152ac35e512c34bf418dca674383ed4f27df4711f271974ccf4ec1c7bc5b788"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1589",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1630",
+          "pass",
+          "pass",
+          "24397f29dc5dac7ddc50538d99542462b84496314fd20616fe75662abc75ea88"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1603",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1650",
+          "pass",
+          "pass",
+          "83bbd09c6453546ff3fbbff55cd967a60e5574761b042b156e917515af55cb6e"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1603",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1650",
+          "mismatch",
+          "mismatch",
+          "b1e14ca3d07540a2d948cc134254fe2f936503e9c22e51df00e7bbf36d2c9b5a"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1609",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1650",
+          "pass",
+          "pass",
+          "da968200f425dc27bf868e4e7990b4aa9f8e1ca9c861ecc2bdbd00cb6c73ae86"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1609",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1650",
+          "pass",
+          "pass",
+          "c0c44c2963d4f6da60a4e5dcc49d96452df5124079ccc1dd83a5b4ea31d12870"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1609",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1650",
+          "mismatch",
+          "mismatch",
+          "c05fc59abff0e25953fc1101a4051dcab4f725ac54cad0cceb2857b725d164f8"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1627",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1650",
+          "pass",
+          "pass",
+          "9a0d6a7c6d36735d192e2b0368a7150bd9cd002a4ec9401ad59e071733df9ab8"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1627",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1710",
+          "pass",
+          "pass",
+          "a1dd3c48e7454810212dfd573a9460f6444df5e40a5d94a20c6c9df9e2db5358"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1633",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1710",
+          "pass",
+          "pass",
+          "fbac933343b1c3e7b2e72a9a9df86e0f4808741930333dbce44269c82c425e8b"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1633",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1710",
+          "pass",
+          "pass",
+          "d449715133684e2267e8642dc9c00b9477aa35b95b0a9cdf4acc957e0fc5025d"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1643",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1710",
+          "pass",
+          "pass",
+          "67476fd79e0f8fd08b71f65deeac8a90d4471c5af0e42d8e9760ac7caa40685e"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1643",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1710",
+          "mismatch",
+          "mismatch",
+          "6dbe31f37900a86c2bce34ea3fd90c07562ea1daee76391c6cda4e0af034a90b"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1643",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1710",
+          "pass",
+          "pass",
+          "f9e5878e5e5f3645be0a318df9454a9cd1709694adec9fc5f80f3c26ff0486ec"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1663",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1730",
+          "mismatch",
+          "mismatch",
+          "de913a98b8de40297920b91592f2670178a275736fb921a10abce563866c41d9"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1663",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1730",
+          "pass",
+          "pass",
+          "9a9faff4f61bc3806862a8563ea196144ed70704a244640c08c31876dcfd0ed6"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1663",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1730",
+          "pass",
+          "pass",
+          "969b87a0c80bee1f2ab4008776c8894cea33f6fbab18f1b4a4838973db0a9ae0"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1671",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1730",
+          "pass",
+          "pass",
+          "5fbc5d7d4bcc7968e75cf10a91b9faefd2583797ba9173d1eb7d2c236e307413"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1681",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1730",
+          "pass",
+          "pass",
+          "991edb113b1cf104ff4b990017ec5559852f828ff33bb7aafb8ef13f0107dd0d"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1697",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-opt-1697-3-0650",
+          "pass",
+          "pass",
+          "8062e9861339dc3357ca401be4e173b1afcd05cec76629e62ab6ef8d1d209fc1"
+        ],
+        [
+          "generated-timeouts-1730",
+          "pass",
+          "pass",
+          "8062e9861339dc3357ca401be4e173b1afcd05cec76629e62ab6ef8d1d209fc1"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1697",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1750",
+          "pass",
+          "pass",
+          "54276ac335f97022f90d165d4302bc66870addab2c34d0dfd137afab3c5aa264"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1697",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1750",
+          "pass",
+          "pass",
+          "386577b18ea0edbb7c74461e363f10945fe34ac08d26812c598f993571d30b5f"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1737",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1750",
+          "pass",
+          "pass",
+          "adc9f787a0e6eb943f09c490e637af7d13ab612a1c71e9e66b27783cc5e1923c"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1737",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1750",
+          "pass",
+          "pass",
+          "eba0397b2a915687d8d4b42f1f8f3354e0f6276cdbd798f9219406152d51b354"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1739",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1750",
+          "pass",
+          "pass",
+          "d47ed1cf7a84b916e4b0ad6dbf94a9d071e6c25085d988cde1396696d5663b38"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1753",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1750",
+          "mismatch",
+          "mismatch",
+          "f818a7ce5faf9264dfee800f3ae9a99ff3cc540210fe5ed81be237c406ed3d04"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1753",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1810",
+          "pass",
+          "pass",
+          "dc572aff9b0be542596fab63ceac0074a6c96ce8a143fe13b307e2856adb1ec6"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1753",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1810",
+          "pass",
+          "pass",
+          "3d8fff5521cbe3f788df701668b7952685af7960d40eb0c756c8c868091f8532"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1775",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1810",
+          "mismatch",
+          "mismatch",
+          "9a9913e5ecb6fb4ad71f1f2b550139d88751ce667276ea04049eade9f4c585b2"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1775",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1810",
+          "pass",
+          "pass",
+          "034a6fd04b49b33c4761e962fd5b4dd1520b3c0e9ee442efbc7aaf3ad0535466"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1775",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1810",
+          "pass",
+          "pass",
+          "856e70252cd4dd39ef75be97383f4955263c9e386426deafe03809acede1e1d4"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1787",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1810",
+          "pass",
+          "pass",
+          "1dccea0715f1471f2e88b0a1fb5f28bda5e43852aad898fb080d6d0302f3fb80"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1787",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1830",
+          "pass",
+          "pass",
+          "fd52c1d3c1b6676cea3beee7cf5eb42a56fc1a28085fc6256087cb22a09bb6b8"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1787",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1830",
+          "mismatch",
+          "mismatch",
+          "597d748e9db8f48752dab86df115cbe48dc7b3c9c0f6e3e7ca1e0175e3cd2fa6"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1897",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1830",
+          "pass",
+          "pass",
+          "0c23a41de9bd91309f76256c1491e505f8289fc8b74b6a8b0c93371a4327e604"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1897",
+      "profile": "O1g2+x6+o3",
+      "replays": [
+        [
+          "generated-timeouts-1830",
+          "pass",
+          "pass",
+          "33ab5c3d11abc362206cbe2d773583a9d4c1580cbcb3460706dba607c662801a"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1897",
+      "profile": "O2g1+x7+o3",
+      "replays": [
+        [
+          "generated-timeouts-1830",
+          "mismatch",
+          "mismatch",
+          "cb8fd7a9391ca9fd54b72e721109ec1c70f4a465ffccda0b63501492c754ecb0"
+        ]
+      ]
+    },
+    {
+      "case": "nasty1931",
+      "profile": "O0g1+x7+o1",
+      "replays": [
+        [
+          "generated-timeouts-1830",
+          "mismatch",
+          "mismatch",
+          "d87be5a8fc4bcbd33ebea34bef1df74c0caba4578aa11c730bce2d28e014690e"
+        ]
+      ]
+    }
+  ],
+  "remaining": [
+    {
+      "case": "nasty1935",
+      "profile": "O0g1+x7+o1"
+    },
+    {
+      "case": "nasty1935",
+      "profile": "O1g2+x6+o3"
+    },
+    {
+      "case": "nasty1935",
+      "profile": "O2g1+x7+o3"
+    },
+    {
+      "case": "nasty1959",
+      "profile": "O1g2+x6+o3"
+    },
+    {
+      "case": "nasty1959",
+      "profile": "O2g1+x7+o3"
+    },
+    {
+      "case": "nasty1969",
+      "profile": "O1g2+x6+o3"
+    },
+    {
+      "case": "nasty1969",
+      "profile": "O2g1+x7+o3"
+    },
+    {
+      "case": "nasty1977",
+      "profile": "O0g1+x7+o1"
+    },
+    {
+      "case": "nasty1983",
+      "profile": "O0g1+x7+o1"
+    },
+    {
+      "case": "nasty1983",
+      "profile": "O1g2+x6+o3"
+    },
+    {
+      "case": "nasty1983",
+      "profile": "O2g1+x7+o3"
+    },
+    {
+      "case": "nasty1997",
+      "profile": "O1g2+x6+o3"
+    },
+    {
+      "case": "nasty1997",
+      "profile": "O2g1+x7+o3"
+    }
+  ]
+}
