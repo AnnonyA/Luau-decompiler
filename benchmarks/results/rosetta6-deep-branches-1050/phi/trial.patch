@@ -1,0 +1,16 @@
+--- a/src/reconstruct/Reconstructor.ts
++++ b/src/reconstruct/Reconstructor.ts
+@@ -3794,7 +3794,13 @@
+     savedDeclaredPhis: Set<string>,
+   ): void {
+     this.phiNames.clear();
++    const restored = new Map<ReadonlySet<string>, string>();
+     for (const [key, name] of savedPhiNames) {
++      const family = this.phiFamilies.get(key);
++      if (family && family.size > 1) {
++        if (restored.get(family) === name) continue;
++        restored.set(family, name);
++      }
+       this.setPhiName(key, name);
+     }
+     this.declaredPhis.clear();

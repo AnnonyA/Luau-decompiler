@@ -1,0 +1,64 @@
+--- a/src/reconstruct/Reconstructor.ts
++++ b/src/reconstruct/Reconstructor.ts
+@@ -491,6 +491,8 @@
+   private readonly loopTails = new Map<NaturalLoop, {entry: number; follow: number; flag: string}>();
+   private readonly consumed = new RewindableMembership();
+   private readonly blockRegisterUses = new Map<number, Map<number, BlockRegisterUse>>();
++  private readonly registerUseReachability = new Map<number, Uint8Array>();
++  private registerUseReachabilityBudget = 1_000_000;
+   private readonly registerUseIndexes = new WeakMap<readonly DecodedInstruction[], ReturnType<typeof indexRegisterUses>>();
+   private readonly registerUseQueries = new WeakMap<readonly DecodedInstruction[], number>();
+   private registerUseIndexBudget = 1_500_000;
+@@ -7006,6 +7008,41 @@
+   /** Follow this definition until a real overwrite on each executable path.
+    * Physical instruction order cannot describe a value's lifetime after block
+    * permutation. Cache the immutable CFG query across speculative walks. */
++  private reachableRegisterReads(register: number, known: Map<number, BlockRegisterUse>): Uint8Array | undefined {
++    const cached = this.registerUseReachability.get(register);
++    if (cached) return cached;
++    const blocks = this.ir.cfg.blocks;
++    // Only index a large graph after ordinary queries have already reached a
++    // substantial portion of it. This is a work cap on the optimization,
++    // not on reconstruction: later queries retain the ordinary walk.
++    if (blocks.length < 1024 || known.size * 4 < blocks.length ||
++        this.registerUseReachabilityBudget < blocks.length) return undefined;
++    this.registerUseReachabilityBudget -= blocks.length;
++    const mayRead = new Uint8Array(blocks.length);
++    const passesValue = new Uint8Array(blocks.length);
++    const work: number[] = [];
++    for (const block of blocks) {
++      if (block.unreachable) continue;
++      const use = known.get(block.id) ?? this.scanRegisterUse(register, block.instructions, 0);
++      if (use.firstWrite === Infinity) passesValue[block.id] = 1;
++      if (use.count > 0) {
++        mayRead[block.id] = 1;
++        work.push(block.id);
++      }
++    }
++    // Backward reachability over paths on which the old value survives.
++    // Cycles with no direct or downstream read never enter the worklist.
++    for (let i = 0; i < work.length; i++) {
++      for (const predecessor of blocks[work[i]!]!.predecessors) {
++        if (!passesValue[predecessor] || mayRead[predecessor]) continue;
++        mayRead[predecessor] = 1;
++        work.push(predecessor);
++      }
++    }
++    this.registerUseReachability.set(register, mayRead);
++    return mayRead;
++  }
++
+   private definitionUseInfo(register: number, fromPc: number): {count: number; outsideBlock: boolean} {
+     const key = `${register}:${fromPc}`;
+     const cached = this.definitionUses.get(key);
+@@ -7035,8 +7072,10 @@
+       }
+       const byBlock = this.blockRegisterUses.get(register) ?? new Map<number, BlockRegisterUse>();
+       this.blockRegisterUses.set(register, byBlock);
++      const mayRead = pending.length ? this.reachableRegisterReads(register, byBlock) : undefined;
+       while (pending.length && visited) {
+         const id = pending.pop()!;
++        if (mayRead && !mayRead[id]) continue;
+         const basic = this.ir.cfg.blocks[id];
+         if (!basic || visited[id] === epoch) continue;
+         visited[id] = epoch;

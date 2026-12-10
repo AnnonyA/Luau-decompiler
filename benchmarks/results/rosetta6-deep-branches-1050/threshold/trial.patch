@@ -1,0 +1,22 @@
+--- a/src/reconstruct/Reconstructor.ts
++++ b/src/reconstruct/Reconstructor.ts
+@@ -7051,12 +7051,18 @@
+         // traversal also sees each consumer already counted in the suffix.
+         count += use.count - (id === home && use.firstWrite > fromPc ? suffix.count : 0);
+         if (id !== home && use.count > 0) outsideBlock = true;
++        // All consumers distinguish no read, one read, and multiple reads.
++        // Each visited block contributes nonnegative reads (including the
++        // revisit of home after subtracting the already-counted suffix).
++        // Once we also saw an outside read, no later edge can change either
++        // answer. Still traverse to prove absence of an outside read.
++        if (outsideBlock && count >= 2) break;
+         if (use.firstWrite === Infinity) {
+           for (const next of basic.successors) pending.push(next);
+         }
+       }
+     }
+-    const result = {count, outsideBlock};
++    const result = {count: Math.min(count, 2), outsideBlock};
+     this.definitionUses.set(key, result);
+     return result;
+   }
