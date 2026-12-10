@@ -1,0 +1,8 @@
+v24.22.3
+a2738cfe8de9a77e55d3be28d19e4c544d525ad42a565d98b8a39febc2721ddc  ros6/target/release/rosetta
+61602d3f2728a41fa760f86de4e311ccf53d3c820d23395b9c6f64862e0a7551  ros6/adapters/annonya.sh
+a353dba0b13ffa4ce233fa0b44b1358a9fef187506764dd96aee2547b2a43f3f  capture-stock.sh
+2fa8b92aa84b3ee71c45566edd26aefc5b92a6e2e5443e126285b0cf7b140261  official-b7f2c4f/dist/cli.js
+2fa8b92aa84b3ee71c45566edd26aefc5b92a6e2e5443e126285b0cf7b140261  deep-branches-regressions/dist/cli.js
+official-b7f2c4f dist manifest a3bc7f36d56e15c07d85b449f59f236e9a7a93e58cd54e3439b13a89a5248947  -
+deep-branches-regressions dist manifest 184662a1960ca0b01122c62e67db0eb31bceadc59dcd90ce76436d67eae88d46  -

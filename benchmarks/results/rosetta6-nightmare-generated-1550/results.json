@@ -1,0 +1,124 @@
+[
+  {
+    "case": "nasty1285",
+    "profile": "O1g2+x6+o3",
+    "bytes": 3381889,
+    "input_sha256": "36f1cd170868f61a73e6d640010fa8342d4748d957c14666d6b707c8bfa78815",
+    "baseline": {
+      "profile": "O1g2+x6+o3",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 27292.797
+    },
+    "candidate": {
+      "profile": "O1g2+x6+o3",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 26577.213
+    }
+  },
+  {
+    "case": "nasty1285",
+    "profile": "O2g1+x7+o3",
+    "bytes": 3399243,
+    "input_sha256": "c42f28764825524fcf0cb30f7147566495641c5a0d2fbdfe98adc2eceaf96062",
+    "baseline": {
+      "profile": "O2g1+x7+o3",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 28926.284
+    },
+    "candidate": {
+      "profile": "O2g1+x7+o3",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 27797.711
+    }
+  },
+  {
+    "case": "nasty1313",
+    "profile": "O0g1+x7+o1",
+    "bytes": 412220,
+    "input_sha256": "3822b7ceb0dfb2bc08b27c4b70a17a55330e1a8630d636a16243c4647f1ac427",
+    "baseline": {
+      "profile": "O0g1+x7+o1",
+      "status": "mismatch",
+      "failures": [
+        {
+          "case": "seed1313",
+          "profile": "O0g1+x7+o1",
+          "kind": "mismatch",
+          "detail": "printed 0 lines, want 93"
+        }
+      ],
+      "cpu_ms": null
+    },
+    "candidate": {
+      "profile": "O0g1+x7+o1",
+      "status": "mismatch",
+      "failures": [
+        {
+          "case": "seed1313",
+          "profile": "O0g1+x7+o1",
+          "kind": "mismatch",
+          "detail": "printed 0 lines, want 93"
+        }
+      ],
+      "cpu_ms": null
+    }
+  },
+  {
+    "case": "nasty1319",
+    "profile": "O2g1+x7+o3",
+    "bytes": 3674838,
+    "input_sha256": "11a07b5968149655e95a2cdc6783f35a7ad338bac57438696a8947dc36c16372",
+    "baseline": {
+      "profile": "O2g1+x7+o3",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 32409.394
+    },
+    "candidate": {
+      "profile": "O2g1+x7+o3",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 27795.682
+    }
+  },
+  {
+    "case": "nasty1419",
+    "profile": "O1g2+x6+o3",
+    "bytes": 2584930,
+    "input_sha256": "6b481598638d7cf97835c27724f5cf67d3ec8626d4a6cf902351acbdc78fe434",
+    "baseline": {
+      "profile": "O1g2+x6+o3",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 23003.947
+    },
+    "candidate": {
+      "profile": "O1g2+x6+o3",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 22463.042999999998
+    }
+  },
+  {
+    "case": "nasty1419",
+    "profile": "O2g1+x7+o3",
+    "bytes": 2595814,
+    "input_sha256": "a677b2edf317f8fd2259d10359c3b8a23ff54e3e5a850280981ad4068e783559",
+    "baseline": {
+      "profile": "O2g1+x7+o3",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 24744.581000000002
+    },
+    "candidate": {
+      "profile": "O2g1+x7+o3",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 22555.524999999998
+    }
+  }
+]
