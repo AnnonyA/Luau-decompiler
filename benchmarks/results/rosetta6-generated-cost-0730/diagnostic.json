@@ -1,0 +1,196 @@
+{
+  "node": "v24.22.3",
+  "scope": "serial direct CLI, exact captured stock bytes, diagnostic only",
+  "engine": {
+    "official": "b7f2c4f4e4939221ada22e227780e1776b082252",
+    "current": "404ce4eb53ad13dc142babb16f4e651ae64c20c8"
+  },
+  "cases": [
+    {
+      "case": "nasty1227",
+      "profile": "O2g1+x7+o3",
+      "input_size": 3066301,
+      "runs": [
+        {
+          "input_sha256": "8cfe4433f0c24030488c802832ba2b61d23199402afe422ae30cd5305a0724f6",
+          "stdout_sha256": "0d173ee09cc82b1f130f8c9c8c14588e2be93c3b37c2cd9a0e24b6aa9dbd5c6a",
+          "exit": 0,
+          "deadline": false,
+          "elapsed_s": 18.036,
+          "rss_peak_kib": 1590416,
+          "cpu_s": 27.401,
+          "side": "official"
+        },
+        {
+          "input_sha256": "8cfe4433f0c24030488c802832ba2b61d23199402afe422ae30cd5305a0724f6",
+          "stdout_sha256": "0d173ee09cc82b1f130f8c9c8c14588e2be93c3b37c2cd9a0e24b6aa9dbd5c6a",
+          "exit": 0,
+          "deadline": false,
+          "elapsed_s": 16.233,
+          "rss_peak_kib": 1528128,
+          "cpu_s": 24.616,
+          "side": "current"
+        },
+        {
+          "input_sha256": "8cfe4433f0c24030488c802832ba2b61d23199402afe422ae30cd5305a0724f6",
+          "stdout_sha256": "0d173ee09cc82b1f130f8c9c8c14588e2be93c3b37c2cd9a0e24b6aa9dbd5c6a",
+          "exit": 0,
+          "deadline": false,
+          "elapsed_s": 15.844,
+          "rss_peak_kib": 1519756,
+          "cpu_s": 24.379,
+          "side": "current"
+        },
+        {
+          "input_sha256": "8cfe4433f0c24030488c802832ba2b61d23199402afe422ae30cd5305a0724f6",
+          "stdout_sha256": "0d173ee09cc82b1f130f8c9c8c14588e2be93c3b37c2cd9a0e24b6aa9dbd5c6a",
+          "exit": 0,
+          "deadline": false,
+          "elapsed_s": 16.032,
+          "rss_peak_kib": 1526120,
+          "cpu_s": 24.277,
+          "side": "official"
+        }
+      ],
+      "normalized_output_equal": true,
+      "median": {
+        "elapsed_s": {
+          "baseline": 17.034,
+          "candidate": 16.0385
+        },
+        "cpu_s": {
+          "baseline": 25.839,
+          "candidate": 24.497500000000002
+        },
+        "rss_peak_kib": {
+          "baseline": 1558268.0,
+          "candidate": 1523942.0
+        }
+      }
+    },
+    {
+      "case": "nasty1117",
+      "profile": "O2g1+x7+o3",
+      "input_size": 2935079,
+      "runs": [
+        {
+          "input_sha256": "8b87d130b5188b6e44485b677e29b8806d7f833ec533bd79bceb83c356c261ff",
+          "stdout_sha256": "37fb2eeb5411911791bcfa1bde361a8bdc5bb20b066e1af3386c5d3f0c8e9cde",
+          "exit": 0,
+          "deadline": false,
+          "elapsed_s": 15.845,
+          "rss_peak_kib": 1498380,
+          "cpu_s": 24.174,
+          "side": "official"
+        },
+        {
+          "input_sha256": "8b87d130b5188b6e44485b677e29b8806d7f833ec533bd79bceb83c356c261ff",
+          "stdout_sha256": "37fb2eeb5411911791bcfa1bde361a8bdc5bb20b066e1af3386c5d3f0c8e9cde",
+          "exit": 0,
+          "deadline": false,
+          "elapsed_s": 15.444,
+          "rss_peak_kib": 1494020,
+          "cpu_s": 23.437,
+          "side": "current"
+        },
+        {
+          "input_sha256": "8b87d130b5188b6e44485b677e29b8806d7f833ec533bd79bceb83c356c261ff",
+          "stdout_sha256": "37fb2eeb5411911791bcfa1bde361a8bdc5bb20b066e1af3386c5d3f0c8e9cde",
+          "exit": 0,
+          "deadline": false,
+          "elapsed_s": 14.236,
+          "rss_peak_kib": 1373140,
+          "cpu_s": 22.008,
+          "side": "current"
+        },
+        {
+          "input_sha256": "8b87d130b5188b6e44485b677e29b8806d7f833ec533bd79bceb83c356c261ff",
+          "stdout_sha256": "37fb2eeb5411911791bcfa1bde361a8bdc5bb20b066e1af3386c5d3f0c8e9cde",
+          "exit": 0,
+          "deadline": false,
+          "elapsed_s": 16.236,
+          "rss_peak_kib": 1493832,
+          "cpu_s": 24.414,
+          "side": "official"
+        }
+      ],
+      "normalized_output_equal": true,
+      "median": {
+        "elapsed_s": {
+          "baseline": 16.0405,
+          "candidate": 14.84
+        },
+        "cpu_s": {
+          "baseline": 24.294,
+          "candidate": 22.7225
+        },
+        "rss_peak_kib": {
+          "baseline": 1496106.0,
+          "candidate": 1433580.0
+        }
+      }
+    },
+    {
+      "case": "nasty1185",
+      "profile": "O1g2+x6+o3",
+      "input_size": 2689569,
+      "runs": [
+        {
+          "input_sha256": "1b6bf3a0febc5f299577ea566414b6e0c1d1c5072ea4f77899be1362719f1547",
+          "stdout_sha256": "b2ceb88955adef25a2a68ab1ff165d6923f9b9cfd6858a7c11218ee534b27aa3",
+          "exit": 0,
+          "deadline": false,
+          "elapsed_s": 15.037,
+          "rss_peak_kib": 1555952,
+          "cpu_s": 23.373,
+          "side": "official"
+        },
+        {
+          "input_sha256": "1b6bf3a0febc5f299577ea566414b6e0c1d1c5072ea4f77899be1362719f1547",
+          "stdout_sha256": "b2ceb88955adef25a2a68ab1ff165d6923f9b9cfd6858a7c11218ee534b27aa3",
+          "exit": 0,
+          "deadline": false,
+          "elapsed_s": 14.44,
+          "rss_peak_kib": 1438984,
+          "cpu_s": 22.221,
+          "side": "current"
+        },
+        {
+          "input_sha256": "1b6bf3a0febc5f299577ea566414b6e0c1d1c5072ea4f77899be1362719f1547",
+          "stdout_sha256": "b2ceb88955adef25a2a68ab1ff165d6923f9b9cfd6858a7c11218ee534b27aa3",
+          "exit": 0,
+          "deadline": false,
+          "elapsed_s": 14.041,
+          "rss_peak_kib": 1291892,
+          "cpu_s": 21.794,
+          "side": "current"
+        },
+        {
+          "input_sha256": "1b6bf3a0febc5f299577ea566414b6e0c1d1c5072ea4f77899be1362719f1547",
+          "stdout_sha256": "b2ceb88955adef25a2a68ab1ff165d6923f9b9cfd6858a7c11218ee534b27aa3",
+          "exit": 0,
+          "deadline": false,
+          "elapsed_s": 16.233,
+          "rss_peak_kib": 1498560,
+          "cpu_s": 24.816,
+          "side": "official"
+        }
+      ],
+      "normalized_output_equal": true,
+      "median": {
+        "elapsed_s": {
+          "baseline": 15.635000000000002,
+          "candidate": 14.2405
+        },
+        "cpu_s": {
+          "baseline": 24.0945,
+          "candidate": 22.0075
+        },
+        "rss_peak_kib": {
+          "baseline": 1527256.0,
+          "candidate": 1365438.0
+        }
+      }
+    }
+  ]
+}
