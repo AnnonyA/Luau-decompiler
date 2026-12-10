@@ -1,0 +1,3 @@
+# Six Generated timeouts checked in serial
+Pinned stock Rosetta (cfbdabca80a74b7742aa39bd62483c5b6075c5ac) and its Nasty grammar on local Node 24.22.3. The capture wrapper copies the bytecode sent to the unchanged adapter; baseline b7f2c4f4e4939221ada22e227780e1776b082252 and candidate dd982b2b43208515c9262e3c8ff825b6b238aa72. Each pair's bytecode was verified identical. Hosted originals were not retained for input byte comparison.
+Four pairs pass both, two compile but have the same runtime divergence on both. The differing pair traces under each profile are copied directly from the stock runner. No timeout reproduces in this serial sample; these are not new official results.
