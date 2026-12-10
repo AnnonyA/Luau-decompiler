@@ -1,0 +1,13 @@
+{"label":"start","seconds":0.000591746,"peakRssKiB":73080,"rss":74702848,"heapTotal":34353152,"heapUsed":25031456,"external":11350719,"arrayBuffers":7510204}
+{"label":"decoded","seconds":0.437418871,"peakRssKiB":195864,"rss":200564736,"heapTotal":155582464,"heapUsed":95355336,"external":9599597,"arrayBuffers":5757659}
+{"label":"normalized","seconds":4.036658551,"peakRssKiB":756524,"rss":774680576,"heapTotal":644177920,"heapUsed":562179072,"external":13802392,"arrayBuffers":9961837}
+{"label":"reconstructed","seconds":7.7835329,"peakRssKiB":1094352,"rss":1120616448,"heapTotal":987013120,"heapUsed":915457640,"external":13895112,"arrayBuffers":10054557}
+{"label":"closure-identity","seconds":7.79471112,"peakRssKiB":1096656,"rss":1115111424,"heapTotal":981467136,"heapUsed":851949400,"external":13895112,"arrayBuffers":10054557}
+{"label":"before-cleanup","seconds":8.055277009,"peakRssKiB":1138620,"rss":1149820928,"heapTotal":1015951360,"heapUsed":896918960,"external":13895112,"arrayBuffers":10054557}
+{"label":"cleaned","seconds":11.72213635,"peakRssKiB":1331252,"rss":1084825600,"heapTotal":876945408,"heapUsed":747991864,"external":14115300,"arrayBuffers":10274745}
+{"label":"before-optional-rewrites","seconds":11.861275759,"peakRssKiB":1331252,"rss":1096212480,"heapTotal":909647872,"heapUsed":818767176,"external":15623722,"arrayBuffers":11783167}
+{"label":"optional-rewrites","seconds":12.163438606,"peakRssKiB":1331252,"rss":1152806912,"heapTotal":988794880,"heapUsed":876061352,"external":15623722,"arrayBuffers":11783167}
+{"label":"presented","seconds":12.444516396,"peakRssKiB":1331252,"rss":1226567680,"heapTotal":1086558208,"heapUsed":995436256,"external":15623722,"arrayBuffers":11783167}
+{"label":"before-grouped","seconds":12.444715657,"peakRssKiB":1331252,"rss":1226567680,"heapTotal":1086558208,"heapUsed":995440112,"external":15623722,"arrayBuffers":11783167}
+{"label":"scopes","seconds":14.065304708,"peakRssKiB":1479180,"rss":1202896896,"heapTotal":741658624,"heapUsed":397976056,"external":15623722,"arrayBuffers":11469459}
+{"label":"names","seconds":14.293074658,"peakRssKiB":1479180,"rss":1203793920,"heapTotal":741888000,"heapUsed":416324616,"external":15310014,"arrayBuffers":11469459}

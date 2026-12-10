@@ -1,0 +1,3 @@
+# Isolated Gauntlet CLI resident memory
+
+Same Node 24.22.3, four frozen bytecodes in O1/O2, old b7f2c4f vs 404ce4eb53ad13dc142babb16f4e651ae64c20c8, one CLI process at a time. Linux wait4 RSS is peak resident memory in KiB, not cumulative CPU; time is elapsed wall and per-process 30-second deadline. Eight successful processes and identical output hashes after dropping the timestamp header. Per-phase series are separate diagnostic JS copies of the candidate, using process.memoryUsage and cumulative process.resourceUsage().maxRSS. Their output also matched the uninstrumented result. The measurements are evidence of per-process cost, not concurrent peak or evidence of who sent earlier SIGKILL. No Rosetta tier or behavioral score measured.
