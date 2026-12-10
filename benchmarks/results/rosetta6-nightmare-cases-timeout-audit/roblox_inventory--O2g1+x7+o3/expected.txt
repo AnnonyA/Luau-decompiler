@@ -1,0 +1,16 @@
+1	sword	true	150
+2	sword	false	stack full
+3	potion	true	105
+4	potion	false	stack full
+5	shield	true	25
+6	potion	false	bad request
+7	42	false	bad request
+8	dragon	false	no such item
+9	potion	false	need 5 more gold
+10	shield	false	need 55 more gold
+client sees	{"gold":150,"items":{"sword":1}}
+client sees	{"gold":105,"items":{"potion":3,"sword":1}}
+client sees	{"gold":25,"items":{"potion":3,"shield":1,"sword":1}}
++1 sword, +3 potion, +1 shield	25
+{"gold":25,"items":{"potion":3,"shield":1,"sword":1}}	3	true
+== Returned

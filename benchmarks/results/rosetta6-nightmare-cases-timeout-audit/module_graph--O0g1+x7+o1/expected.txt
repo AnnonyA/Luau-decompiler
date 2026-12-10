@@ -1,0 +1,16 @@
+log loaded 0
+stack loaded
+config loaded
+main start graph 3
+stack 5 50 32 18
+counter 12 14 16
+same true true true
+shared 13 13
+scale 12 24 number
+lines 9 log loaded 0
+missing false module 'missing' not found
+broken loading
+broken false prog.broken:?: attempt to index nil with 'field'
+broken loading
+broken again false prog.broken:?: attempt to index nil with 'field'
+== Returned

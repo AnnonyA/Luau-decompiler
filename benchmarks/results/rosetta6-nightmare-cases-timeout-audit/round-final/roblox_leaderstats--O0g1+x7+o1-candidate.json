@@ -1,0 +1,27 @@
+{
+  "generator": "typed-v3",
+  "cases": 1,
+  "profiles": [
+    "O0g1+x7+o1"
+  ],
+  "totals": {
+    "luvex": {
+      "mismatch": 1
+    }
+  },
+  "by_profile": {
+    "luvex": {
+      "O0g1+x7+o1": 1
+    }
+  },
+  "failures": {
+    "luvex": [
+      {
+        "case": "roblox_leaderstats",
+        "profile": "O0g1+x7+o1",
+        "kind": "mismatch",
+        "detail": "line 1: want `loaded\tPlayer1\t50\t0\t1` got `error: prog:?: attempt to perform arithmetic (sub) on nil and number`"
+      }
+    ]
+  }
+}

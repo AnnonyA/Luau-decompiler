@@ -1,0 +1,6 @@
+error: prog:?: attempt to perform arithmetic (sub) on nil and number
+warn: load Player2 failed (attempt 1): prog:?: 502: API Services rejected request with error. HTTP 500 (Internal Server Error)
+error: prog:?: attempt to perform arithmetic (sub) on nil and number
+saved	Player2	true
+saved	Player1	true
+== Returned

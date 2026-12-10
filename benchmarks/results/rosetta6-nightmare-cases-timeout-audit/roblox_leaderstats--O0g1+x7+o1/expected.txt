@@ -1,0 +1,8 @@
+loaded	Player1	50	0	1
+loaded	Player2	900	3	1
+Player2	levelled up at	930
+Player1	levelled up at	200
+warn: save Player2 failed (attempt 1): prog:?: 502: API Services rejected request with error. HTTP 500 (Internal Server Error)
+saved	Player2	true
+saved	Player1	true
+== Returned
