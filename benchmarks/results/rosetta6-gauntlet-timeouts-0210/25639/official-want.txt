@@ -1,0 +1,77 @@
+L1	3	{1=0.6,2=1,3=1} {"y"="--not a comment",1="{BRACES}",2=2,true=3.141592653589793} {1.5="olleh",1=0.30000000000000004,2=nan,3=-0.5,4=0}
+L2	17	false "plain" false 5 false "prog:?: attempt to index nil with 'field'" false "prog:?: attempt to perform arithmetic (add) on number and table" true 1 false "handled: prog:?: x" true false "nested" false nil
+L3	2	"fake1.5" 2
+L4	3	"ABC" 2 1
+Lx	1	20
+Ly	1	1
+Ly	1	2
+L5	2	"mine" 1
+L6	3	0.5 5e-324 nan
+L7	4	1.4908919308538355e-81 true {"nil"="\
+","two words"="AA4294967296tab	here{braces}",1="0x1f1e+300"} 10
+L8	1	"%d%%"
+L9	1	1
+L10	4	0 false {"nil"="\
+","two words"="AA4294967296tab	here{braces}",1="0x1f1e+300"} true
+L11	9	"then" 1 true false false 1 false true 1
+L12	4	6 1 5 24
+L13	4	7 7 9 7
+L14	1	7
+L15	3	nil nil 0
+L16	2	-34 -31
+L18	3	false false {}
+L19	4	-39 -42.5 -39.5 -41
+L20	1	-41
+L21	4	-34.5 -24.5 -24.5 -28.5
+L22	1	-28.5
+L23	6	2 -0.5 -0.5 {} "10" -28.5
+L24	5	4 4 1 nil nil
+L25	3	1 1 3
+L26	5	1 {1=1,2=2,3=3} {1=1,2=9} "b" "c"
+L27	3	0 0 {"n"=0}
+L28	6	{1="é",2=1e+300,3={1=inf,2="single"},4=1,5="]]",6=1} {"two words"="0{x}100",1.5=4,1=1,2=0.5,3=10} 64 0 10 9
+L29	3	nil nil 0
+L33	6	1 {1=inf,2=0,3=0} 127 "true" "AA31" false
+L34	3	2 3 6
+L35	4	11 12 41 4
+L36	9	"elseif" false true false true false false true nil
+L37	8	"k,v,a,b,b2,a2,x,y,l,r,m,p,z,c1,c2,ck,cv,s1,s2,s3" 2 1 7 2 true "abc" {"count"=1,"key"=1,"x"=2,"y"=1}
+L53	4	nil nil "s" false
+L54	1	{1=2,2=6}
+L55	1	"10,two words,x,y"
+L56	2	{1=6,2=2} {1=12,2=4}
+L57	32	227 -27 12700 0.7874015748031497 0 100 -100 10000 false false true true false false -inf true -4 2 -2 1.5 -3 nan 9007199254740992 0.30000000000000004 inf -inf 0.3333333333333333 33.333333333333336 nan nan inf nan
+L58	5	"a!" "zz!" nil 2 "one"
+L59	3	"hi child" true true
+L60	3	"s" "gle" "123456789.125"
+L61	2	"s" "\r	"
+L61	2	"s" "\r	"
+L61	2	"s" "\r	"
+L62	2	"\"Shello" nan
+L63	1	-9007199254740992
+L64	3	"true😀" -0.30000000000000004 false
+L65	6	"hello|0" {1="",2="8",3="%d%%"} 0 {1=3} 3 true
+L66	8	"k,v,a,b,b2,a2,x,y,l,r,m,p,z,c1,c2,ck,cv,s1,s2,s3" 2 1 7 2 true "abc" {"count"=1,"key"=1,"x"=2,"y"=1}
+L67	3	1 2 2
+L68	4	11 12 nil 2
+L76	4	"" "|0" "--not a comment" nan
+L79	3	nil true 0.30000000000000004
+L80	9	"quote\"s" 7 113 117 111 116 101 34 115
+Ls	3	"a" false "\"a\"| 3.14|ab  |ff"
+Lt	5	"abcabc" "" nil 8 "{}"
+L81	8	nil nil "b5" "b7" nil nil "b1" nil
+L82	9	"b0" "other" "other" "other" "other" "other" "b0" "other" "other"
+L83	2	4 4.5
+L87	4	inf inf inf inf
+L88	1	inf
+L90	1	true
+L91	2	inf inf
+L97	4	{1=-inf,2=inf,3=255} nil inf "|0"
+L98	1	{1=2,2=6}
+L99	1	"10,two words,x,y"
+L100	2	{1=6,2=2} {1=12,2=4}
+L101	4	-9 67 -30 271
+L102	3	"" -inf 1000
+L106	0	
+L107	6	3 nil "��" 1 {"end"="tab	here"} {"end"=false,1.5=true,1e+300=-1}
+== Returned

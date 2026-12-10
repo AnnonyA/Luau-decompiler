@@ -1,0 +1,27 @@
+{
+  "generator": "typed-v3-nasty",
+  "cases": 1,
+  "profiles": [
+    "O0g1+x7+o1"
+  ],
+  "totals": {
+    "luvex": {
+      "mismatch": 1
+    }
+  },
+  "by_profile": {
+    "luvex": {
+      "O0g1+x7+o1": 1
+    }
+  },
+  "failures": {
+    "luvex": [
+      {
+        "case": "seed25639",
+        "profile": "O0g1+x7+o1",
+        "kind": "mismatch",
+        "detail": "printed 0 lines, want 74"
+      }
+    ]
+  }
+}
