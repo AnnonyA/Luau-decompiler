@@ -1,0 +1,5 @@
+luvex: 1/1 pass | 0 mismatch, 0 don't recompile, 0 decompile failures, 0 refused | 0 unusable inputs
+readability on the 1 round trips every decompiler passed:
+  decompiler  similarity   size  locals  nesting  endless  names g2  cpu ms
+  luvex             0.0%  0.34x   6.68x    -1.00        0     19.1%  12583.28
+1 round trips in 19.1s

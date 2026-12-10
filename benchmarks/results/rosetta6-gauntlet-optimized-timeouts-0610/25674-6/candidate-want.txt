@@ -1,0 +1,94 @@
+L1	8	"k,v,a,b,b2,a2,x,y,l,r,m,p,z,c1,c2,ck,cv,s1,s2,s3" 2 1 7 2 true "abc" {"count"=1,"key"=1,"x"=2,"y"=1}
+L2	32	-0.5 -4.5 -5 -1.25 -2 1.5 2.5 6.25 false false true true false false -inf true -4 2 -2 1.5 -3 nan 9007199254740992 0.30000000000000004 inf -inf 0.3333333333333333 33.333333333333336 nan nan inf nan
+L3	17	false "plain" false 5 false "prog:?: attempt to index nil with 'field'" false "prog:?: attempt to perform arithmetic (add) on number and table" true -2 false "handled: prog:?: x" true false "nested" false nil
+L4	2	-8 -8
+L5	4	false 1.7976931348623157e+308 true 16
+L6	2	16 "ot��%d%%\r	"
+L12	3	16 -8 {1=-9007199254740992}
+L13	5	4 4 1 nil nil
+L14	3	1 1 3
+L15	5	1 {1=1,2=2,3=3} {1=1,2=9} "b" "c"
+L16	3	0 0 {"n"=0}
+L17	8	"k,v,a,b,b2,a2,x,y,l,r,m,p,z,c1,c2,ck,cv,s1,s2,s3" 2 1 7 2 true "abc" {"count"=1,"key"=1,"x"=2,"y"=1}
+L18	5	4 4 1 nil nil
+L19	3	1 1 3
+L20	5	1 {1=1,2=2,3=3} {1=1,2=9} "b" "c"
+L21	3	0 0 {"n"=0}
+L22	0	
+L23	4	8 29 25 20
+L24	1	20
+L23	4	8 29 25 20
+L24	1	20
+L25	4	2 true "" 3.5
+L26	2	-14.858407346410207 -10.858407346410207
+L25	4	2 true "" 3.5
+L26	2	-14.858407346410207 -10.858407346410207
+L28	2	-123456785.625 0
+L30	5	2 2 false -123456785.625 2
+L31	32	0.0025 -0.0025 0 1.976e-321 0 5e-324 -5e-324 0 false false true true false false -inf true -4 2 -2 1.5 -3 nan 9007199254740992 0.30000000000000004 inf -inf 0.3333333333333333 33.333333333333336 nan nan inf nan
+L32	8	{"two words"="back\\slash|100",1=1,2=4,3=1,4={1=-0,2="{braces}"}} {} {"count"="send-1",1=1,2=9007199254740992,3=1,4=" | 0{x}3.5"} {1=1,2=inf,3={1=-0,2=""},4=10000000000,5=1,6={1=123456789.125,2="--not a comment"}} 124 0 3 9
+L33	3	2 3 4
+L34	4	11 12 nil 2
+L36	2	8 7
+L38	4	{1=13} "]]|2" 13 0.01951524806554392
+L39	9	"elseif" nil true false 1 nil false true nil
+L40	3	3 4 8
+L41	4	11 12 31 3
+L42	0	
+L44	5	"  spaced  " false 123456780.625 "long\
+stringlong\
+string" 11
+L45	1	{1=2}
+L46	1	"10,two words,x,y"
+L47	2	{1=2} {1=4}
+L48	3	6 7 17
+L49	4	11 12 31 3
+L50	17	"--not a comment" 15 45 45 110 111 116 32 97 32 99 111 109 109 101 110 116
+Ls	3	"x yé" true "\"x y\"| 3.14|ab  |ff"
+Lt	5	"abcabc" "é" 7 18 "{é}"
+L52	2	123456789.125 nil
+L53	7	nil nan nil 2 5 9007199254740992 -4e-07
+L55	2	1975308626.5 1975308630.5
+L57	2	8 {"y"=-1975307626,1="10"}
+L58	4	1975308635.5 1975308635.5 1975308637.5 1975308635.5
+L59	1	1975308635.5
+L55	2	1975308636 1975308640
+L57	2	8 {"y"=-1975307635.5,1="10"}
+L58	4	1975308645 1975308645 1975308647 1975308645
+L59	1	1975308645
+L55	2	1975308645.5 1975308649.5
+L57	2	8 {"y"=-1975307645,1="10"}
+L58	4	1975308654.5 1975308654.5 1975308656.5 1975308654.5
+L59	1	1975308654.5
+L55	2	1975308655 1975308659
+L57	2	8 {"y"=-1975307654.5,1="10"}
+L58	4	1975308664 1975308664 1975308666 1975308664
+L59	1	1975308664
+L55	2	1975308664.5 1975308668.5
+L57	2	8 {"y"=-1975307664,1="10"}
+L58	4	1975308673.5 1975308673.5 1975308675.5 1975308673.5
+L59	1	1975308673.5
+L60	4	"false" "[[" 0 1975308673.5
+L61	1	1975308673.5
+L62	2	"fake1.5" 2
+L63	3	"ABC" 2 1
+Lx	1	20
+Ly	1	1
+Ly	1	2
+L64	2	"mine" 1
+L65	32	4 2 3 3 3 0 -3 9 true true true true false false -inf true -4 2 -2 1.5 -3 nan 9007199254740992 0.30000000000000004 inf -inf 0.3333333333333333 33.333333333333336 nan nan inf nan
+L67	3	nil nil 0
+L71	4	true nil true "{braces}"
+L72	4	nan nan nan -9
+L73	17	false "plain" false 5 false "prog:?: attempt to index nil with 'field'" false "prog:?: attempt to perform arithmetic (add) on number and table" true 0.5 false "handled: prog:?: x" true false "nested" false nil
+L74	2	-1 1
+L74	2	0.30000000000000004 2
+L77	2	4294967296 -1e-07
+L78	3	4294967296 true "[["
+L79	5	false "6" {"1abc"=9007199254740992,"x"=-inf} true 4294967296
+L80	32	1 0 0.25 1 1 0 -0.5 0.25 true true true true false false -inf true -4 2 -2 1.5 -3 nan 9007199254740992 0.30000000000000004 inf -inf 0.3333333333333333 33.333333333333336 nan nan inf nan
+L81	4	0 nan 0 -6
+L87	0	
+L88	2	2 2
+L91	2	0 -inf
+== Returned
