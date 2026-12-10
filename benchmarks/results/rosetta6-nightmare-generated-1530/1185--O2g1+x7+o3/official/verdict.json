@@ -1,0 +1,29 @@
+{
+  "generator": "typed-v3-nasty",
+  "cases": 1,
+  "profiles": [
+    "O2g1+x7+o3"
+  ],
+  "totals": {
+    "luvex": {
+      "pass": 1
+    }
+  },
+  "by_profile": {},
+  "failures": {},
+  "quality": {
+    "round_trips": 1,
+    "by_decompiler": {
+      "luvex": {
+        "round_trips": 1,
+        "similarity": 0.0028856242352048866,
+        "size": 0.3221645996106613,
+        "locals": 6.844086021505376,
+        "nesting": -1.0,
+        "endless": 0,
+        "cpu_ms_median": 25977.864,
+        "cpu_ms_total": 25977.864
+      }
+    }
+  }
+}
