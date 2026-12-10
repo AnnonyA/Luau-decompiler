@@ -1,0 +1,45 @@
+{
+  "sha": "388b7a3d3b5d91e4eb2a62c61105381cfc373107f90cc06d978ec79f19b7663d",
+  "version": 14,
+  "typesVersion": 3,
+  "prototypeCount": 31,
+  "frames": [
+    {
+      "id": 9,
+      "words": 744231,
+      "ops": 500522,
+      "aux": 243709,
+      "constants": 216526,
+      "nop": 0,
+      "selfMove": 0,
+      "nextJump": 0,
+      "withoutEvenAllThree": 500522,
+      "packets": {
+        "SETLIST B=* C=4": 18365,
+        "SETLIST B=* C=5": 7197,
+        "SETLIST B=* C=17": 1595,
+        "CALL B=2 C=2": 255,
+        "CALL B=3 C=2": 255,
+        "SETLIST B=* C=10": 2,
+        "SETLIST B=* C=9": 3,
+        "SETLIST B=* C=6": 1,
+        "RETURN B=2 C=0": 1
+      },
+      "opcodeCounts": {
+        "LOADKX": 190978,
+        "MINUS": 77196,
+        "ADD": 50750,
+        "SUB": 50396,
+        "MOD": 40551,
+        "LOADK": 35492,
+        "SETLIST": 27163,
+        "NEWTABLE": 25568,
+        "GETTABLE": 1785,
+        "CALL": 510,
+        "LOADB": 131,
+        "DIV": 1,
+        "RETURN": 1
+      }
+    }
+  ]
+}
