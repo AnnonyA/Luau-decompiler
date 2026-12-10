@@ -1,0 +1,303 @@
+{
+  "full_official_run": 48222859033,
+  "official_engine": "b7f2c4f4e4939221ada22e227780e1776b082252",
+  "section": "Gauntlet",
+  "comparison_scope": "stock one-profile serial captures; historical comparison engines vary, not one measured integration score",
+  "timeout_rows_in_official": 49,
+  "matched_counts": {
+    "pass / pass": 20,
+    "mismatch / mismatch": 3
+  },
+  "matched": [
+    {
+      "case": "nasty22362",
+      "profile": "O2g1+x7+o3",
+      "sha256": "99cdc3b193222335883790469b30197d96c4646f79a1988bcd7044f844468641",
+      "official_engine_serial_result": "pass",
+      "comparison_serial_result": "pass",
+      "comparison_engine": "404ce4eb53ad13dc142babb16f4e651ae64c20c8"
+    },
+    {
+      "case": "nasty22366",
+      "profile": "O0g1+x7+o1",
+      "sha256": "33fc51651d719505754ffd4c8e41c4278d8cd342bf0f3ddabfb7a51b1db4045e",
+      "official_engine_serial_result": "pass",
+      "comparison_serial_result": "pass",
+      "comparison_engine": "c4871599a15120dab3bee28e2ae6b562df2ee194"
+    },
+    {
+      "case": "nasty22744",
+      "profile": "O1g2+x6+o3",
+      "sha256": "46dc5267f15c22be3591986dac97adf11b39b2191a72a6d85cc1b43a301e825d",
+      "official_engine_serial_result": "pass",
+      "comparison_serial_result": "pass",
+      "comparison_engine": "404ce4eb53ad13dc142babb16f4e651ae64c20c8"
+    },
+    {
+      "case": "nasty23248",
+      "profile": "O0g1+x7+o1",
+      "sha256": "a8473d8559423700dbe6559c5056604908a25dd42e7b876a1d8046565088568f",
+      "official_engine_serial_result": "pass",
+      "comparison_serial_result": "pass",
+      "comparison_engine": "c4871599a15120dab3bee28e2ae6b562df2ee194"
+    },
+    {
+      "case": "nasty23248",
+      "profile": "O2g1+x7+o3",
+      "sha256": "3f0628f881f4a0e96374a5f250834a23edfa2c4d72b5addfbc4c1b16aa24cfef",
+      "official_engine_serial_result": "pass",
+      "comparison_serial_result": "pass",
+      "comparison_engine": "404ce4eb53ad13dc142babb16f4e651ae64c20c8"
+    },
+    {
+      "case": "nasty23359",
+      "profile": "O2g1+x7+o3",
+      "sha256": "419115943ea9c5dccace15e53daae9de7c74d573a82997e8e1fc256cc80a46e4",
+      "official_engine_serial_result": "pass",
+      "comparison_serial_result": "pass",
+      "comparison_engine": "404ce4eb53ad13dc142babb16f4e651ae64c20c8"
+    },
+    {
+      "case": "nasty23851",
+      "profile": "O1g2+x6+o3",
+      "sha256": "35aeb68d83249db230dbba332d255d02627fd0aa0a132483fa9461128039279c",
+      "official_engine_serial_result": "pass",
+      "comparison_serial_result": "pass",
+      "comparison_engine": "404ce4eb53ad13dc142babb16f4e651ae64c20c8"
+    },
+    {
+      "case": "nasty25115",
+      "profile": "O0g1+x7+o1",
+      "sha256": "cc57310351910218558342f5b477004d6e6328e0331db23868726641168a6977",
+      "official_engine_serial_result": "mismatch",
+      "comparison_serial_result": "mismatch",
+      "comparison_engine": "c4871599a15120dab3bee28e2ae6b562df2ee194"
+    },
+    {
+      "case": "nasty25115",
+      "profile": "O1g2+x6+o3",
+      "sha256": "15ed95f89e8386971578f1631ea614087619a34ef30469cd05ac7b760b232795",
+      "official_engine_serial_result": "pass",
+      "comparison_serial_result": "pass",
+      "comparison_engine": "67480fdf92142257d4bd397a6786cb0b09ca4947"
+    },
+    {
+      "case": "nasty25245",
+      "profile": "O2g1+x7+o3",
+      "sha256": "a77c1157da1b9d17cfe1201ba6e5d2ec2019df1bb54acc10c168c5e418c33a50",
+      "official_engine_serial_result": "pass",
+      "comparison_serial_result": "pass",
+      "comparison_engine": "404ce4eb53ad13dc142babb16f4e651ae64c20c8"
+    },
+    {
+      "case": "nasty25320",
+      "profile": "O0g1+x7+o1",
+      "sha256": "4df6594682b3d1e31ec7b57600e19bbeb759d8c78b75a641de3bbe5339cfb85f",
+      "official_engine_serial_result": "pass",
+      "comparison_serial_result": "pass",
+      "comparison_engine": "c4871599a15120dab3bee28e2ae6b562df2ee194"
+    },
+    {
+      "case": "nasty25398",
+      "profile": "O0g1+x7+o1",
+      "sha256": "6b678ea6d0dbfdaa4457e5a09c11535f5c2ba4b0d90cde0f658ad1982ab6b800",
+      "official_engine_serial_result": "pass",
+      "comparison_serial_result": "pass",
+      "comparison_engine": "c4871599a15120dab3bee28e2ae6b562df2ee194"
+    },
+    {
+      "case": "nasty25398",
+      "profile": "O2g1+x7+o3",
+      "sha256": "a842da51fb14275760883b971ad110e0545ed1a1a4370893120e8f3374184b44",
+      "official_engine_serial_result": "mismatch",
+      "comparison_serial_result": "mismatch",
+      "comparison_engine": "67480fdf92142257d4bd397a6786cb0b09ca4947"
+    },
+    {
+      "case": "nasty25628",
+      "profile": "O0g1+x7+o1",
+      "sha256": "5a94003cff1bce06d77e8c9f8c2f7e8782e86d6a680e03292284a6c5dd0a0a21",
+      "official_engine_serial_result": "pass",
+      "comparison_serial_result": "pass",
+      "comparison_engine": "c4871599a15120dab3bee28e2ae6b562df2ee194"
+    },
+    {
+      "case": "nasty25639",
+      "profile": "O0g1+x7+o1",
+      "sha256": "e32fc5b3f27d8a5043466648853dd765a4a878f88cb886c5ae9b907e25af7a2d",
+      "official_engine_serial_result": "mismatch",
+      "comparison_serial_result": "mismatch",
+      "comparison_engine": "e2cb00474bf04743dd2e8495117249494d7f6727"
+    },
+    {
+      "case": "nasty25788",
+      "profile": "O0g1+x7+o1",
+      "sha256": "9318ec63fa4e7070bc564badd47f0eecd27ac4d5faaa56c779f48618e51b58c8",
+      "official_engine_serial_result": "pass",
+      "comparison_serial_result": "pass",
+      "comparison_engine": "e2cb00474bf04743dd2e8495117249494d7f6727"
+    },
+    {
+      "case": "nasty25860",
+      "profile": "O2g1+x7+o3",
+      "sha256": "5e1fb0421a7d66a99bb33acdc5b902bda0e71a6c1a7584484534b6de2607e919",
+      "official_engine_serial_result": "pass",
+      "comparison_serial_result": "pass",
+      "comparison_engine": "67480fdf92142257d4bd397a6786cb0b09ca4947"
+    },
+    {
+      "case": "nasty25879",
+      "profile": "O1g2+x6+o3",
+      "sha256": "f595a38c70c8194c82df01b3c46326396e374cbc42bdcf7c77ff414450813a5b",
+      "official_engine_serial_result": "pass",
+      "comparison_serial_result": "pass",
+      "comparison_engine": "67480fdf92142257d4bd397a6786cb0b09ca4947"
+    },
+    {
+      "case": "nasty25940",
+      "profile": "O0g1+x7+o1",
+      "sha256": "e90ae207ad8d82d2a3c2e769a4e24938a4504faf75fd19b2696c46f58a65118e",
+      "official_engine_serial_result": "pass",
+      "comparison_serial_result": "pass",
+      "comparison_engine": "e2cb00474bf04743dd2e8495117249494d7f6727"
+    },
+    {
+      "case": "nasty25940",
+      "profile": "O2g1+x7+o3",
+      "sha256": "f62c8b41fa5613fe8a98198f2ee6f02b38446f58e6451630b1f72c65c5ecddb4",
+      "official_engine_serial_result": "pass",
+      "comparison_serial_result": "pass",
+      "comparison_engine": "67480fdf92142257d4bd397a6786cb0b09ca4947"
+    },
+    {
+      "case": "seed20281",
+      "profile": "O0g1+x7+o1",
+      "sha256": "b58c922c50f0fe778c4f70cc4f98aee50c3647dc2b339fabd89cde6ed780c262",
+      "official_engine_serial_result": "pass",
+      "comparison_serial_result": "pass",
+      "comparison_engine": "c4871599a15120dab3bee28e2ae6b562df2ee194"
+    },
+    {
+      "case": "seed20281",
+      "profile": "O0g2+x6+o2",
+      "sha256": "314a5ff271c543dfd1379ad9fc98ee1370833ee9fd5ae5a7fe2601c07a838c30",
+      "official_engine_serial_result": "pass",
+      "comparison_serial_result": "pass",
+      "comparison_engine": "c4871599a15120dab3bee28e2ae6b562df2ee194"
+    },
+    {
+      "case": "seed21830",
+      "profile": "O2g1+x7+o3",
+      "sha256": "79029b7d6ab37d83d9fa07d407f8ed957fca5a3a628d15650fe864609d58788e",
+      "official_engine_serial_result": "pass",
+      "comparison_serial_result": "pass",
+      "comparison_engine": "67480fdf92142257d4bd397a6786cb0b09ca4947"
+    }
+  ],
+  "not_in_this_paired_inventory": [
+    {
+      "case": "nasty22362",
+      "profile": "O1g2+x6+o3"
+    },
+    {
+      "case": "nasty22366",
+      "profile": "O1g2+x6+o3"
+    },
+    {
+      "case": "nasty22366",
+      "profile": "O2g1+x7+o3"
+    },
+    {
+      "case": "nasty22744",
+      "profile": "O2g1+x7+o3"
+    },
+    {
+      "case": "nasty23248",
+      "profile": "O1g2+x6+o3"
+    },
+    {
+      "case": "nasty23359",
+      "profile": "O1g2+x6+o3"
+    },
+    {
+      "case": "nasty23851",
+      "profile": "O2g1+x7+o3"
+    },
+    {
+      "case": "nasty25115",
+      "profile": "O2g1+x7+o3"
+    },
+    {
+      "case": "nasty25245",
+      "profile": "O1g2+x6+o3"
+    },
+    {
+      "case": "nasty25339",
+      "profile": "O0g1+x7+o1"
+    },
+    {
+      "case": "nasty25339",
+      "profile": "O1g2+x6+o3"
+    },
+    {
+      "case": "nasty25339",
+      "profile": "O2g1+x7+o3"
+    },
+    {
+      "case": "nasty25398",
+      "profile": "O1g2+x6+o3"
+    },
+    {
+      "case": "nasty25429",
+      "profile": "O1g2+x6+o3"
+    },
+    {
+      "case": "nasty25429",
+      "profile": "O2g1+x7+o3"
+    },
+    {
+      "case": "nasty25628",
+      "profile": "O1g2+x6+o3"
+    },
+    {
+      "case": "nasty25628",
+      "profile": "O2g1+x7+o3"
+    },
+    {
+      "case": "nasty25674",
+      "profile": "O0g1+x7+o1"
+    },
+    {
+      "case": "nasty25674",
+      "profile": "O1g2+x6+o3"
+    },
+    {
+      "case": "nasty25674",
+      "profile": "O2g1+x7+o3"
+    },
+    {
+      "case": "nasty25788",
+      "profile": "O1g2+x6+o3"
+    },
+    {
+      "case": "nasty25788",
+      "profile": "O2g1+x7+o3"
+    },
+    {
+      "case": "nasty25860",
+      "profile": "O1g2+x6+o3"
+    },
+    {
+      "case": "nasty25879",
+      "profile": "O2g1+x7+o3"
+    },
+    {
+      "case": "nasty25940",
+      "profile": "O1g2+x6+o3"
+    },
+    {
+      "case": "seed21830",
+      "profile": "O1g2+x6+o3"
+    }
+  ]
+}
