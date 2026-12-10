@@ -1,0 +1,18 @@
+# Rosetta 6 Nightmare: next six Cases serial pairs
+
+All six O0g2+x6+o2 cases pass on both engines, b7f2c4f4e4939221ada22e227780e1776b082252 and dd982b2b43208515c9262e3c8ff825b6b238aa72. Runner stock cfbdabca80a74b7742aa39bd62483c5b6075c5ac, serial. Byte multisets compared directly before hashing; each line includes multiplicity. Not a full tier score.
+
+```
+nested_inlining
+6d9866bddeb0867d210d39608c28570057a054f8035e18cdd207f504afda806a 1
+operators
+a0d73abfabb52430fbe12ce8eaf8bfe7096d7db6cb3b37284fb4d6957f759ad9 1
+pathfinding
+639ca113b055fefd0a2387f665f75eaca5c8314e20ef959c36721011435bc283 1
+register_pressure
+f22b2a254df6fac2dd1394d2f37cdbee7d522862ad11c1402173df911ae50685 1
+roblox_cframe
+f17c8d38bae288ee24e5699a87c59214364188b3243953071ed375bb7ceb5b00 1
+roblox_input
+33d4a0026c2ee9a25ec8852f993bf9180894da4257d493780dfbc4379a350195 1
+```
