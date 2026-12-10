@@ -1,0 +1,151 @@
+L1	2	"fake1.5" 2
+L2	3	"ABC" 2 1
+Lx	1	20
+Ly	1	1
+Ly	1	2
+L3	2	"mine" 1
+L4	8	"k,v,a,b,b2,a2,x,y,l,r,m,p,z,c1,c2,ck,cv,s1,s2,s3" 2 1 7 2 true "abc" {"count"=1,"key"=1,"x"=2,"y"=1}
+L5	5	"a!" "zz!" nil 0.5 "one"
+L6	3	"hi child" true true
+L7	3	nil nil 0
+L8	1	true
+L9	3	nil nil 0
+L10	0	
+L11	6	nil {""=-1,"1abc"=65536,-1="]]b"} 0 0 {"_hidden"="","nil"=10000000000} {1=inf,2=1.6265765616977856,3=9007199254740992,4=-9}
+L12	1	{1=2,2=6}
+L13	1	"10,two words,x,y"
+L14	2	{1=6,2=2} {1=12,2=4}
+L15	5	4 4 1 nil nil
+L16	3	1 1 3
+L17	5	1 {1=1,2=2,3=3} {1=1,2=9} "b" "c"
+L18	3	0 0 {"n"=0}
+L20	2	-997 -987
+L20	2	-997 -987
+L20	2	-997 -987
+L22	2	8 8.5
+L24	2	"" "tab	here"
+L25	6	"tab	here" {1=-8.1,2=0.5,3=-0.025075225677031094,4=4.3180842775472223e-78} "tab	here" 0.5 nil 8.5
+L26	8	10 12 false true false true 7 -12
+L27	8	nil "b0" "b0" nil nil "b2" nil nil
+L28	4	true 15432098.640625 "  SPACED    spaced  " "v=falsev=3.5"
+L29	4	6.5 6.5 8.5 6.5
+L30	1	6.5
+L31	4	-13 true "ends{x}2-3.5|9.0072e+15" false
+L34	4	7.5 16.5 18.5 13.5
+L35	1	13.5
+L39	4	6 "s" 13.5 true
+L40	1	2
+L41	4	3 3 5.5 3
+L42	5	"a!" "zz!" nil 0 "one"
+L43	3	"hi child" true true
+L44	5	"a!" "zz!" nil 1 "one"
+L45	3	"hi child" true true
+L46	4	false 7.5 "back\\slashback\\slashback\\slash" 4
+L49	2	5 8
+L53	2	nil -7
+L54	3	1 "é" nil
+L55	4	"]]" 2 93 93
+Ls	3	"[[a]]b" true "\"[[\"| 3.14|ab  |ff"
+Lt	5	"abcabc" "A]]B" nil 4 "{a]]b}"
+L56	8	"b1" "b6" "b6" "b2" nil "b2" "b2" "b2"
+L58	1	nan
+L58	1	nan
+L58	1	nan
+L60	4	nan nan "  spaced  nan  spaced  nan" nan
+L61	2	1 1
+L58	1	nan
+L58	1	nan
+L58	1	nan
+L60	4	inf inf "  spaced  3.141592653589793  spaced  3.141592653589793" inf
+L61	2	1 1
+L63	4	24 54 56 44
+L64	1	44
+L65	0	
+L67	5	4 "long\
+string0x1F" false 44 4
+L68	5	"a!" "zz!" nil -0.5 "one"
+L69	3	"hi child" true true
+L70	8	"single" 6 115 105 110 103 108 101
+Ls	3	"a{braces}" true "\"a\"| 3.14|ab  |ff"
+Lt	5	"abcabc" "{BRACES}" nil 7 "{{braces}}"
+L71	0	
+L72	3	{1.5=false} "true" 10000000000
+L73	4	"tab	here  spaced  tab	here  spaced  " "%d%%" {"name"=nan,1.5=-0.30000000000000004} nil
+L73	4	"tab	here  spaced  tab	here  spaced  " "%d%%" {"name"=nan,1.5=-0.30000000000000004} nil
+L77	6	4 3.5 "tab	here  spaced  tab	here  spaced  " {1.5=false} 3.141592653589793 {"name"=nan,1.5=-0.30000000000000004}
+L78	8	"k,v,a,b,b2,a2,x,y,l,r,m,p,z,c1,c2,ck,cv,s1,s2,s3" 2 1 7 2 true "abc" {"count"=1,"key"=1,"x"=2,"y"=1}
+L79	1	-0.5
+L80	4	0.5 0.5 7 0.5
+L81	0	
+L82	4	1.5 -8.5 -4.5 -4.5
+L83	1	-4.5
+L87	1	-4.5
+L88	2	"fake1.5" 2
+L89	3	"ABC" 2 1
+Lx	1	20
+Ly	1	1
+Ly	1	2
+L90	2	"mine" 1
+L91	9	"then" 1 false true 1 nil false true nil
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L94	3	nil nil 0
+L96	5	2e-323 {} 3.141592653589793 4 ""
+== Returned
