@@ -1,0 +1,362 @@
+{
+  "time_ms": 21686.75,
+  "total_samples": 23928,
+  "self": [
+    {
+      "name": "constantsAt",
+      "file": "dist/decode/NormalizeControlFlow.js",
+      "line": 6129,
+      "ms": 1832.32
+    },
+    {
+      "name": "(garbage collector)",
+      "file": "",
+      "line": 0,
+      "ms": 1805.98
+    },
+    {
+      "name": "walk",
+      "file": "dist/analysis/Bindings.js",
+      "line": 136,
+      "ms": 1605.68
+    },
+    {
+      "name": "expr",
+      "file": "dist/analysis/Bindings.js",
+      "line": 59,
+      "ms": 1543.2
+    },
+    {
+      "name": "reference",
+      "file": "dist/analysis/Bindings.js",
+      "line": 16,
+      "ms": 1403.72
+    },
+    {
+      "name": "copy",
+      "file": "dist/ast/Ast.js",
+      "line": 18,
+      "ms": 907.28
+    },
+    {
+      "name": "expressions",
+      "file": "dist/analysis/Bindings.js",
+      "line": 124,
+      "ms": 557.54
+    },
+    {
+      "name": "definitionUseInfo",
+      "file": "dist/reconstruct/Reconstructor.js",
+      "line": 7334,
+      "ms": 507.64
+    },
+    {
+      "name": "setPhiName",
+      "file": "dist/reconstruct/Reconstructor.js",
+      "line": 3370,
+      "ms": 458.24
+    },
+    {
+      "name": "index",
+      "file": "dist/reconstruct/LocalLifetimes.js",
+      "line": 827,
+      "ms": 338.06
+    },
+    {
+      "name": "nested",
+      "file": "dist/analysis/Bindings.js",
+      "line": 52,
+      "ms": 324.52
+    },
+    {
+      "name": "rebuildStatementExpressions",
+      "file": "dist/ast/AstWalk.js",
+      "line": 135,
+      "ms": 307.32
+    },
+    {
+      "name": "normalizePrototype",
+      "file": "dist/decode/NormalizeControlFlow.js",
+      "line": 6554,
+      "ms": 271.72
+    },
+    {
+      "name": "dependsOnLoopPhi",
+      "file": "dist/reconstruct/Reconstructor.js",
+      "line": 7496,
+      "ms": 256.6
+    },
+    {
+      "name": "finalizeReturnExpressions",
+      "file": "dist/ast/AstCleanup.js",
+      "line": 44,
+      "ms": 224.69
+    },
+    {
+      "name": "scratchBindings",
+      "file": "dist/reconstruct/NameInference.js",
+      "line": 347,
+      "ms": 218.16
+    },
+    {
+      "name": "tryIf",
+      "file": "dist/reconstruct/Reconstructor.js",
+      "line": 2526,
+      "ms": 205.99
+    },
+    {
+      "name": "replaceReferences",
+      "file": "dist/analysis/Bindings.js",
+      "line": 237,
+      "ms": 205.05
+    },
+    {
+      "name": "decompile",
+      "file": "dist/decompile.js",
+      "line": 160,
+      "ms": 197.62
+    },
+    {
+      "name": "mapChildExpressions",
+      "file": "dist/ast/AstWalk.js",
+      "line": 5,
+      "ms": 192.13
+    },
+    {
+      "name": "nodesBelow",
+      "file": "dist/ast/LoopResultDefaults.js",
+      "line": 50,
+      "ms": 179.84
+    },
+    {
+      "name": "visit",
+      "file": "dist/reconstruct/FunctionEvidence.js",
+      "line": 69,
+      "ms": 177.54
+    },
+    {
+      "name": "restoreValueIf",
+      "file": "dist/reconstruct/Reconstructor.js",
+      "line": 3914,
+      "ms": 167.93
+    },
+    {
+      "name": "snapshotRegisterAliases",
+      "file": "dist/reconstruct/Reconstructor.js",
+      "line": 6645,
+      "ms": 165.63
+    }
+  ],
+  "inclusive": [
+    {
+      "name": "(root)",
+      "file": "",
+      "line": 0,
+      "ms": 21686.75
+    },
+    {
+      "name": "run",
+      "file": "node:internal/modules/esm/module_job",
+      "line": 550,
+      "ms": 19639.81
+    },
+    {
+      "name": "evaluate",
+      "file": "",
+      "line": 0,
+      "ms": 19639.81
+    },
+    {
+      "name": "<anonymous>",
+      "file": "dist/cli.js",
+      "line": 1,
+      "ms": 19635.85
+    },
+    {
+      "name": "decompile",
+      "file": "dist/decompile.js",
+      "line": 160,
+      "ms": 19591.26
+    },
+    {
+      "name": "analyzeBindings",
+      "file": "dist/analysis/Bindings.js",
+      "line": 6,
+      "ms": 5537.28
+    },
+    {
+      "name": "walk",
+      "file": "dist/analysis/Bindings.js",
+      "line": 136,
+      "ms": 5530.64
+    },
+    {
+      "name": "nested",
+      "file": "dist/analysis/Bindings.js",
+      "line": 52,
+      "ms": 5487.53
+    },
+    {
+      "name": "cleanupAst",
+      "file": "dist/ast/AstCleanup.js",
+      "line": 13,
+      "ms": 4406.02
+    },
+    {
+      "name": "expr",
+      "file": "dist/analysis/Bindings.js",
+      "line": 59,
+      "ms": 4302.16
+    },
+    {
+      "name": "expressions",
+      "file": "dist/analysis/Bindings.js",
+      "line": 124,
+      "ms": 4152.4
+    },
+    {
+      "name": "reconstructFunction",
+      "file": "dist/reconstruct/Reconstructor.js",
+      "line": 258,
+      "ms": 3553.77
+    },
+    {
+      "name": "buildFunction",
+      "file": "dist/reconstruct/Reconstructor.js",
+      "line": 331,
+      "ms": 3537.69
+    },
+    {
+      "name": "emitRange",
+      "file": "dist/reconstruct/Reconstructor.js",
+      "line": 866,
+      "ms": 3534.44
+    },
+    {
+      "name": "build",
+      "file": "dist/reconstruct/Reconstructor.js",
+      "line": 821,
+      "ms": 3534.44
+    },
+    {
+      "name": "emitStraight",
+      "file": "dist/reconstruct/Reconstructor.js",
+      "line": 5100,
+      "ms": 3531.28
+    },
+    {
+      "name": "emitClosure",
+      "file": "dist/reconstruct/Reconstructor.js",
+      "line": 5759,
+      "ms": 3530.19
+    },
+    {
+      "name": "interpret",
+      "file": "dist/reconstruct/Reconstructor.js",
+      "line": 5178,
+      "ms": 3530.19
+    },
+    {
+      "name": "tryIf",
+      "file": "dist/reconstruct/Reconstructor.js",
+      "line": 2526,
+      "ms": 3482.81
+    },
+    {
+      "name": "emitLoop",
+      "file": "dist/reconstruct/Reconstructor.js",
+      "line": 1176,
+      "ms": 3237.98
+    },
+    {
+      "name": "emitStructuredLoop",
+      "file": "dist/reconstruct/Reconstructor.js",
+      "line": 1338,
+      "ms": 3232.82
+    },
+    {
+      "name": "emitLoopStatements",
+      "file": "dist/reconstruct/Reconstructor.js",
+      "line": 1430,
+      "ms": 3232.51
+    },
+    {
+      "name": "emitLoopBody",
+      "file": "dist/reconstruct/Reconstructor.js",
+      "line": 1925,
+      "ms": 3217.4
+    },
+    {
+      "name": "normalizeControlFlow",
+      "file": "dist/decode/NormalizeControlFlow.js",
+      "line": 70,
+      "ms": 2755.66
+    }
+  ],
+  "self_by_module_ms": [
+    [
+      "dist/analysis/Bindings.js",
+      5791.13
+    ],
+    [
+      "dist/reconstruct/Reconstructor.js",
+      3240.59
+    ],
+    [
+      "dist/decode/NormalizeControlFlow.js",
+      2582.32
+    ],
+    [
+      "dist/reconstruct/NameInference.js",
+      1151.37
+    ],
+    [
+      "dist/ast/AstWalk.js",
+      1137.57
+    ],
+    [
+      "dist/ast/Ast.js",
+      908.37
+    ],
+    [
+      "dist/reconstruct/LocalLifetimes.js",
+      683.29
+    ],
+    [
+      "dist/ast/AstCleanup.js",
+      487.45
+    ],
+    [
+      "dist/reconstruct/FunctionEvidence.js",
+      275.53
+    ],
+    [
+      "dist/ast/LoopResultDefaults.js",
+      269.77
+    ],
+    [
+      "dist/print/LuauPrinter.js",
+      200.71
+    ],
+    [
+      "dist/decompile.js",
+      198.73
+    ],
+    [
+      "dist/ast/TempFolding.js",
+      177.61
+    ],
+    [
+      "dist/ast/StructureRefinement.js",
+      134.29
+    ],
+    [
+      "dist/reconstruct/InterpolationParameterNames.js",
+      110.34
+    ],
+    [
+      "dist/reconstruct/PromiseRoleNames.js",
+      103.81
+    ]
+  ]
+}
