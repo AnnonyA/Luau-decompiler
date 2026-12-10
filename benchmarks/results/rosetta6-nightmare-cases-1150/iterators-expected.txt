@@ -1,0 +1,31 @@
+range	1	1
+range	2	4
+range	3	9
+evens	1	a
+evens	3	c
+evens	5	e
+next	1	10
+next	2	20
+next	3	30
+ipairs	1	1
+ipairs	2	2
+float	1
+float	1.5
+float	2
+down	3
+down	2
+down	1
+float start	1
+float start	2
+float start	3
+bounded	1
+bounded	2
+bounded	3
+bound calls	3
+copy	1	10
+copy	2	20
+copy	3	30
+collatz	111
+after repeat	110
+11 22 31 33 42 44
+== Returned
