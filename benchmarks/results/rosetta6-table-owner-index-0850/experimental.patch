@@ -1,0 +1,78 @@
+--- gauntlet-lazy-tables/src/reconstruct/NameInference.ts	2026-12-09 06:56:57.000000000 -0300
++++ gauntlet-table-owner-index/src/reconstruct/NameInference.ts	2026-12-10 05:50:05.055798647 -0300
+@@ -893,6 +893,29 @@
+   return mapNestedFunctionBlocks(statement, inlineOwnedTables);
+ }
+ 
++/** Only identifiers in the values of candidate initializers can enter the
++ * owner lookups. An incremental replacement moves an existing initializer;
++ * even a new table at a former alias root only contains existing leaves.
++ * Rescan if the outer loop installs a new tree after a general replacement. */
++function tableOwnerQueries(statements: Statement[]): Set<Expression> | undefined {
++  const queries = new Set<Expression>();
++  const seen = new Set<Expression>();
++  let remaining = 100_000;
++  const visit = (value: Expression, depth = 0): boolean => {
++    if (--remaining < 0 || depth > 128) return false;
++    if (value.kind === "identifier") queries.add(value);
++    if (value.kind !== "table" || seen.has(value)) return true;
++    seen.add(value);
++    return value.fields.every(field => visit(field.value, depth + 1));
++  };
++  for (const statement of statements) {
++    if (statement.kind === "local" && statement.names.length === 1 &&
++        statement.values.length === 1 && statement.values[0]?.kind === "table" &&
++        !visit(statement.values[0])) return undefined;
++  }
++  return queries;
++}
++
+ function inlineStatements(statements: Statement[]): Statement[] {
+   // Nested blocks have already been processed separately. This pass can
+   // only inline a constructor declared as a single local in this block.
+@@ -903,12 +926,15 @@
+   let budget=100_000;
+   for (;;) {
+     const {bindings}=analyzeBindings(body);
++    const queries = tableOwnerQueries(body.statements);
+     const owners=new Map<Expression,(typeof bindings)[number]>();
+     const positions=new Map<Statement,number>();
+     for(let i=0;i<body.statements.length;i++)positions.set(body.statements[i]!,i);
+     const shadows=new Map<string,number[]>();
+     for(const binding of bindings) {
+-      for(const ref of binding.reads)owners.set(ref.node,binding);
++      for (const ref of binding.reads) {
++        if (!queries || queries.has(ref.node)) owners.set(ref.node, binding);
++      }
+       const position=positions.get(binding.declaration as Statement);
+       if(binding.scope!==body || position===undefined)continue;
+       const list=shadows.get(binding.name) ?? [];
+--- gauntlet-lazy-tables/tests/owned-table-sequence.test.ts	2026-12-09 06:56:57.000000000 -0300
++++ gauntlet-table-owner-index/tests/owned-table-sequence.test.ts	2026-12-10 05:50:05.057805019 -0300
+@@ -45,3 +45,26 @@
+   expect(output[1]).toMatchObject({kind:'local',values:[table(ident('label'))]});
+   expect(output[3]).toMatchObject({kind:'return',values:[{kind:'identifier'},table(lit(2)),{kind:'identifier'}]});
+ });
++
++it('keeps the owner of a nested leaf after inlining into an alias', () => {
++  const ast=chunk([
++    local('label',lit('first')), local('tmp1',table(table(ident('label')))),
++    local('tmp2',ident('tmp1')), answer(ident('tmp2'),ident('label')),
++  ]);
++  const before=structuredClone(ast);
++  const output=inferHumanNames(ast,options('label','tmp1','tmp2')).body.statements;
++  expect(ast).toEqual(before);
++  expect(output).toEqual([local('label',lit('first')),answer(table(table(ident('label'))),ident('label'))]);
++});
++
++it('does not inline a nested field reading a mutable local across an assignment', () => {
++  const ast=chunk([
++    local('label',lit('first')), local('tmp1',table(table(ident('label')))),
++    {kind:'assign',targets:[ident('label')],values:[lit('second')]},
++    answer(ident('tmp1'),ident('label')),
++  ]);
++  const output=inferHumanNames(ast,options('label','tmp1')).body.statements;
++  expect(output).toHaveLength(4);
++  expect(output[1]).toMatchObject({kind:'local',values:[table(table(ident('label')))]});
++  expect(output[3]).toMatchObject({kind:'return',values:[{kind:'identifier'},ident('label')]});
++});
