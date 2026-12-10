@@ -1,0 +1,96 @@
+L1	5	4 4 1 nil nil
+L2	3	1 1 3
+L3	5	1 {1=1,2=2,3=3} {1=1,2=9} "b" "c"
+L4	3	0 0 {"n"=0}
+L5	9	4 6 5.5 false true false true 18 -6
+L6	3	5 6 14
+L7	4	11 12 31 3
+L12	3	false 1000 nil
+L16	2	"" 0
+L17	7	-2 0 true false "table: 0x#1&s" 0 7
+L18	2	"fake1.5" 2
+L19	3	"ABC" 2 1
+Lx	1	20
+Ly	1	1
+Ly	1	2
+L20	2	"mine" 1
+L21	32	9007209254740992 -9007189254740992 9.007199254740992e+25 0.0000011102230246251565 0 10000000000 -10000000000 100000000000000000000 false false true true false false -inf true -4 2 -2 1.5 -3 nan 9007199254740992 0.30000000000000004 inf -inf 0.3333333333333333 33.333333333333336 nan nan inf nan
+L22	0	
+L22	0	
+L22	0	
+L22	0	
+L22	0	
+L22	0	
+L22	0	
+L22	0	
+L25	2	2 true
+L26	1	8
+L27	4	5 5 4 5
+L28	9	"then" true true false 0 1 false false nil
+L29	5	"a!" "zz!" nil 2 "one"
+L30	3	"hi child" true true
+L38	2	"v=nilv=65536|4hello😀1000" 1000
+L39	9	nil true false true nil nil true true nil
+L40	9	1 3 false true true false "table: 0x#2&s" 7 -3
+L41	9	"elseif" false true false 1 false false true nil
+L44	1	0
+L45	2	13 23
+L44	1	0
+L45	2	13 23
+L44	1	0
+L45	2	13 23
+L44	1	0
+L45	2	13 23
+L44	1	0
+L45	2	13 23
+L48	4	12 33 29 24
+L49	1	24
+L50	3	nil nil 0
+L53	3	24 {1="a]]bback\\slash123456789.125",2="",3="%%d%%%d%",4="  spaced  \r	1002.5",5="AA255"} "s"
+L54	5	"a!" "zz!" nil -2 "one"
+L55	3	"hi child" true true
+L56	5	4 4 1 nil nil
+L57	3	1 1 3
+L58	5	1 {1=1,2=2,3=3} {1=1,2=9} "b" "c"
+L59	3	0 0 {"n"=0}
+L60	8	"k,v,a,b,b2,a2,x,y,l,r,m,p,z,c1,c2,ck,cv,s1,s2,s3" 2 1 7 2 true "abc" {"count"=1,"key"=1,"x"=2,"y"=1}
+L61	3	false inf true
+L62	2	inf inf
+L64	3	nil nil 0
+L65	0	
+L65	0	
+L66	3	nil nil 0
+L68	6	{1=-7,2=-0,3=4} 2 false nil inf true
+L69	9	"b0" "b1" "other" "other" "b0" "other" "other" "b0" "other"
+L70	3	1.5 2.5 3.5
+L71	4	11 12 31 3
+L72	5	"a!" "zz!" nil 4 "one"
+L73	3	"hi child" true true
+L74	2	false "00"
+L75	2	14 14
+L77	4	nil nil nil false
+L78	4	nil {""="\000nul"} -1 false
+L79	4	3 4.5 6.5 4
+L80	1	4
+L81	3	nil nil 0
+L82	2	"back\\slash3.141592653589793" -0.00005320143431066902
+L83	4	9007199254740992 false false "true"
+L84	6	0 {""="\000nul"} "  spaced  ��" "back\\slash3.141592653589793" "s" nil
+L85	2	"fake1.5" 2
+L86	3	"ABC" 2 1
+Lx	1	20
+Ly	1	1
+Ly	1	2
+L87	2	"mine" 1
+L88	2	"fake1.5" 2
+L89	3	"ABC" 2 1
+Lx	1	20
+Ly	1	1
+Ly	1	2
+L90	2	"mine" 1
+L94	2	-2.5 0.5
+L96	2	3 6
+L98	4	123456795.125 "endtrue{x}0.0001678466796875" 123456795.125 true
+L101	3	nil nil 0
+L102	4	false {} {1="true",2="false123456795.125"} 0.0024999999999995026
+== Returned
