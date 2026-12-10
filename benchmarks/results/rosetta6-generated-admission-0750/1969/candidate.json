@@ -1,0 +1,14 @@
+{
+  "generator": "typed-v3-nasty",
+  "cases": 1,
+  "profiles": [
+    "O0g2+x6+o2"
+  ],
+  "totals": {
+    "luvex": {
+      "refused": 1
+    }
+  },
+  "by_profile": {},
+  "failures": {}
+}

@@ -1,0 +1,10 @@
+{
+  "engines": {
+    "official": "b7f2c4f4e4939221ada22e227780e1776b082252",
+    "candidate": "404ce4eb53ad13dc142babb16f4e651ae64c20c8"
+  },
+  "profile": "O0g2+x6+o2",
+  "rosetta": "cfbdabca80a74b7742aa39bd62483c5b6075c5ac",
+  "official_run": 48222859033,
+  "scope": "stock refusal replay; independent framed width audit, no decompilation guard change"
+}
