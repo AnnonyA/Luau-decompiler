@@ -1,0 +1,130 @@
+{
+  "engine": "404ce4eb53ad13dc142babb16f4e651ae64c20c8",
+  "node": "24.22.3",
+  "scope": "one instrumented serial CLI run per fixed stock capture; nested timings may overlap",
+  "cases": [
+    {
+      "case": "nasty1227",
+      "profile": "O2g1+x7+o3",
+      "input_sha256": "8cfe4433f0c24030488c802832ba2b61d23199402afe422ae30cd5305a0724f6",
+      "normalized_output_sha256": "0d173ee09cc82b1f130f8c9c8c14588e2be93c3b37c2cd9a0e24b6aa9dbd5c6a",
+      "matches_uninstrumented_output": true,
+      "measurements": {
+        "analysis": {
+          "calls": 20,
+          "ms": 59.895173
+        },
+        "prefixFirst": {
+          "calls": 6,
+          "ms": 3.757405
+        },
+        "exclusive": {
+          "calls": 4,
+          "ms": 51.742768
+        },
+        "pathReplace": {
+          "calls": 4,
+          "ms": 0.578505
+        },
+        "replaceAll": {
+          "calls": 1,
+          "ms": 105.962141
+        },
+        "exclusiveInit": {
+          "calls": 1,
+          "ms": 0.091519
+        },
+        "indexedReplace": {
+          "calls": 4698,
+          "ms": 62.435062000000144
+        },
+        "total": {
+          "calls": 1,
+          "ms": 449.171372
+        }
+      }
+    },
+    {
+      "case": "nasty1185",
+      "profile": "O1g2+x6+o3",
+      "input_sha256": "1b6bf3a0febc5f299577ea566414b6e0c1d1c5072ea4f77899be1362719f1547",
+      "normalized_output_sha256": "b2ceb88955adef25a2a68ab1ff165d6923f9b9cfd6858a7c11218ee534b27aa3",
+      "matches_uninstrumented_output": true,
+      "measurements": {
+        "analysis": {
+          "calls": 22,
+          "ms": 87.06716399999999
+        },
+        "prefixFirst": {
+          "calls": 7,
+          "ms": 3.543853
+        },
+        "exclusive": {
+          "calls": 6,
+          "ms": 95.42848000000001
+        },
+        "pathReplace": {
+          "calls": 6,
+          "ms": 0.53616
+        },
+        "replaceAll": {
+          "calls": 1,
+          "ms": 91.065639
+        },
+        "exclusiveInit": {
+          "calls": 1,
+          "ms": 0.077106
+        },
+        "indexedReplace": {
+          "calls": 6224,
+          "ms": 54.21292400000004
+        },
+        "total": {
+          "calls": 1,
+          "ms": 468.624068
+        }
+      }
+    },
+    {
+      "case": "nasty25398",
+      "profile": "O2g1+x7+o3",
+      "input_sha256": "a842da51fb14275760883b971ad110e0545ed1a1a4370893120e8f3374184b44",
+      "normalized_output_sha256": "e6e81948aed29531c93603a78299ce9937f32fbdd9d902f73bf02edb3291e67f",
+      "matches_uninstrumented_output": true,
+      "measurements": {
+        "analysis": {
+          "calls": 25,
+          "ms": 54.726414000000005
+        },
+        "prefixFirst": {
+          "calls": 10,
+          "ms": 3.5226200000000003
+        },
+        "exclusive": {
+          "calls": 8,
+          "ms": 113.30664
+        },
+        "pathReplace": {
+          "calls": 8,
+          "ms": 2.700319
+        },
+        "replaceAll": {
+          "calls": 1,
+          "ms": 79.284095
+        },
+        "exclusiveInit": {
+          "calls": 1,
+          "ms": 0.090857
+        },
+        "indexedReplace": {
+          "calls": 3734,
+          "ms": 45.61689800000018
+        },
+        "total": {
+          "calls": 1,
+          "ms": 484.453075
+        }
+      }
+    }
+  ]
+}
