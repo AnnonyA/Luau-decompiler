@@ -1,3 +1,4 @@
+import { shareDuplicatedBoundWhileEntry } from "./DuplicatedBoundWhileEntry.js";
 import { shareCopiedNumericCaptureEntry } from "./CopiedNumericCaptureEntry.js";
 import { shareDirectOpenCallArms, shareIdenticalNumericFastPrelude, shareOpenProducerBeforeNamecall } from "./OpenCallContinuations.js";
 import { shareCopiedOpenCompareTrip } from "./CopiedOpenCompareTrip.js";
@@ -58,6 +59,7 @@ export function splitLoopEntryGuards(proto: Prototype): Prototype {
 
 function splitLoopEntryGuardsImpl(proto:Prototype,checkMirrored:boolean):Prototype {
   if(checkMirrored)proto=joinKnownFirstWhilePacket(proto);
+  if(checkMirrored)proto=shareDuplicatedBoundWhileEntry(proto);
   const insns = proto.instructions;
   if (proto.locals.length || proto.feedback.length ||
       !insns.some(i => i.jumpTarget !== undefined && i.jumpTarget <= i.pc)) return proto;
