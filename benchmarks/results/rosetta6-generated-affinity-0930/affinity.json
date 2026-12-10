@@ -1,0 +1,123 @@
+{
+  "engine": "404ce4eb53ad13dc142babb16f4e651ae64c20c8",
+  "node": "v24.22.3",
+  "scope": "local direct CLI diagnostic; same two frozen inputs concurrently, no official runner or score",
+  "groups": {
+    "split1": [
+      {
+        "case": "nasty1185",
+        "profile": "O1g2+x6+o3",
+        "affinity": "1",
+        "input_sha256": "1b6bf3a0febc5f299577ea566414b6e0c1d1c5072ea4f77899be1362719f1547",
+        "elapsed_s": 21.088,
+        "cpu_s": 21.008,
+        "rss_peak_kib": 1450340,
+        "exit": 0,
+        "deadline": false,
+        "normalized_output_sha256": "b2ceb88955adef25a2a68ab1ff165d6923f9b9cfd6858a7c11218ee534b27aa3",
+        "matches_serial_input": true,
+        "matches_serial_output": true
+      },
+      {
+        "case": "nasty1227",
+        "profile": "O2g1+x7+o3",
+        "affinity": "0",
+        "input_sha256": "8cfe4433f0c24030488c802832ba2b61d23199402afe422ae30cd5305a0724f6",
+        "elapsed_s": 21.977,
+        "cpu_s": 21.882,
+        "rss_peak_kib": 1377436,
+        "exit": 0,
+        "deadline": false,
+        "normalized_output_sha256": "0d173ee09cc82b1f130f8c9c8c14588e2be93c3b37c2cd9a0e24b6aa9dbd5c6a",
+        "matches_serial_input": true,
+        "matches_serial_output": true
+      }
+    ],
+    "shared1": [
+      {
+        "case": "nasty1185",
+        "profile": "O1g2+x6+o3",
+        "affinity": "0",
+        "input_sha256": "1b6bf3a0febc5f299577ea566414b6e0c1d1c5072ea4f77899be1362719f1547",
+        "elapsed_s": 30.135,
+        "cpu_s": 15.319,
+        "rss_peak_kib": 1201960,
+        "exit": -9,
+        "deadline": true,
+        "normalized_output_sha256": null,
+        "matches_serial_input": true
+      },
+      {
+        "case": "nasty1227",
+        "profile": "O2g1+x7+o3",
+        "affinity": "0",
+        "input_sha256": "8cfe4433f0c24030488c802832ba2b61d23199402afe422ae30cd5305a0724f6",
+        "elapsed_s": 30.105,
+        "cpu_s": 14.745,
+        "rss_peak_kib": 1254712,
+        "exit": -9,
+        "deadline": true,
+        "normalized_output_sha256": null,
+        "matches_serial_input": true
+      }
+    ],
+    "shared2": [
+      {
+        "case": "nasty1185",
+        "profile": "O1g2+x6+o3",
+        "affinity": "1",
+        "input_sha256": "1b6bf3a0febc5f299577ea566414b6e0c1d1c5072ea4f77899be1362719f1547",
+        "elapsed_s": 30.124,
+        "cpu_s": 15.077,
+        "rss_peak_kib": 1315604,
+        "exit": -9,
+        "deadline": true,
+        "normalized_output_sha256": null,
+        "matches_serial_input": true
+      },
+      {
+        "case": "nasty1227",
+        "profile": "O2g1+x7+o3",
+        "affinity": "1",
+        "input_sha256": "8cfe4433f0c24030488c802832ba2b61d23199402afe422ae30cd5305a0724f6",
+        "elapsed_s": 30.095,
+        "cpu_s": 14.967,
+        "rss_peak_kib": 1482780,
+        "exit": -9,
+        "deadline": true,
+        "normalized_output_sha256": null,
+        "matches_serial_input": true
+      }
+    ],
+    "split2": [
+      {
+        "case": "nasty1185",
+        "profile": "O1g2+x6+o3",
+        "affinity": "0",
+        "input_sha256": "1b6bf3a0febc5f299577ea566414b6e0c1d1c5072ea4f77899be1362719f1547",
+        "elapsed_s": 21.413,
+        "cpu_s": 21.372,
+        "rss_peak_kib": 1438060,
+        "exit": 0,
+        "deadline": false,
+        "normalized_output_sha256": "b2ceb88955adef25a2a68ab1ff165d6923f9b9cfd6858a7c11218ee534b27aa3",
+        "matches_serial_input": true,
+        "matches_serial_output": true
+      },
+      {
+        "case": "nasty1227",
+        "profile": "O2g1+x7+o3",
+        "affinity": "1",
+        "input_sha256": "8cfe4433f0c24030488c802832ba2b61d23199402afe422ae30cd5305a0724f6",
+        "elapsed_s": 21.458,
+        "cpu_s": 21.311,
+        "rss_peak_kib": 1437816,
+        "exit": 0,
+        "deadline": false,
+        "normalized_output_sha256": "0d173ee09cc82b1f130f8c9c8c14588e2be93c3b37c2cd9a0e24b6aa9dbd5c6a",
+        "matches_serial_input": true,
+        "matches_serial_output": true
+      }
+    ]
+  }
+}
