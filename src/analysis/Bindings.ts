@@ -31,18 +31,25 @@ export function analyzeBindings(
 ): { bindings: LexicalBinding[]; globals: Set<string>; globalWrites: Set<string> } {
   const bindings: LexicalBinding[] = [], globals = new Set<string>();
   const globalWrites = new Set<string>();
-  const scopes: Map<string, LexicalBinding>[] = [new Map()];
+  // One lookup per reference, independent of lexical nesting. Record each
+  // declaration in nested blocks (including duplicate spellings), so leaving
+  // a block can restore the declarations it shadowed in reverse order.
+  const visible = new Map<string, LexicalBinding>();
+  const undoNames: string[] = [];
+  const undoBindings: (LexicalBinding | undefined)[] = [];
+  let scopeDepth = 0;
   const functions = [root];
   const declare = (name: string, declaration: Statement | Expression, scope: Block, declarationIndex?: number) => {
     const binding: LexicalBinding = {name,declaration,declarationIndex,scope,depth:functions.length-1,reads:emptyReferences,writes:emptyReferences,captured:false};
-    bindings.push(binding); scopes.at(-1)!.set(name,binding);
+    bindings.push(binding);
+    if (scopeDepth !== 0) {
+      undoNames.push(name);
+      undoBindings.push(visible.get(name));
+    }
+    visible.set(name,binding);
   };
   const reference = (node: Identifier, scope: Block, statement: Statement, write=false, declarationRoot=false) => {
-    let binding: LexicalBinding | undefined;
-    for (let index = scopes.length - 1; index >= 0; index--) {
-      binding = scopes[index]!.get(node.name);
-      if (binding) break;
-    }
+    const binding = visible.get(node.name);
     if (!binding) {
       globals.add(node.name);
       if (write) globalWrites.add(node.name);
@@ -68,7 +75,18 @@ export function analyzeBindings(
     }
   };
   const nested = (body: Block, setup?:()=>void, tail?:()=>void) => {
-    scopes.push(new Map()); setup?.(); walk(body); tail?.(); scopes.pop();
+    const mark = undoNames.length;
+    scopeDepth++;
+    setup?.();
+    walk(body);
+    tail?.();
+    scopeDepth--;
+    while (undoNames.length > mark) {
+      const name = undoNames.pop()!;
+      const previous = undoBindings.pop();
+      if (previous === undefined) visible.delete(name);
+      else visible.set(name,previous);
+    }
   };
   const expr = (value: Expression, scope: Block, statement: Statement): void => {
     switch(value.kind){
