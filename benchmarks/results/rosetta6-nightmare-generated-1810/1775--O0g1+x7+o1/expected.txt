@@ -1,0 +1,103 @@
+L1	5	"a!" "zz!" nil 0 "one"
+L2	3	"hi child" true true
+L3	6	"😀" 4 240 159 152 128
+Ls	3	"hello��" true "\"hello\"| 3.14|ab  |ff"
+Lt	5	"abcabc" "��" nil 9 "{��}"
+L4	11	1 3 false true false true false true "table: 0x#1&s" 9 7
+L7	0	
+L8	8	"k,v,a,b,b2,a2,x,y,l,r,m,p,z,c1,c2,ck,cv,s1,s2,s3" 2 1 7 2 true "abc" {"count"=1,"key"=1,"x"=2,"y"=1}
+L9	1	{1=2}
+L10	1	"10,two words,x,y"
+L11	2	{1=2} {1=4}
+L17	1	"hello\r	x y|11"
+L18	0	
+L19	8	"k,v,a,b,b2,a2,x,y,l,r,m,p,z,c1,c2,ck,cv,s1,s2,s3" 2 1 7 2 true "abc" {"count"=1,"key"=1,"x"=2,"y"=1}
+L20	10	"{braces}" 8 123 98 114 97 99 101 115 125
+Ls	3	"\
+]]" true "\"\\\
+\"| 3.14|ab  |ff"
+Lt	5	"abcabc" "]]" 4 9 "{]]}"
+L21	4	1 21 19 13
+L22	1	13
+L27	2	nan nan
+L29	2	"nilfalseinf" nan
+L30	9	"then" "" true false 0 0 true false nil
+L31	2	"fake1.5" 2
+L32	3	"ABC" 2 1
+Lx	1	20
+Ly	1	1
+Ly	1	2
+L33	2	"mine" 1
+L34	8	1 3 false false true true "table: 0x#2&s" 7
+L35	4	-8.5 41.5 33.5 21.5
+L36	1	21.5
+L37	2	28.5 38.5
+L35	4	-8.5 41.5 33.5 21.5
+L36	1	21.5
+L37	2	28.5 38.5
+L35	4	-8.5 41.5 33.5 21.5
+L36	1	21.5
+L37	2	28.5 38.5
+L39	0	
+L40	4	"true" true "v=sv=1|inf" "s123456790"
+L41	3	"quote\"s" 255 9.0000001
+L43	5	{"x"="end0 | -3.5",1=255} nil -3.5 {1=7,2=255,3=9007199254740992,4=-4} {""="\000nul","two words"="falsea]]baaaaa"}
+L44	9	"then" 1 true false false true false true 0
+L45	8	"b0" "b1" "b1" nil "b1" "b1" nil nil
+L48	2	-2.5 0.5
+L51	4	nil 3 "" nil
+L52	4	-33 -43 -39 -39
+L53	1	-39
+L54	0	
+L55	6	true 0 "" {"nil"="{x}nilv=inf","two words"=-5} nil -39
+L56	17	false "plain" false 5 false "prog:?: attempt to index nil with 'field'" false "prog:?: attempt to perform arithmetic (add) on number and table" false "big 10" false "handled: prog:?: x" true false "nested" false nil
+L57	32	255 255 -0 -inf -inf nan -255 65025 true true true true false false -inf true -4 2 -2 1.5 -3 nan 9007199254740992 0.30000000000000004 inf -inf 0.3333333333333333 33.333333333333336 nan nan inf nan
+L58	1	4
+L59	4	3 3 5.5 3
+L60	0	
+L61	2	-1 -1
+L63	2	0.5 2.5
+L65	3	2.5 0 5e-323
+L66	2	5 9
+L68	2	true "-3.5|-3.5"
+L66	2	15.5 19.5
+L68	2	true "-3.5|-3.5"
+L66	2	26 30
+L68	2	true "-3.5|-3.5"
+L66	2	36.5 40.5
+L68	2	true "-3.5|-3.5"
+L69	3	"AA--not a commentAA--not a commentAA--not a comment-3.5-3.5" "  spaced  " 0
+L70	2	{"_hidden"=1047832,1.5=inf,1e+300=inf} 0
+L71	2	"false" true
+L72	2	40.5 42.5
+L79	6	0 4 {1=0,2=1,3=10.99999997} {"_hidden"=1047832,1.5=inf,1e+300=inf} 42.5 {1=-3.5}
+L80	4	"AA" 2 65 65
+Ls	3	"\r	%d%%" true "\"\\r	\"| 3.14|ab  |ff"
+Lt	5	"abcabc" "%D%%" nil 8 "{%d%%}"
+L81	32	254 256 -255 -255 -255 0 -255 65025 true true true true false false -inf true -4 2 -2 1.5 -3 nan 9007199254740992 0.30000000000000004 inf -inf 0.3333333333333333 33.333333333333336 nan nan inf nan
+L82	3	"end" true true
+L83	3	"v=trueend1.9342813113834067e+23" nan "truefalse"
+L84	4	17 "��" nil "0b]]a=v"
+L85	2	"hello" 2
+L86	32	-inf -inf -inf -inf -inf nan inf inf false false true true false false -inf true -4 2 -2 1.5 -3 nan 9007199254740992 0.30000000000000004 inf -inf 0.3333333333333333 33.333333333333336 nan nan inf nan
+L87	2	"fake1.5" 2
+L88	3	"ABC" 2 1
+Lx	1	20
+Ly	1	1
+Ly	1	2
+L89	2	"mine" 1
+L90	4	4 -4 64 nan
+L96	2	16 26
+L96	2	16 26
+L96	2	16 26
+L98	2	1004 1006
+L100	3	nil nil 0
+L98	2	1011 1013
+L100	3	nil nil 0
+L101	4	"2|-inflong\
+string" true "2|-inflong\
+string" "2|-inflong\
+string"
+L102	5	nil 10000000000 nil false "2|-inflong\
+string"
+== Returned
