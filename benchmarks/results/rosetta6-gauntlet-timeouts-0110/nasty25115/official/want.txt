@@ -1,0 +1,88 @@
+L1	9	"then" nil false true true nil false true nil
+L2	9	"b2" "b2" "b3" "other" "other" "b1" "b2" "b2" "other"
+L3	2	"fake1.5" 2
+L4	3	"ABC" 2 1
+Lx	1	20
+Ly	1	1
+Ly	1	2
+L5	2	"mine" 1
+L7	0	
+L8	5	"a!" "zz!" nil 2 "one"
+L9	3	"hi child" true true
+L10	8	"b0" "b0" nil "b0" "b0" "b0" nil "b0"
+L11	8	{"1abc"="\
+quote\"s","count"="  spaced  quote\"s",1=-2.5,2=1,3=4,4=1,5=-0.5,6=2} {1.5=100,1="true",2=1,3=1,true=-inf} {1=2,2=-1,3=1} {1="��",2="10"} 67 0 2 9
+L12	1	nil
+L13	8	4 6 false true "table: 0x#1&s" 18 7 -6
+L14	5	"a!" "zz!" nil 1 "one"
+L15	3	"hi child" true true
+L16	2	1.5 3.5
+L19	4	false nil 65539 inf
+L20	6	-2 0 3 true false 7
+L21	3	0 1 -2
+L22	4	11 12 41 4
+L23	2	2.5 5.5
+L25	2	3 3.5
+L27	2	1.5 4.5
+L29	2	-1.5 -0.5
+L31	2	-2.5 1.5
+L39	4	true 1.5 "v=sv=1" {"1abc"="😀",-1="single",1="0x1F"}
+L40	32	10.0025 9.9975 0.025 4000 4000 0 -10 100 true true true true false false -inf true -4 2 -2 1.5 -3 nan 9007199254740992 0.30000000000000004 inf -inf 0.3333333333333333 33.333333333333336 nan nan inf nan
+L41	3	"\
+" 1 10
+Ls	3	"��a" false "\"��\"| 3.14|ab  |ff"
+Lt	5	"abcabc" "A" nil 3 "{a}"
+L42	4	1 1000 "0x1F|1.23457e+08aAA" 8
+L43	3	4 "AA" "tab	here"
+L43	3	4 "AA" "tab	here"
+L45	1	10
+L45	1	10
+L45	1	10
+L45	1	10
+L46	4	nan 5 nan "a"
+L47	0	
+L48	1	5e-324
+L49	5	{"count"=0,"two words"="single","y"=5} 3 false nil 2
+L50	4	0 0 nan nan
+L51	32	122 -132 -635 -0.03937007874015748 -1 122 5 25 false false true true false false -inf true -4 2 -2 1.5 -3 nan 9007199254740992 0.30000000000000004 inf -inf 0.3333333333333333 33.333333333333336 nan nan inf nan
+L52	0	
+L56	2	nan "-3.5"
+L53	3	"hellohellohello" "BACK\\SLASH-0" 2
+L54	3	"BACK\\SLASH-0" "BACK\\SLASH-0" 2
+L55	2	"BACK\\SLASH-0" "hellohellohello"
+L57	3	nan "1.7976931348623157e+308BACK\\SLASH-0singletrue" false
+L58	1	nan
+L59	0	
+L62	3	nil nil 0
+L63	4	nan nan nan nan
+L64	1	nan
+L65	4	"falsequote\"s" "BACK\\SLASH-0" nan "true"
+L66	8	"k,v,a,b,b2,a2,x,y,l,r,m,p,z,c1,c2,ck,cv,s1,s2,s3" 2 1 7 2 true "abc" {"count"=1,"key"=1,"x"=2,"y"=1}
+L67	1	7
+L68	4	5 5 5 5
+L69	5	4 4 1 nil nil
+L70	3	1 1 3
+L71	5	1 {1=1,2=2,3=3} {1=1,2=9} "b" "c"
+L72	3	0 0 {"n"=0}
+L73	1	""
+L74	4	12.5 32.5 30.5 24.5
+L75	1	24.5
+L76	4	5.040816326530612 0.040816326530611846 3.040816326530612 2.040816326530612
+L77	1	2.040816326530612
+L82	1	2.040816326530612
+L83	8	"k,v,a,b,b2,a2,x,y,l,r,m,p,z,c1,c2,ck,cv,s1,s2,s3" 2 1 7 2 true "abc" {"count"=1,"key"=1,"x"=2,"y"=1}
+L84	2	"fake1.5" 2
+L85	3	"ABC" 2 1
+Lx	1	20
+Ly	1	1
+Ly	1	2
+L86	2	"mine" 1
+L87	3	nil nil 0
+L89	4	-33 -29.5 -28.5 -31
+L90	1	-31
+L91	4	-51 -52.5 -50.5 -52
+L92	1	-52
+L93	2	-3 1e+300
+L95	5	"x yx yx ylong\
+string" 123456777.875 false -52 10000000000
+== Returned
