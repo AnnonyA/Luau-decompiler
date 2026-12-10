@@ -1,0 +1,105 @@
+{
+  "case": "nasty1227",
+  "profile": "O2g1+x7+o3",
+  "input_sha256": "8cfe4433f0c24030488c802832ba2b61d23199402afe422ae30cd5305a0724f6",
+  "normalized_output_sha256": "0d173ee09cc82b1f130f8c9c8c14588e2be93c3b37c2cd9a0e24b6aa9dbd5c6a",
+  "matches_uninstrumented_output": true,
+  "phases": [
+    {
+      "label": "names.start",
+      "peakRssKiB": 1503560,
+      "rss": 1177415680,
+      "heapTotal": 718745600,
+      "heapUsed": 443375888,
+      "external": 14851446,
+      "arrayBuffers": 11010931,
+      "elapsed_s": 0.0
+    },
+    {
+      "label": "names.fold1",
+      "peakRssKiB": 1503560,
+      "rss": 1187876864,
+      "heapTotal": 728965120,
+      "heapUsed": 457278168,
+      "external": 15026866,
+      "arrayBuffers": 11186311,
+      "elapsed_s": 0.215279
+    },
+    {
+      "label": "names.coalesce",
+      "peakRssKiB": 1503560,
+      "rss": 1193697280,
+      "heapTotal": 734789632,
+      "heapUsed": 506983912,
+      "external": 15026866,
+      "arrayBuffers": 11010931,
+      "elapsed_s": 0.324575
+    },
+    {
+      "label": "names.inline",
+      "peakRssKiB": 1503560,
+      "rss": 1206730752,
+      "heapTotal": 747945984,
+      "heapUsed": 605894840,
+      "external": 15025498,
+      "arrayBuffers": 11184943,
+      "elapsed_s": 0.837822
+    },
+    {
+      "label": "names.fold2",
+      "peakRssKiB": 1503560,
+      "rss": 1216872448,
+      "heapTotal": 787079168,
+      "heapUsed": 662583984,
+      "external": 15182078,
+      "arrayBuffers": 11341523,
+      "elapsed_s": 1.004892
+    },
+    {
+      "label": "names.rename.bindings",
+      "peakRssKiB": 1503560,
+      "rss": 1224474624,
+      "heapTotal": 803147776,
+      "heapUsed": 696119424,
+      "external": 15182078,
+      "arrayBuffers": 11341523,
+      "elapsed_s": 1.042244
+    },
+    {
+      "label": "names.rename.collect",
+      "peakRssKiB": 1503560,
+      "rss": 1214472192,
+      "heapTotal": 806252544,
+      "heapUsed": 677602224,
+      "external": 15182078,
+      "arrayBuffers": 11184943,
+      "elapsed_s": 1.101105
+    },
+    {
+      "label": "names.rename.allocate",
+      "peakRssKiB": 1503560,
+      "rss": 1218011136,
+      "heapTotal": 809709568,
+      "heapUsed": 695125520,
+      "external": 15182078,
+      "arrayBuffers": 11184943,
+      "elapsed_s": 1.13158
+    },
+    {
+      "label": "names.rename.apply",
+      "peakRssKiB": 1503560,
+      "rss": 1225773056,
+      "heapTotal": 826482688,
+      "heapUsed": 724430288,
+      "external": 15025498,
+      "arrayBuffers": 11184943,
+      "elapsed_s": 1.233149
+    }
+  ],
+  "ownership_eligibility": {
+    "live": 12,
+    "dead": 8,
+    "liveBindings": 91040,
+    "deadBindings": 1130
+  }
+}
