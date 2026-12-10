@@ -1,0 +1,3 @@
+# Three optimized-profile serial replays from Gauntlet
+
+Original run engine b7f2c4f4e4939221ada22e227780e1776b082252, candidate 67480fdf92142257d4bd397a6786cb0b09ca4947, stock Rosetta cfbdabca80a74b7742aa39bd62483c5b6075c5ac, one seed/profile at a time. Each adapter entry input compared byte for byte. 21830 used the full grammar; the other seeds used nasty. The old CI timeout did not reproduce on these inputs in serial. Both engines pass 21830 O2g1+x7+o3 and 25115 O1g2+x6+o3. Both emit and recompile 25398 O2g1+x7+o3 but differ from the oracle on line 92. This is not a complete tier or a speed comparison.
