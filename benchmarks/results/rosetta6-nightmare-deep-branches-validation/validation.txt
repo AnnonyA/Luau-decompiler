@@ -1,0 +1,42 @@
+Engine 9a4be25bb654772014959046d5b27b14f962d2c3, tree f1bfe5f0ab9430ab2b4e5bdc08191ae4e39c5c07. Rosetta cfbdabca, stock check, no limits changed. Verified source blob equals local 66a216ff458c47d1f0045b3962f5037090bb937a. TypeScript build passed. Project test suite (38 default skips) and focused stock controls follow.
+
+ Test Files  599 passed | 2 skipped (601)
+      Tests  4838 passed | 38 skipped (4876)
+   Start at  08:13:46
+   Duration  359.27s (transform 5.55s, setup 0ms, collect 155.13s, tests 107.82s, environment 80ms, prepare 27.84s)
+
+=== closures
+6830b25fe01e9f3c475b60521d346e0dfa1bb37192f0c8b82b20e09a6a9f8f81
+luvex: 1/1 pass | 0 mismatch, 0 don't recompile, 0 decompile failures, 0 refused | 0 unusable inputs
+readability on the 1 round trips every decompiler passed:
+  decompiler  similarity   size  locals  nesting  endless  names g2  cpu ms
+  luvex            96.6%  1.05x   1.06x    +0.00        0     86.7%  413.31
+1 round trips in 0.4s
+=== coroutine_edges
+ca8e859a5acb748b6b9ce6e5d0e9de2109295c4330dd9eabc4dab7e144c6828f
+luvex: 1/1 pass | 0 mismatch, 0 don't recompile, 0 decompile failures, 0 refused | 0 unusable inputs
+readability on the 1 round trips every decompiler passed:
+  decompiler  similarity   size  locals  nesting  endless  names g2  cpu ms
+  luvex             0.0%  0.44x   4.20x    +1.00        0      5.0%  10564.94
+1 round trips in 11.7s
+=== deep_branches
+4335fc26ef2cf11f431c06800a55639ac7de43809317194ed5529ff4f69e17d8
+luvex: 1/1 pass | 0 mismatch, 0 don't recompile, 0 decompile failures, 0 refused | 0 unusable inputs
+readability on the 1 round trips every decompiler passed:
+  decompiler  similarity   size  locals  nesting  endless  names g2  cpu ms
+  luvex             0.0%  0.85x  31.74x    +0.00        1         -  21094.57
+1 round trips in 22.9s
+=== inlining
+d9e5836d6fdc2e25550fefcbc79a1d80ad39cc0b1838dda17d115797db6c1f90
+luvex: 1/1 pass | 0 mismatch, 0 don't recompile, 0 decompile failures, 0 refused | 0 unusable inputs
+readability on the 1 round trips every decompiler passed:
+  decompiler  similarity   size  locals  nesting  endless  names g2  cpu ms
+  luvex             0.0%  0.51x   3.82x    +0.00        0      8.2%  7916.70
+1 round trips in 8.2s
+=== metatables
+174dbb4f2896f20a4f31fa29b85a15e10b6af29cae9adb3a97b71e515d3deeae
+luvex: 1/1 pass | 0 mismatch, 0 don't recompile, 0 decompile failures, 0 refused | 0 unusable inputs
+readability on the 1 round trips every decompiler passed:
+  decompiler  similarity   size  locals  nesting  endless  names g2  cpu ms
+  luvex             0.0%  0.43x   4.05x    +1.00        0      7.3%  10024.50
+1 round trips in 11.4s
