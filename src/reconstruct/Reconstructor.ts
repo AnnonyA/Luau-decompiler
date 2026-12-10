@@ -314,7 +314,7 @@ export function reconstructFunction(
 
 /** Cleanup still consumes chunk-wide spelling hints. Keep a suffix hint only
  * when every function that produced that spelling agrees on its origin. */
-class ReconstructionNames {
+export class ReconstructionNames {
   constructor(readonly closureCachePrimes: ReadonlyMap<string, readonly CaptureIdentity[]>,
     readonly reusableCaptureProtos: ReadonlySet<number>,
     readonly guardedNumericIds?: ReadonlySet<number>) {}
@@ -474,7 +474,8 @@ interface PrototypeFactories {
   members: ReadonlySet<number>;
 }
 
-class SourceBuilder {
+/** @internal Not exported from the package entry point. */
+export class SourceBuilder {
   private readonly localFactories = new Map<string, PrototypeFactories>();
   readonly params: string[] = [];
   private readonly env = new Map<number, Binding>();
