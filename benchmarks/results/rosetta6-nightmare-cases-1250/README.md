@@ -1,0 +1,18 @@
+# Rosetta 6 Nightmare: six Roblox-named Cases serial pairs
+
+All six O0g2+x6+o2 profiles pass under both b7f2c4f4e4939221ada22e227780e1776b082252 and dd982b2b43208515c9262e3c8ff825b6b238aa72. Runner stock cfbdabca80a74b7742aa39bd62483c5b6075c5ac, serial. Captures equal byte-for-byte as multisets; each line includes multiplicity. Not a full tier score.
+
+```
+roblox_inventory
+5d12b8383c04cd18ff2b8094bb219fc97bbe8c005e66d4ee1f5114176f13f4fd 1
+roblox_leaderstats
+bac18a6570492f6f94e28a5290e617d8f3d1b3ca5a51c963a10a7c889f8cf24d 1
+roblox_names
+c0e33353bdec678ad640db642d92ff10bdb84bdb0db877ed69f719ed1ac1cc38 1
+roblox_round
+e2075099f5784dd58841705a8785f5210aff73bfb667803fc33dc337f88496a6 1
+roblox_tags
+0bd7f3976089462ed96df1b6170a6bd006e8a0afe90356329221a88c73d85333 1
+roblox_tween
+1a27a09c7d810ecc58fec6bf6d8061812bd8cb506e9f8dd3df01727290e31d4d 1
+```
