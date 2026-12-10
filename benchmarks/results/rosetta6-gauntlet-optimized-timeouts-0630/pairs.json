@@ -1,0 +1,93 @@
+{
+  "official_engine": "b7f2c4f4e4939221ada22e227780e1776b082252",
+  "candidate_engine": "404ce4eb53ad13dc142babb16f4e651ae64c20c8",
+  "rosetta": "cfbdabca80a74b7742aa39bd62483c5b6075c5ac",
+  "official_run": 48222859033,
+  "scope": "one-profile serial stock fuzz replay; byte equality applies within each paired replay, not across CI and local artifacts",
+  "pairs": [
+    {
+      "case": "nasty25628",
+      "input_sha256": "6628ff90ebd488ea5276d75345200d728e58d8b56c160b3d3c4acb8882f06f1e",
+      "folder": "25628-1",
+      "profile": "O2g1+x7+o3",
+      "official": {
+        "pass": 1
+      },
+      "candidate": {
+        "pass": 1
+      }
+    },
+    {
+      "case": "nasty25674",
+      "input_sha256": "39fae6a5510bf1e5d3d65fcc41557daac711910272177ff446609f0960544768",
+      "folder": "25674-2",
+      "profile": "O2g1+x7+o3",
+      "official": {
+        "pass": 1
+      },
+      "candidate": {
+        "pass": 1
+      }
+    },
+    {
+      "case": "nasty25788",
+      "input_sha256": "0a87fd599cb843f5b0caec64b311cae68b463de0c3bb2a7ecdc07518b406d5fb",
+      "folder": "25788-3",
+      "profile": "O1g2+x6+o3",
+      "official": {
+        "pass": 1
+      },
+      "candidate": {
+        "pass": 1
+      }
+    },
+    {
+      "case": "nasty25788",
+      "input_sha256": "a0e92e81259157dc1af6ffa082f9cb321392e8243b2a0433b59c5d7dd9c90d54",
+      "folder": "25788-4",
+      "profile": "O2g1+x7+o3",
+      "official": {
+        "mismatch": 1
+      },
+      "candidate": {
+        "mismatch": 1
+      }
+    },
+    {
+      "case": "nasty25860",
+      "input_sha256": "e43ef55ac6c9fdd7f4d1b897cbdcb9061ae24bb3dc24ec344b275becbc2f0fb0",
+      "folder": "25860-5",
+      "profile": "O1g2+x6+o3",
+      "official": {
+        "pass": 1
+      },
+      "candidate": {
+        "pass": 1
+      }
+    },
+    {
+      "case": "nasty25879",
+      "input_sha256": "1c0c41ec8a6b2e35df9beff24ab8ed80ed028d25dc49db039069d9887463ce2a",
+      "folder": "25879-6",
+      "profile": "O2g1+x7+o3",
+      "official": {
+        "pass": 1
+      },
+      "candidate": {
+        "pass": 1
+      }
+    },
+    {
+      "case": "nasty25940",
+      "input_sha256": "3338cea7c5b104b680826b9cb5a28badd1a517b9e9e3e1fc904a5b7e31b885de",
+      "folder": "25940-7",
+      "profile": "O1g2+x6+o3",
+      "official": {
+        "pass": 1
+      },
+      "candidate": {
+        "pass": 1
+      }
+    }
+  ]
+}

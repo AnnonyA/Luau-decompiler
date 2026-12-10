@@ -1,0 +1,27 @@
+{
+  "generator": "typed-v3-nasty",
+  "cases": 1,
+  "profiles": [
+    "O2g1+x7+o3"
+  ],
+  "totals": {
+    "luvex": {
+      "mismatch": 1
+    }
+  },
+  "by_profile": {
+    "luvex": {
+      "O2g1+x7+o3": 1
+    }
+  },
+  "failures": {
+    "luvex": [
+      {
+        "case": "seed25788",
+        "profile": "O2g1+x7+o3",
+        "kind": "mismatch",
+        "detail": "line 4: want `L5\t3\tnil -2.389154863368241e-299 nil` got `L5\t2\tnil -2.389154863368241e-299`"
+      }
+    ]
+  }
+}
