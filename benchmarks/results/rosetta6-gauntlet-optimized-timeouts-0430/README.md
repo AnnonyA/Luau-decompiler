@@ -1,0 +1,3 @@
+# Serial replay of three optimized Gauntlet timeouts
+
+Official source engine b7f2c4f4e4939221ada22e227780e1776b082252 vs 404ce4eb53ad13dc142babb16f4e651ae64c20c8. Stock Rosetta cfbdabca80a74b7742aa39bd62483c5b6075c5ac, nasty grammar and one seed/profile at a time, unchanged limits and adapter. Local Node 24.22.3. Bytecode captured at adapter entry and compared byte for byte. Both engines pass all three profiles, so this is not a patch gain; isolated outcomes don't establish the cause of CI timeouts. CPU ms is accounted child CPU, not elapsed time or original evaluation time. No full tier was run.
