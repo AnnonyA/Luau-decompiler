@@ -1,0 +1,22 @@
+--- a/src/ast/AstCleanup.ts
++++ b/src/ast/AstCleanup.ts
+@@ -90,8 +90,17 @@
+ function finalizeReturnExpressions<T>(node: T, separate: CleanupOptions["nativeSeparateReturnSlots"]): T {
+   if (!node || typeof node !== "object") return node;
+   if (Array.isArray(node)) return node.map(x=>finalizeReturnExpressions(x,separate)) as T;
+-  const mapped = Object.fromEntries(Object.entries(node).map(([key, value]) =>
+-    [key, finalizeReturnExpressions(value,separate)]));
++  const mapped: Record<string, unknown> = {};
++  // Preserve the independent deep copy and ordinary data properties. Avoid
++  // allocating another pair and pair array per node before building it.
++  for (const [key, value] of Object.entries(node)) {
++    const child = finalizeReturnExpressions(value, separate);
++    if (key in Object.prototype) {
++      Object.defineProperty(mapped, key, {value: child, enumerable: true, writable: true, configurable: true});
++    } else {
++      mapped[key] = child;
++    }
++  }
+   if (mapped.kind === "block") {
+     mapped.statements = recoverReturnIfExpressions(mapped.statements as Statement[],separate);
+   }

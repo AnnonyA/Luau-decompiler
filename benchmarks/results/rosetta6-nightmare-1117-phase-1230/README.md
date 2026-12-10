@@ -1,0 +1,5 @@
+# 1117 phase profile and rejected clean-up allocation candidate
+
+CLI-only, base dd982b2b43208515c9262e3c8ff825b6b238aa72, O1g2+x6+o3 nasty1117 captured SHA a9a2f415e7d8d037425d0010524a27ad46c4cb5090c2795911097d5916b605cd. Profiling output matches normalized uninstrumented output SHA 9d8e9c26628fca1f9e4463f69eda5688b4a7308837fc0c3df8c91f1526da8bda. Node 24.22.3. Snapshot RSS reached 1,252 MiB high-water by the before-tail-passes marker, not guaranteed the last process peak. Cleanup snapshot used heap moved from 286 to 954 MiB; snapshots depend on GC, not a retained-memory measurement.
+
+A is unchanged; B removes a temporary pair array while preserving the deep object copy. Build and 39 focused tests passed. All eight isolated CLI invocations complete with identical normalized output per input. For 1117 median wall 16.19s A vs 18.00s B, RSS 1,414,994 KiB A vs 1,486,680 KiB B. For 1227 16.41s A vs 15.99s B, RSS 1,517,102 KiB A vs 1,528,438 KiB B. Too little CPU benefit and no memory benefit; not promoted. No benchmark rules or scores changed.
