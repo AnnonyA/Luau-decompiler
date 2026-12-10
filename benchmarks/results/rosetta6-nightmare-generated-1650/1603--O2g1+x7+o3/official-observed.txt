@@ -1,0 +1,4 @@
+L1	9	"" 1 true false "" 1 false true nil
+L2	4	nan 0 14 14
+L3	9	"other" "other" "other" "b1" "b1" "b1" "b1" "other" "other"
+== Errored("prog:?: attempt to index nil with 'clamp'")

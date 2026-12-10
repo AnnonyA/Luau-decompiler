@@ -1,0 +1,138 @@
+[
+  {
+    "case": "nasty1603",
+    "profile": "O1g2+x6+o3",
+    "bytes": 3099383,
+    "input_sha256": "83bbd09c6453546ff3fbbff55cd967a60e5574761b042b156e917515af55cb6e",
+    "baseline": {
+      "profile": "O1g2+x6+o3",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 29669.559
+    },
+    "candidate": {
+      "profile": "O1g2+x6+o3",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 25549.65
+    }
+  },
+  {
+    "case": "nasty1603",
+    "profile": "O2g1+x7+o3",
+    "bytes": 3112031,
+    "input_sha256": "b1e14ca3d07540a2d948cc134254fe2f936503e9c22e51df00e7bbf36d2c9b5a",
+    "baseline": {
+      "profile": "O2g1+x7+o3",
+      "status": "mismatch",
+      "failures": [
+        {
+          "case": "seed1603",
+          "profile": "O2g1+x7+o3",
+          "kind": "mismatch",
+          "detail": "printed 3 lines, want 80"
+        }
+      ],
+      "cpu_ms": null
+    },
+    "candidate": {
+      "profile": "O2g1+x7+o3",
+      "status": "mismatch",
+      "failures": [
+        {
+          "case": "seed1603",
+          "profile": "O2g1+x7+o3",
+          "kind": "mismatch",
+          "detail": "printed 3 lines, want 80"
+        }
+      ],
+      "cpu_ms": null
+    }
+  },
+  {
+    "case": "nasty1609",
+    "profile": "O0g1+x7+o1",
+    "bytes": 384330,
+    "input_sha256": "da968200f425dc27bf868e4e7990b4aa9f8e1ca9c861ecc2bdbd00cb6c73ae86",
+    "baseline": {
+      "profile": "O0g1+x7+o1",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 12030.971
+    },
+    "candidate": {
+      "profile": "O0g1+x7+o1",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 9851.065
+    }
+  },
+  {
+    "case": "nasty1609",
+    "profile": "O1g2+x6+o3",
+    "bytes": 2905308,
+    "input_sha256": "c0c44c2963d4f6da60a4e5dcc49d96452df5124079ccc1dd83a5b4ea31d12870",
+    "baseline": {
+      "profile": "O1g2+x6+o3",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 25507.931
+    },
+    "candidate": {
+      "profile": "O1g2+x6+o3",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 24144.602
+    }
+  },
+  {
+    "case": "nasty1609",
+    "profile": "O2g1+x7+o3",
+    "bytes": 2919303,
+    "input_sha256": "c05fc59abff0e25953fc1101a4051dcab4f725ac54cad0cceb2857b725d164f8",
+    "baseline": {
+      "profile": "O2g1+x7+o3",
+      "status": "mismatch",
+      "failures": [
+        {
+          "case": "seed1609",
+          "profile": "O2g1+x7+o3",
+          "kind": "mismatch",
+          "detail": "line 8: want `L10\t17\tfalse \"plain\" false 5 false \"prog:?: attempt to index nil with 'field'\" false \"prog:?: attempt to perform arithmetic (add) on number and table\" true -0.5 false \"handled: prog:?: x\" true false \"nested\" false nil` got `L10\t16\tfalse \"plain\" false 5 false \"prog:?: attempt to index nil with 'field'\" false \"prog:?: attempt to perform arithmetic (add) on number and table\" true -0.5 false \"handled: prog:?: x\" true false \"nested\" false`"
+        }
+      ],
+      "cpu_ms": null
+    },
+    "candidate": {
+      "profile": "O2g1+x7+o3",
+      "status": "mismatch",
+      "failures": [
+        {
+          "case": "seed1609",
+          "profile": "O2g1+x7+o3",
+          "kind": "mismatch",
+          "detail": "line 8: want `L10\t17\tfalse \"plain\" false 5 false \"prog:?: attempt to index nil with 'field'\" false \"prog:?: attempt to perform arithmetic (add) on number and table\" true -0.5 false \"handled: prog:?: x\" true false \"nested\" false nil` got `L10\t16\tfalse \"plain\" false 5 false \"prog:?: attempt to index nil with 'field'\" false \"prog:?: attempt to perform arithmetic (add) on number and table\" true -0.5 false \"handled: prog:?: x\" true false \"nested\" false`"
+        }
+      ],
+      "cpu_ms": null
+    }
+  },
+  {
+    "case": "nasty1627",
+    "profile": "O1g2+x6+o3",
+    "bytes": 2610852,
+    "input_sha256": "9a0d6a7c6d36735d192e2b0368a7150bd9cd002a4ec9401ad59e071733df9ab8",
+    "baseline": {
+      "profile": "O1g2+x6+o3",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 25941.222
+    },
+    "candidate": {
+      "profile": "O1g2+x6+o3",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 25084.926
+    }
+  }
+]
