@@ -1,0 +1,3 @@
+# Three further Gauntlet timeout replays
+
+b7f2c4f4e4939221ada22e227780e1776b082252 vs 67480fdf92142257d4bd397a6786cb0b09ca4947. Stock Rosetta cfbdabca80a74b7742aa39bd62483c5b6075c5ac; nasty grammar, exactly one seed/profile per process; unchanged stock adapter and time limits. Host Node 24.22.3; official job 148027169986 used Node 22.23.5 with 9 benchmark workers (official JSON threads field). The inputs at the adapter compared byte for byte within each engine pair. All six trials passed, three exact profiles on each engine. Printed CPU ms and end-to-end round trip seconds are distinct; neither diagnoses why the official run timed out. This is not a speed comparison or a full Nightmare result.
