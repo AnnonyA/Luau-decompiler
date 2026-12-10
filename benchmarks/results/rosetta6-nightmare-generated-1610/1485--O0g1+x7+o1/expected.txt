@@ -1,0 +1,113 @@
+L1	1	{1=2,2=6}
+L2	1	"10,two words,x,y"
+L3	2	{1=6,2=2} {1=12,2=4}
+L4	1	2
+L5	4	4 4 15 4
+L6	3	nil nil 0
+L11	4	"ack\\slash�" "hello" nan nil
+L12	2	8 6
+L14	3	nil 18446744073709552000 "AA|6long\
+string{x}-0.5 | 393216"
+L18	5	393216 nan nil {""=18446744073709552000,"y"="back\\slash",-1=0,1=-2147483648} nil
+L19	2	"fake1.5" 2
+L20	3	"ABC" 2 1
+Lx	1	20
+Ly	1	1
+Ly	1	2
+L21	2	"mine" 1
+L22	32	inf -inf inf 0 0 nan -0.5 0.25 false false true true false false -inf true -4 2 -2 1.5 -3 nan 9007199254740992 0.30000000000000004 inf -inf 0.3333333333333333 33.333333333333336 nan nan inf nan
+L24	2	5 4
+L26	3	"tab	heretab	heretab	hereAAlong\
+string{braces}2" {"1abc"=1000,"count"=true,"end"=-2.5,"x"=10000000000} "]b"
+L28	0	
+L29	3	"false" 1 2
+L30	3	nil nil 0
+L29	3	"false" 1 2
+L30	3	nil nil 0
+L29	3	"false" 1 2
+L30	3	nil nil 0
+L29	3	"false" 1 2
+L30	3	nil nil 0
+L31	6	-4 nil nil 5e-324 {"1abc"=1000,"count"=true,"end"=-2.5,"x"=10000000000} false
+L32	8	"k,v,a,b,b2,a2,x,y,l,r,m,p,z,c1,c2,ck,cv,s1,s2,s3" 2 1 7 2 true "abc" {"count"=1,"key"=1,"x"=2,"y"=1}
+L33	17	false "plain" false 5 false "prog:?: attempt to index nil with 'field'" false "prog:?: attempt to perform arithmetic (add) on number and table" true 0.5 false "handled: prog:?: x" true false "nested" false nil
+L34	1	"v=s | 0quote\"send\000nul"
+L35	3	nil nil 0
+L36	4	18 46 40 34
+L37	1	34
+L39	3	"endtrue | 0endtrue | 0endtrue | 0" nan true
+L42	2	-7 -6.5
+L44	1	true
+L45	6	true true nan "" nil nil
+L46	11	-1 1 5 false true true false true false 3 -1
+L47	32	4294967296 4294967296 429.4967296 42949672960000000 42949672960000000 0 -4294967296 18446744073709552000 true true true true false false -inf true -4 2 -2 1.5 -3 nan 9007199254740992 0.30000000000000004 inf -inf 0.3333333333333333 33.333333333333336 nan nan inf nan
+L48	1	0
+L49	4	2 2 6 2
+L50	2	8 12
+L58	3	12 {1=nan} {""="a","end"=1,-1=15}
+L59	8	nil nil "b5" "b4" "b1" "b2" "b1" "b5"
+L60	32	-inf -inf -inf -inf -inf nan inf inf false false true true false false -inf true -4 2 -2 1.5 -3 nan 9007199254740992 0.30000000000000004 inf -inf 0.3333333333333333 33.333333333333336 nan nan inf nan
+L61	9	"other" "b1" "other" "b1" "b1" "other" "b1" "other" "other"
+L63	2	nan "n"
+L64	2	-5e+300 -5e+300
+L66	1	-inf
+L66	1	-inf
+L66	1	-inf
+L66	1	-inf
+L67	3	nil nil 0
+L68	3	nil "0x1F4" {-1=2}
+L69	2	-2.5 nan
+L68	3	nil "0x1F4" {-1=-1000}
+L69	2	-2.5 nan
+L68	3	nil "0x1F4" {-1=-1000}
+L69	2	-2.5 nan
+L68	3	nil "0x1F4" {-1=-1000}
+L69	2	-2.5 nan
+L70	6	{-1=-1000} false 4 4 nil -5e+300
+L71	5	"a!" "zz!" nil 2 "one"
+L72	3	"hi child" true true
+L73	8	"k,v,a,b,b2,a2,x,y,l,r,m,p,z,c1,c2,ck,cv,s1,s2,s3" 2 1 7 2 true "abc" {"count"=1,"key"=1,"x"=2,"y"=1}
+L74	5	"a!" "zz!" nil 0.5 "one"
+L75	3	"hi child" true true
+L76	4	-30 -9 -13 -18
+L77	1	-18
+L78	3	false "" "false|6tab	here"
+L79	3	nil nil 0
+L80	1	-18
+L81	3	-18 "��back\\slash\
+" "hello"
+L82	3	nil nil 0
+L83	3	nil nil 0
+L84	4	nan -inf 4294967296 "��3.868562638979772e+25"
+L85	2	-3.868562638979772e+25 -3.868562638979772e+25
+L87	2	-3.868562638979772e+25 -3.868562638979772e+25
+L89	6	{"1abc"="eurt","name"="true--not a commentback\\slash[[é",1e+300=" | nilend-1.2895208796599239e+26"} "true--not a commentback\\slash[[é" nil true true -3.868562638979772e+25
+L90	1	{1=2}
+L91	1	"10,two words,x,y"
+L92	2	{1=2} {1=4}
+L93	1	{}
+L94	1	"10,two words,x,y"
+L95	2	{} {}
+L96	8	"k,v,a,b,b2,a2,x,y,l,r,m,p,z,c1,c2,ck,cv,s1,s2,s3" 2 1 7 2 true "abc" {"count"=1,"key"=1,"x"=2,"y"=1}
+L97	2	"😀" 3.5
+L98	2	"--not a comment" 4
+L98	2	"--not a comment" 4
+L98	2	"--not a comment" 4
+L98	2	"--not a comment" 4
+L98	2	"--not a comment" 4
+L100	3	nil 2.225073858507202e-308 {1=4,2=255,3=nan,4=3.141592653589793}
+L101	2	"fake1.5" 2
+L102	3	"ABC" 2 1
+Lx	1	20
+Ly	1	1
+Ly	1	2
+L103	2	"mine" 1
+L104	9	"" true true false "" true false true nil
+L105	1	-2
+L106	4	0 0 4.5 0
+L107	4	-5 15 13 7
+L108	1	7
+L109	2	10 10.5
+L111	2	0 12.5
+L115	5	"-3.5" 2 10.5 0 nan
+== Returned
