@@ -50,6 +50,12 @@ type Scalar = null | boolean | number | string | typeof numericJoin | typeof all
 type Facts = Map<number, Scalar>;
 const unknown = Symbol("unknown");
 type Known = Scalar | typeof unknown;
+type FactReader = Pick<Facts, "get">;
+type FactTransfer = FactReader & {
+  keys(): Iterable<number>;
+  delete(register: number): void;
+  set(register: number, value: Scalar): void;
+};
 
 // Reconstruction may use original debug boundaries to identify a definition.
 // A removed load must never lend its name to an earlier surviving register use.
@@ -4999,7 +5005,7 @@ function constant(value: LuauConstant | undefined): Known {
 const truthy = (value: Scalar): boolean => value !== null && value !== false;
 const same = (left: Scalar, right: Scalar): boolean => Object.is(left, right);
 
-function resultOf(insn: DecodedInstruction, facts: Facts, proto: Prototype, allowUnordered = false,
+function resultOf(insn: DecodedInstruction, facts: FactReader, proto: Prototype, allowUnordered = false,
   freshTableTruth = false): Known {
   switch (insn.opcode) {
     case Opcode.LOADNIL: return null;
@@ -5080,7 +5086,7 @@ function branchOf(insn: DecodedInstruction, facts: Facts, proto: Prototype): boo
   }
 }
 
-function transfer(insn: DecodedInstruction, facts: Facts, proto: Prototype, captured: ReadonlySet<number>, allowUnordered = false, freshTableTruth = false): void {
+function transfer(insn: DecodedInstruction, facts: FactTransfer, proto: Prototype, captured: ReadonlySet<number>, allowUnordered = false, freshTableTruth = false): void {
   const result = resultOf(insn, facts, proto, allowUnordered, freshTableTruth);
   // Operations not proved primitive/inert can invoke a closure (including a
   // metamethod) that writes an open REF capture. Never propagate through it.
@@ -5145,6 +5151,23 @@ function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>, re
   const incoming = new Map<number, Facts>(entries.map(pc => [pc, new Map()]));
   const captured = new Set(insns.filter(insn => insn.capture?.type === CaptureType.REF).map(insn => insn.capture!.source));
   const work = [...entries], queued = new Set(work);
+  // Reuse a short-lived delta on large states when the successor already
+  // has its own map. The delta never becomes an incoming state.
+  const writes = new Map<number, Known>();
+  let overlayBase: Facts;
+  const overlay: FactTransfer = {
+    get(register) {
+      const value = writes.get(register);
+      // Luau nil is null; tombstones must not mask that actual fact.
+      return value === unknown ? undefined : value === undefined ? overlayBase.get(register) : value;
+    },
+    *keys() {
+      for (const register of overlayBase.keys()) if (writes.get(register) !== unknown) yield register;
+      for (const [register, value] of writes) if (value !== unknown && !overlayBase.has(register)) yield register;
+    },
+    delete(register) { writes.set(register, unknown); },
+    set(register, value) { writes.set(register, value); },
+  };
   let cursor = 0;
   // A bounded optimization may decline without changing reconstruction.
   let budget = Math.max(10000, insns.length * 256);
@@ -5162,34 +5185,51 @@ function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>, re
         if (numericTruthQueries!.size === 0) return new Map();
       }
     }
-    const insn = insns[index]!, state = new Map(inputs);
-    const decision = branchOf(insn, state, proto);
-    transfer(insn, state, proto, captured, joinedDivisions?.has(insn.pc), freshTableTruth);
-    if (freshEmptyLengths.has(insn.pc)) state.set(insn.a, 0);
+    const insn = insns[index]!;
+    const decision = branchOf(insn, inputs, proto);
     const edges=successors(insn,insns[index+1]?.pc,decision);
     const fastEdge=(retainNumericJoin || freshTableTruth) && isFastCall(insn.opcode) ? insn.jumpTarget : undefined;
     // The successful builtin path skips the fallback setup. The enhanced
     // type lattice must not assume writes from that skipped arm dominate.
     if (fastEdge!==undefined && !edges.includes(fastEdge)) edges.push(fastEdge);
+    const onlyEdge = edges.length === 1 ? edges[0] : undefined;
+    // A self edge would mutate the overlay's source during the meet.
+    // New destinations, forks, FASTCALL and window writes keep their copies.
+    const useOverlay = inputs.size >= 24 && onlyEdge !== undefined && onlyEdge !== pc &&
+      byPc.has(onlyEdge) && incoming.has(onlyEdge) && fastEdge === undefined &&
+      !insn.call && !(insn.opcode === Opcode.GETVARARGS && insn.b === 0);
+    const owned = useOverlay ? undefined : new Map(inputs);
+    if (useOverlay) {
+      writes.clear();
+      overlayBase = inputs;
+    }
+    const state = owned ?? overlay;
+    transfer(insn, state, proto, captured, joinedDivisions?.has(insn.pc), freshTableTruth);
+    if (freshEmptyLengths.has(insn.pc)) state.set(insn.a, 0);
     for (const target of edges) {
       if (!byPc.has(target)) continue;
-      let edgeState=state;
+      let fastState: Facts | undefined;
       if (fastEdge===target) {
-        edgeState=new Map();
+        fastState=new Map();
         // The optimized builtin can skip fallback writes entirely. Carry
         // only previously known table slots below the CALL window, with
         // no REF cell through which user code can replace the value.
         const continuation=byPc.get(target);
         const call=continuation===undefined?undefined:insns[continuation-1];
-        if(freshTableTruth && call?.call) for(const [reg,value] of state) {
-          if(reg<call.a && value===allocatedTableTruth && !captured.has(reg))edgeState.set(reg,value);
+        if(freshTableTruth && call?.call) for(const [reg,value] of owned!) {
+          if(reg<call.a && value===allocatedTableTruth && !captured.has(reg))fastState.set(reg,value);
         }
       }
+      const edgeState = fastState ?? state;
       const previous = incoming.get(target);
       let changed = previous === undefined;
       // With a single successor this freshly constructed map has no other
       // owner. A join may mutate it later, so multiple edges still copy.
-      if (previous === undefined) incoming.set(target, edges.length === 1 ? edgeState : new Map(edgeState));
+      if (previous === undefined) {
+        // A new target always uses the materialized path.
+        const facts = fastState ?? owned!;
+        incoming.set(target, edges.length === 1 ? facts : new Map(facts));
+      }
       else for (const [register, value] of previous) {
         const incomingValue=edgeState.get(register);
         if (incomingValue!==undefined && same(value,incomingValue)) continue;
