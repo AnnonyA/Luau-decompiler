@@ -1,0 +1,15 @@
+{
+  "input_sha256": "8c64595ed8bd4be550b9d652c3a477abb21ed98e1cdab69586fc9dffaa9c05ca",
+  "base": {
+    "elapsed_s": 7.121055205992889,
+    "cpu_user_s": 10.997726,
+    "cpu_system_s": 1.2490359999999998,
+    "output_sha256": "37fa9641de2d922bd8357a89a27c5196324f2ac0d14945d427e79ea6b70a561f"
+  },
+  "probe": {
+    "elapsed_s": 7.214660919999005,
+    "cpu_user_s": 11.294633,
+    "cpu_system_s": 0.9065600000000003,
+    "output_sha256": "37fa9641de2d922bd8357a89a27c5196324f2ac0d14945d427e79ea6b70a561f"
+  }
+}
