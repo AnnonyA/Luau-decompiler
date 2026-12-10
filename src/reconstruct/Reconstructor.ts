@@ -498,7 +498,11 @@ class SourceBuilder {
   private readonly definitionUses = new Map<string, {count: number; outsideBlock: boolean}>();
   private definitionVisitMarks?: Uint32Array;
   private definitionVisitEpoch = 0;
-  private readonly phiNames = new Map<string, string>();
+  private readonly definitionWalkWork = new Map<number, number>();
+  private readonly definitionReadWitnesses = new Map<number, Int32Array>();
+  private definitionWitnessBudget = 300_000;
+  private phiNames = new Map<string, string>();
+  private phiFamilyWritesAreComplete = true;
   private readonly phiInputs = new Map<number, string[]>();
   private readonly phiFamilies = new Map<string, Set<string>>();
   private readonly loopPhiNames = new Map<string, string>();
@@ -3233,6 +3237,7 @@ class SourceBuilder {
     if (blockMatch) {
       const loopName = this.loopPhiNames.get(`${blockMatch[1]}:${blockMatch[2]}`);
       if (loopName) {
+        if ((this.phiFamilies.get(key)?.size ?? 0) > 1) this.phiFamilyWritesAreComplete = false;
         this.phiNames.set(key, loopName);
         return loopName;
       }
@@ -3782,6 +3787,36 @@ class SourceBuilder {
     }
   }
 
+  private restorePhiNames(saved: ReadonlyMap<string, string>): void {
+    // A family in a complete snapshot was first inserted in family order
+    // and every member still has the family's current name. A regular copy
+    // preserves both properties without expanding the same Set per member.
+    if (this.phiFamilyWritesAreComplete) {
+      this.phiNames = new Map(saved);
+      return;
+    }
+    // Partial loop PHIs can carry distinct names. The old replay inserted
+    // a whole family at its first entry and gave it the last entry's name.
+    // Reproduce both facts, including order, with at most one expansion.
+    const final = new Map<Set<string>, string>();
+    for (const [key, name] of saved) {
+      const family = this.phiFamilies.get(key);
+      if (family && family.size > 1) final.set(family, name);
+    }
+    this.phiNames.clear();
+    for (const [key, name] of saved) {
+      const family = this.phiFamilies.get(key);
+      if (!family || family.size <= 1) {
+        this.phiNames.set(key, name);
+      } else {
+        const last = final.get(family);
+        if (last === undefined) continue;
+        for (const member of family) this.phiNames.set(member, last);
+        final.delete(family);
+      }
+    }
+  }
+
   private restoreValueIf(
     savedEnv: Map<number, Binding>,
     savedOpen: Set<number>,
@@ -3793,10 +3828,7 @@ class SourceBuilder {
     savedPhiNames: Map<string, string>,
     savedDeclaredPhis: Set<string>,
   ): void {
-    this.phiNames.clear();
-    for (const [key, name] of savedPhiNames) {
-      this.setPhiName(key, name);
-    }
+    this.restorePhiNames(savedPhiNames);
     this.declaredPhis.clear();
     for (const key of savedDeclaredPhis) {
       this.declaredPhis.add(key);
@@ -7003,6 +7035,46 @@ class SourceBuilder {
     return this.definitionUseInfo(register, fromPc).count;
   }
 
+  /** Propagate up to three distinct reader identities backward. Any
+   * predecessor of a saturated block either acquires three identities or
+   * already has three. Three is enough even when the caller excludes home. */
+  private indexDefinitionReads(register: number, byBlock: Map<number, BlockRegisterUse>): Int32Array {
+    const blocks = this.ir.cfg.blocks;
+    const slots = new Int32Array(blocks.length * 3);
+    const queue = new Int32Array(slots.length);
+    let head = 0, tail = 0;
+    for (const block of blocks) {
+      if (block.unreachable) continue;
+      let use = byBlock.get(block.id);
+      if (!use) {
+        use = this.scanRegisterUse(register, block.instructions, 0);
+        byBlock.set(block.id, use);
+      }
+      if (use.count > 0) {
+        const cell = block.id * 3;
+        slots[cell] = block.id + 1;
+        queue[tail++] = cell;
+      }
+    }
+    while (head < tail) {
+      const cell = queue[head++]!;
+      const witness = slots[cell]!;
+      for (const previous of blocks[Math.floor(cell / 3)]!.predecessors) {
+        if (byBlock.get(previous)?.firstWrite !== Infinity) continue;
+        const end = previous * 3 + 3;
+        for (let next = end - 3; next < end; next++) {
+          if (slots[next] === witness) break;
+          if (slots[next] === 0) {
+            slots[next] = witness;
+            queue[tail++] = next;
+            break;
+          }
+        }
+      }
+    }
+    return slots;
+  }
+
   /** Follow this definition until a real overwrite on each executable path.
    * Physical instruction order cannot describe a value's lifetime after block
    * permutation. Cache the immutable CFG query across speculative walks. */
@@ -7018,6 +7090,43 @@ class SourceBuilder {
       const suffix = this.scanRegisterUse(register, start.instructions, fromPc + 1);
       count = suffix.count;
       const pending = suffix.firstWrite === Infinity ? [...start.successors] : [];
+      const byBlock = this.blockRegisterUses.get(register) ?? new Map<number, BlockRegisterUse>();
+      this.blockRegisterUses.set(register, byBlock);
+      const blocks = this.ir.cfg.blocks.length;
+      const work = this.definitionWalkWork.get(register) ?? 0;
+      let indexed = pending.length ? this.definitionReadWitnesses.get(register) : undefined;
+      if (!indexed && pending.length && blocks >= 128 &&
+          blocks <= this.definitionWitnessBudget && work >= blocks * 2) {
+        indexed = this.indexDefinitionReads(register, byBlock);
+        this.definitionReadWitnesses.set(register, indexed);
+        this.definitionWitnessBudget -= blocks;
+      }
+      if (indexed) {
+        // Before saturation this union is exact. After saturation it has
+        // enough distinct readers for count >= 2 even if home contributes 0.
+        let first = -1, sawHome = false;
+        for (const next of pending) {
+          for (let i = next * 3; i < next * 3 + 3 && indexed[i]; i++) {
+            const id = indexed[i]! - 1;
+            const use = byBlock.get(id)!;
+            if (id === home && !sawHome) {
+              sawHome = true;
+              // The full walk starts home again at its head. Account for
+              // overlapping suffix reads exactly once, even on many paths.
+              count += use.count - (use.firstWrite > fromPc ? suffix.count : 0);
+            } else if (id !== home && id !== first) {
+              count += use.count;
+              outsideBlock = true;
+              first = id;
+            }
+            if (count >= 2 && outsideBlock) break;
+          }
+          if (count >= 2 && outsideBlock) break;
+        }
+        const result = {count: Math.min(count, 2), outsideBlock};
+        this.definitionUses.set(key, result);
+        return result;
+      }
       // A CFG query is synchronous and never calls this query recursively.
       // Use fresh stamps on dense block IDs instead of allocating a Set for
       // each definition. A later query must start with no previous visits.
@@ -7033,14 +7142,14 @@ class SourceBuilder {
         }
         this.definitionVisitEpoch = epoch;
       }
-      const byBlock = this.blockRegisterUses.get(register) ?? new Map<number, BlockRegisterUse>();
-      this.blockRegisterUses.set(register, byBlock);
+      let visits = 0;
       while (pending.length && visited) {
         const id = pending.pop()!;
         const basic = this.ir.cfg.blocks[id];
         if (!basic || visited[id] === epoch) continue;
         visited[id] = epoch;
         if (basic.unreachable) continue;
+        visits++;
         let use = byBlock.get(id);
         if (!use) {
           use = this.scanRegisterUse(register, basic.instructions, 0);
@@ -7055,6 +7164,7 @@ class SourceBuilder {
           for (const next of basic.successors) pending.push(next);
         }
       }
+      if (visits && work < blocks * 2) this.definitionWalkWork.set(register, work + visits);
     }
     const result = {count, outsideBlock};
     this.definitionUses.set(key, result);
