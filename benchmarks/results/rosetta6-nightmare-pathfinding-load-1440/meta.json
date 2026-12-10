@@ -1,0 +1,66 @@
+{
+  "node": "v24.22.3",
+  "logical_affinity_original": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8
+  ],
+  "logical_affinity_tested": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "deadline_s": 30,
+  "inputs": {
+    "mut1-82": "f9af884cf16f39d27534816c9564069d3fdb830facab184d6abba81c8de21dcd",
+    "mut1-247": "c82ef81b4df3fb5cb4ccbbf3b080d06bc550dace3b22fd5ee1de9578a07f87b8",
+    "mut1-439": "46137aadd831153a0b6307d89383f3848a2cda6f037e21fdc3b856c03d03016f",
+    "mut1-447": "220801fcac6c0c3116f51526dae4ae1e066467678879fd0b0f9ef7d900afaad9",
+    "mut1-489": "118595c6c553f520addbac0276799394607d4e71675083b7cf8e2f86b9219a05",
+    "mut1-599": "0c92e1a63ce0f222edfcf50f96f1366822eae502debf40060886f231aceff769",
+    "mut1-661": "f86c495145fa2039796d98bdda04d0d88c5874ca062fee2575c91ba0ae0e63fc",
+    "mut1-707": "8c64595ed8bd4be550b9d652c3a477abb21ed98e1cdab69586fc9dffaa9c05ca",
+    "mut1-819": "af34dfcf29bb6b34d4e96ec88ffe792d4a6db5486281e2cb16e03c852e9ce042"
+  },
+  "plan": [
+    [
+      "baseline",
+      4
+    ],
+    [
+      "candidate",
+      9
+    ],
+    [
+      "candidate",
+      4
+    ],
+    [
+      "baseline",
+      9
+    ],
+    [
+      "baseline",
+      9
+    ],
+    [
+      "candidate",
+      4
+    ],
+    [
+      "candidate",
+      9
+    ],
+    [
+      "baseline",
+      4
+    ]
+  ]
+}
