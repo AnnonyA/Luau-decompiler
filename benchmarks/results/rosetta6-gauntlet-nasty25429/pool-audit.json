@@ -1,0 +1,32 @@
+{
+  "hash": "b3b7236215cbd75f89c9ac25ce13692ee69af9cdc572d895356fc9a98fbde23d",
+  "inputBytes": 6464529,
+  "protoCount": 31,
+  "main": 30,
+  "packed": [
+    {
+      "id": 15,
+      "words": 522444,
+      "count": 156731,
+      "lanes": [
+        3074,
+        111497,
+        34712,
+        7448
+      ],
+      "cost": {
+        "f64": 1253848,
+        "i32Spill": 716300,
+        "lanePayload": 539071,
+        "tags": 39183,
+        "ranks": 58776,
+        "lanes": 637030
+      },
+      "choice": "i32Spill",
+      "remaining": 332276,
+      "entries": 105413
+    }
+  ],
+  "otherConstants": 5139,
+  "kind": "Read-only header/packed-pool inventory; not bytecode admission, validation, or peak memory."
+}
