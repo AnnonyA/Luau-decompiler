@@ -5,11 +5,13 @@ import { decodeByteString } from "./BytecodeString.js";
 export class BytecodeReader {
   readonly bytes: Uint8Array;
   readonly limits: SafetyLimits;
+  private readonly view: DataView;
   offset = 0;
 
   constructor(bytes: Uint8Array, limits: SafetyLimits) {
     this.bytes = bytes;
     this.limits = limits;
+    this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   }
 
   get remaining(): number {
@@ -33,32 +35,42 @@ export class BytecodeReader {
 
   u32(): number {
     this.ensure(4);
-    const view = new DataView(this.bytes.buffer, this.bytes.byteOffset + this.offset, 4);
-    const value = view.getUint32(0, true);
+    const value = this.view.getUint32(this.offset, true);
     this.offset += 4;
     return value;
   }
 
+  /** Decode a contiguous word stream after checking its full byte extent. */
+  u32Array(count: number): Uint32Array {
+    if (!Number.isSafeInteger(count) || count < 0) {
+      throw new BytecodeError("limit", "invalid code word count", this.offset);
+    }
+    const size = count * Uint32Array.BYTES_PER_ELEMENT;
+    this.ensure(size);
+    const words = new Uint32Array(count);
+    const start = this.offset;
+    for (let i = 0; i < count; i++) words[i] = this.view.getUint32(start + i * 4, true);
+    this.offset = start + size;
+    return words;
+  }
+
   i32(): number {
     this.ensure(4);
-    const view = new DataView(this.bytes.buffer, this.bytes.byteOffset + this.offset, 4);
-    const value = view.getInt32(0, true);
+    const value = this.view.getInt32(this.offset, true);
     this.offset += 4;
     return value;
   }
 
   f32(): number {
     this.ensure(4);
-    const view = new DataView(this.bytes.buffer, this.bytes.byteOffset + this.offset, 4);
-    const value = view.getFloat32(0, true);
+    const value = this.view.getFloat32(this.offset, true);
     this.offset += 4;
     return value;
   }
 
   f64(): number {
     this.ensure(8);
-    const view = new DataView(this.bytes.buffer, this.bytes.byteOffset + this.offset, 8);
-    const value = view.getFloat64(0, true);
+    const value = this.view.getFloat64(this.offset, true);
     this.offset += 8;
     return value;
   }

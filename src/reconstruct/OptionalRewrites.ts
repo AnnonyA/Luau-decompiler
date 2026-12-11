@@ -42,10 +42,15 @@ function allocator(bindings: readonly LexicalBinding[], globals: ReadonlySet<str
  * integer unit strides mirror the exact bounded subset of official Luau
  * 9d7748a4 compileUnrolledFor. No external implementation code is copied. */
 export function applyOptionalRewrites(ast: Chunk, options: OptionalRewriteOptions = {}, raw?:BytecodeModule): Chunk {
-  let result=cloneAst(ast);
-  if(!options.mathConstants && !options.rerollUnrolledLoops && options.keepDeadFunctions!==false && !options.unfoldModuleTables)return result;
-  const nodes=objects(result);
-  if(!nodes)return result;
+  if(!options.mathConstants && !options.rerollUnrolledLoops && options.keepDeadFunctions!==false && !options.unfoldModuleTables)return cloneAst(ast);
+  // Check the existing rewrite budget before allocating a second tree.
+  // Recover the identical traversal order by mapping visited records into the clone.
+  const originals=objects(ast);
+  if(!originals)return ast;
+  const copies=new Map<object,object>();
+  let result=cloneAst(ast,copies);
+  const nodes=originals.map(node=>copies.get(node)!);
+  copies.clear();
   const {bindings,globals}=options.mathConstants || options.rerollUnrolledLoops || options.keepDeadFunctions===false
     ? analyzeBindings(result.body) : {bindings:[],globals:new Set<string>()};
   const fresh=allocator(bindings,globals);

@@ -93,7 +93,8 @@ export function recoverFunctionEvidence(ast: Chunk, options: {typeAnnotations?: 
     } else if (astNode.kind === 'call' && astNode.args[0] && namespace(astNode.callee) === 'rawset') {
       invalidateNamespace(astNode.args[0]);
     }
-    for (const [key,value] of Object.entries(node)) {
+    for (const key of Object.keys(node)) {
+      const value = (node as Record<string,unknown>)[key];
       if (['types','paramTypes','returnType'].includes(key)) {
         for (const type of Array.isArray(value) ? value : [value])
           if (typeof type === 'string') for (const name of type.match(/[A-Za-z_]\w*/g) ?? []) typeNames.add(name);

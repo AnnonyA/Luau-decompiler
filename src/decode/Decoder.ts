@@ -249,10 +249,7 @@ function readPrototype(
     auxStorageBudget.extraOperationsLeft -= Math.max(0, operations - maxOperations);
     auxStorageBudget.transientCredit = credit;
   }
-  let code: Uint32Array = new Uint32Array(codeSize);
-  for (let i = 0; i < codeSize; i++) {
-    code[i] = reader.u32();
-  }
+  let code = reader.u32Array(codeSize);
   if (confirmFramedEncoding) {
     // The admission count used official opcode boundaries. Do not retry this
     // expanded frame with a different encoding if official validation fails.

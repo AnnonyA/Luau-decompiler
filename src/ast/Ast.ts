@@ -341,15 +341,15 @@ export function chunk(statements: Statement[]): Chunk {
 /** Clone our plain AST records without serializing numeric primitives.
  * structuredClone canonicalizes NaNs, losing their observable sign bits. Keep
  * shared node identities within the copy while detaching all mutable records. */
-export function cloneAst<T>(value: T): T {
-  const copies = new Map<object, object>();
+export function cloneAst<T>(value: T, copies = new Map<object, object>()): T {
   const copy = (node: unknown): unknown => {
     if (node === null || typeof node !== "object") return node;
     const previous = copies.get(node);
     if (previous) return previous;
     const result: object = Array.isArray(node) ? new Array(node.length) : {};
     copies.set(node, result);
-    for (const [key, child] of Object.entries(node)) (result as Record<string, unknown>)[key] = copy(child);
+    const source = node as Record<string, unknown>, target = result as Record<string, unknown>;
+    for (const key of Object.keys(source)) target[key] = copy(source[key]);
     return result;
   };
   return copy(value) as T;

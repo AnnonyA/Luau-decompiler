@@ -29,7 +29,8 @@ export function boundLocalLifetimes(ast: Chunk, options: {foldSingleUseTemps?: b
       return;
     }
     const directFunction = record.kind === 'function-decl' || record.kind === 'function-expr';
-    for (const [key, child] of Object.entries(record)) {
+    for (const key of Object.keys(record)) {
+      const child = record[key];
       const parameters = directFunction && key === 'body' && Array.isArray(record.params) ? record.params.length + (record.kind==='function-decl' && typeof record.name==='string' && record.name.includes(':') ? 1 : 0) : undefined;
       const creation = parameters === undefined ? undefined : (record as unknown as {creationSite?:{ownerProtoId:number;pc:number}}).creationSite;
       const binders = key==='body'?(record.kind==='numeric-for'?1:
