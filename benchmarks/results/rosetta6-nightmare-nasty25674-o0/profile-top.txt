@@ -1,0 +1,56 @@
+Statistical profiling result from isolate-0x27dfd000-35-v8.log, (41175 ticks, 9797 unaccounted, 0 excluded).
+
+ [Shared libraries]:
+   ticks  total  nonlib   name
+    572    1.4%          /usr/lib/x86_64-linux-gnu/libc.so.6
+      6    0.0%          /usr/lib/x86_64-linux-gnu/libstdc++.so.6.0.33
+      5    0.0%          [vdso]
+
+ [JavaScript]:
+   ticks  total  nonlib   name
+   8737   21.2%   21.5%  Builtin: LoadIC_Megamorphic
+   2996    7.3%    7.4%  Builtin: FindOrderedHashMapEntry
+   1724    4.2%    4.2%  JS: *expr dist/analysis/Bindings.js:73:18
+   1595    3.9%    3.9%  Builtin: MapPrototypeSet
+   1377    3.3%    3.4%  JS: *walk dist/analysis/Bindings.js:150:18
+    732    1.8%    1.8%  Builtin: FindOrderedHashSetEntry
+    673    1.6%    1.7%  JS: *rewriteTableFields dist/ast/AstWalk.js:17:28
+    618    1.5%    1.5%  Builtin: CloneObjectIC
+    360    0.9%    0.9%  Builtin: LoadIC
+    285    0.7%    0.7%  Builtin: ArrayIteratorPrototypeNext
+    283    0.7%    0.7%  JS: *rebuildStatementExpressions dist/ast/AstWalk.js:153:37
+    245    0.6%    0.6%  Builtin: LoadICTrampoline_Megamorphic
+    237    0.6%    0.6%  Builtin: SetPrototypeAdd
+    224    0.5%    0.6%  JS: *replaceReferences dist/analysis/Bindings.js:251:34
+    214    0.5%    0.5%  Builtin: KeyedStoreIC_Megamorphic
+    204    0.5%    0.5%  Builtin: MapPrototypeDelete
+    204    0.5%    0.5%  Builtin: KeyedLoadIC_Megamorphic
+    195    0.5%    0.5%  JS: *decodeInstructionWord dist/decode/DecodedInstruction.js:2:38
+    183    0.4%    0.5%  Builtin: ArrayMap
+    173    0.4%    0.4%  JS: *intoExpression dist/ast/AstWalk.js:222:28
+    164    0.4%    0.4%  JS: *copy dist/ast/Ast.js:17:18
+    156    0.4%    0.4%  JS: *flushObserved dist/reconstruct/Reconstructor.js:4012:18
+    151    0.4%    0.4%  JS: *identifierOccurrences dist/reconstruct/LocalLifetimes.js:676:31
+    149    0.4%    0.4%  JS: *query dist/reconstruct/RegisterUseIndex.js:55:14
+    140    0.3%    0.3%  Builtin: CreateDataProperty
+    130    0.3%    0.3%  JS: *normalizePrototype dist/decode/NormalizeControlFlow.js:6591:28
+    124    0.3%    0.3%  JS: *<anonymous> dist/ast/AstCleanup.js:48:25
+    121    0.3%    0.3%  Builtin: RecordWriteSaveFP
+    121    0.3%    0.3%  Builtin: ArrayIncludesSmi
+    110    0.3%    0.3%  JS: *nodesBelow dist/ast/LoopResultDefaults.js:50:24
+    110    0.3%    0.3%  JS: *get dist/decode/Decoder.js:412:12
+    109    0.3%    0.3%  JS: *constantsAt dist/decode/NormalizeControlFlow.js:6129:21
+    108    0.3%    0.3%  JS: *define dist/reconstruct/Reconstructor.js:6863:11
+    107    0.3%    0.3%  JS: *atPc dist/reconstruct/NativeRecordCallPrefix.js:27:18
+    102    0.2%    0.3%  Builtin: CloneObjectIC_Slow
+    101    0.2%    0.2%  Builtin: ArrayPrototypeJoin
+     98    0.2%    0.2%  JS: *visit dist/reconstruct/FunctionEvidence.js:69:19
+     97    0.2%    0.2%  JS: *linearDeadResults dist/decode/NormalizeControlFlow.js:6294:27
+     95    0.2%    0.2%  Builtin: StringAdd_CheckNone
+     94    0.2%    0.2%  JS: *visit dist/ast/TempFolding.js:166:19
+     93    0.2%    0.2%  JS: +walk dist/analysis/Bindings.js:150:18
+     93    0.2%    0.2%  Builtin: ObjectValues
+     89    0.2%    0.2%  Builtin: ArrayPrototypePush
+     88    0.2%    0.2%  JS: *<anonymous> dist/analysis/Bindings.js:259:25
+     87    0.2%    0.2%  JS: *expressions dist/analysis/Bindings.js:138:25
+     82    0.2%    0.2%  JS: *forEachChildExpression dist/ast/AstWalk.js:79:39
