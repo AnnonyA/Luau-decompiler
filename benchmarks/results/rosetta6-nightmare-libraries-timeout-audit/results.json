@@ -1,0 +1,151 @@
+{
+  "scope": "Local, serial focused replays; not a complete tier and not paired by hash with Actions",
+  "rosetta": "cfbdabca80a74b7742aa39bd62483c5b6075c5ac",
+  "profile": "O0g2+x6+o2",
+  "engine": "23085f82077fbb7e15e1bedc6c14c4029a8eadf5",
+  "base": "b7f2c4f4e4939221ada22e227780e1776b082252",
+  "ci": 48754630928,
+  "runner": "Stock rosetta check per library, RAYON_NUM_THREADS=1. b7 baseline CLI checked on the exact stock capture.",
+  "results": {
+    "t": {
+      "sha256": "be6bbdd431ce0f34d1aaa7283c7f700a7561b07523596b546b198b5e0eebdc72",
+      "size": 6632260,
+      "stock": {
+        "generator": "typed-v3",
+        "cases": 1,
+        "profiles": [
+          "O0g2+x6+o2"
+        ],
+        "totals": {
+          "luvex": {
+            "pass": 1
+          }
+        },
+        "by_profile": {},
+        "failures": {},
+        "quality": {
+          "round_trips": 1,
+          "by_decompiler": {
+            "luvex": {
+              "round_trips": 1,
+              "similarity": 0.003090242898906581,
+              "size": 0.36952289591738846,
+              "locals": 3.4629629629629624,
+              "nesting": -1,
+              "endless": 0,
+              "names": 6.504065040650407,
+              "cpu_ms_median": 22818.275,
+              "cpu_ms_total": 22818.275
+            }
+          }
+        }
+      },
+      "base_cli": "instruction count 534292 exceeds limit 500000 (offset 174268)"
+    },
+    "bump": {
+      "sha256": "f89625c2aef8b54236d3911713f53ed3e55a2b4adf79b80ac0c219bf66693607",
+      "size": 8254366,
+      "stock": {
+        "generator": "typed-v3",
+        "cases": 1,
+        "profiles": [
+          "O0g2+x6+o2"
+        ],
+        "totals": {
+          "luvex": {
+            "pass": 1
+          }
+        },
+        "by_profile": {},
+        "failures": {},
+        "quality": {
+          "round_trips": 1,
+          "by_decompiler": {
+            "luvex": {
+              "round_trips": 1,
+              "similarity": 0.0014800687495153397,
+              "size": 0.3550293738871086,
+              "locals": 3.7925311203319505,
+              "nesting": 0,
+              "endless": 0,
+              "names": 7.43801652892562,
+              "cpu_ms_median": 23843.731,
+              "cpu_ms_total": 23843.731
+            }
+          }
+        }
+      },
+      "base_cli": "instruction count 678265 exceeds limit 500000 (offset 6363)"
+    },
+    "lume": {
+      "sha256": "bc4b7b282565594a5b781c3cda3e2084cbac422236fe17fa4101140ae7571a87",
+      "size": 7792142,
+      "stock": {
+        "generator": "typed-v3",
+        "cases": 1,
+        "profiles": [
+          "O0g2+x6+o2"
+        ],
+        "totals": {
+          "luvex": {
+            "pass": 1
+          }
+        },
+        "by_profile": {},
+        "failures": {},
+        "quality": {
+          "round_trips": 1,
+          "by_decompiler": {
+            "luvex": {
+              "round_trips": 1,
+              "similarity": 0.0028968714104848914,
+              "size": 0.359251619703592,
+              "locals": 4.332046332046332,
+              "nesting": 1,
+              "endless": 0,
+              "names": 8.94308943089431,
+              "cpu_ms_median": 28147.226,
+              "cpu_ms_total": 28147.226
+            }
+          }
+        }
+      },
+      "base_cli": "instruction count 636244 exceeds limit 500000 (offset 175057)"
+    },
+    "tween": {
+      "sha256": "a276ebecd1dd9315aa4a0565ccc714ad6cbef7ddc6339bff7e4a346258e9976d",
+      "size": 5368829,
+      "stock": {
+        "generator": "typed-v3",
+        "cases": 1,
+        "profiles": [
+          "O0g2+x6+o2"
+        ],
+        "totals": {
+          "luvex": {
+            "pass": 1
+          }
+        },
+        "by_profile": {},
+        "failures": {},
+        "quality": {
+          "round_trips": 1,
+          "by_decompiler": {
+            "luvex": {
+              "round_trips": 1,
+              "similarity": 0.0075843039667233825,
+              "size": 0.376870144477295,
+              "locals": 4.563492063492063,
+              "nesting": 2,
+              "endless": 0,
+              "names": 10.655737704918032,
+              "cpu_ms_median": 19795.898999999998,
+              "cpu_ms_total": 19795.898999999998
+            }
+          }
+        }
+      },
+      "base_cli": "constant count 130731 exceeds limit 100000 (offset 1915083)"
+    }
+  }
+}
