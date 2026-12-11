@@ -1,0 +1,110 @@
+[
+  {
+    "case": "mut1-299",
+    "profile": "O0g2+x6+o2",
+    "bytes": 2018060,
+    "input_sha256": "a9acd72ed5a291315be981e0dbdd59df54bff34f79dff14ac19ee811e05e72b4",
+    "baseline": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 25373.092
+    },
+    "candidate": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 14871.732
+    }
+  },
+  {
+    "case": "mut1-366",
+    "profile": "O0g2+x6+o2",
+    "bytes": 2006392,
+    "input_sha256": "c88c9e34f579b1a75975250b8f45ac23a2bb0e7548b566ee661b68a8e82acca9",
+    "baseline": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 16590.741
+    },
+    "candidate": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 10216.570000000002
+    }
+  },
+  {
+    "case": "mut1-388",
+    "profile": "O0g2+x6+o2",
+    "bytes": 1983067,
+    "input_sha256": "5e1ffff4ca5764436913e15d71239cfa4e4a5db6623f25e40bfd5c59c3c856eb",
+    "baseline": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 17136.186999999998
+    },
+    "candidate": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 10277.590999999999
+    }
+  },
+  {
+    "case": "mut1-398",
+    "profile": "O0g2+x6+o2",
+    "bytes": 2003852,
+    "input_sha256": "df099867e2ee0e3d512f30bd7272a9908cedd149f1cdada59d6cf792451a7c9a",
+    "baseline": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 16504.556999999997
+    },
+    "candidate": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 10427.368
+    }
+  },
+  {
+    "case": "mut1-399",
+    "profile": "O0g2+x6+o2",
+    "bytes": 2040801,
+    "input_sha256": "52cb8a1f44cae7f3e55c4ef78bf0156fcbcc1f28bf7fca7ce1080ff6cd6467be",
+    "baseline": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 16971.583
+    },
+    "candidate": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 10669.553
+    }
+  },
+  {
+    "case": "mut1-406",
+    "profile": "O0g2+x6+o2",
+    "bytes": 2032407,
+    "input_sha256": "820689752954648488167b1b96128395a301671af9889e4b6f6959ad153c667e",
+    "baseline": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 16927.749
+    },
+    "candidate": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 11213.901
+    }
+  }
+]
