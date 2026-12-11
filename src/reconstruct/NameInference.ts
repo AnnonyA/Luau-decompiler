@@ -379,11 +379,9 @@ function singleGeneratedAssign(statement: Statement): { name: string; value: Exp
  * sites, including through callbacks and closures returned by an early exit. */
 function scratchBindings(statements: Statement[]): {
   assignedBindings: Map<Statement, LexicalBinding>;
-  readBindings: Map<Statement, Set<LexicalBinding>>;
 } {
   const { bindings } = analyzeBindings({ kind: "block", statements });
   const assignedBindings = new Map<Statement, LexicalBinding>();
-  const readBindings = new Map<Statement, Set<LexicalBinding>>();
   for (const binding of bindings) {
     if (binding.declaration.kind === "local" && binding.declaration.names.length === 1) {
       assignedBindings.set(binding.declaration, binding);
@@ -393,13 +391,8 @@ function scratchBindings(statements: Statement[]): {
         assignedBindings.set(statement, binding);
       }
     }
-    for (const { statement } of binding.reads) {
-      let reads = readBindings.get(statement);
-      if (!reads) readBindings.set(statement, reads = new Set());
-      reads.add(binding);
-    }
   }
-  return { assignedBindings, readBindings };
+  return { assignedBindings };
 }
 
 function dropOverwrittenGenerated(statements: Statement[], analysis?: ReturnType<typeof scratchBindings>): Statement[] {
@@ -411,7 +404,25 @@ function dropOverwrittenGenerated(statements: Statement[], analysis?: ReturnType
     if (assigned && isDiscardableInitializer(assigned.value)) { hasDiscardableStore = true; break; }
   }
   if (!hasDiscardableStore) return statements;
-  const { assignedBindings, readBindings } = analysis ?? scratchBindings(statements);
+  const { assignedBindings } = analysis ?? scratchBindings(statements);
+  // The binding analysis already owns the original read identities. Most
+  // queried bindings have only a short read list; cache long ones only if
+  // the forward proof actually needs them, instead of indexing every read.
+  let longReads: Map<LexicalBinding, Set<Statement>> | undefined;
+  const readsBinding = (statement: Statement, binding: LexicalBinding): boolean => {
+    if (binding.reads.length <= 8) {
+      for (const ref of binding.reads) if (ref.statement === statement) return true;
+      return false;
+    }
+    longReads ??= new Map();
+    let reads = longReads.get(binding);
+    if (!reads) {
+      reads = new Set();
+      for (const ref of binding.reads) reads.add(ref.statement);
+      longReads.set(binding, reads);
+    }
+    return reads.has(statement);
+  };
   const out: Statement[] = [];
   const items = [...statements];
   // The slow scan can cross only resolved stores of read-free values.
@@ -446,11 +457,11 @@ function dropOverwrittenGenerated(statements: Statement[], analysis?: ReturnType
     // leaves its value, binding and barrier classification unchanged.
     let overwrite = indexed?.[i] ?? -1;
     if (indexed) {
-      if (overwrite >= 0 && readBindings.get(items[overwrite]!)?.has(binding)) overwrite = -1;
+      if (overwrite >= 0 && readsBinding(items[overwrite]!,binding)) overwrite = -1;
     } else {
       for (let j = i + 1; j < items.length; j++) {
         const statement = items[j]!;
-        if (readBindings.get(statement)?.has(binding)) break;
+        if (readsBinding(statement,binding)) break;
         if (singleGeneratedAssign(statement) && assignedBindings.get(statement) === binding) {
           overwrite = j;
           break;
