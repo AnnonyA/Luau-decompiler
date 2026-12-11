@@ -1,0 +1,35 @@
+{
+  "sha256": "ee0100b4607feff828398bb0954f4d26a02c6f6a0bf32aec381eb30b797adc59",
+  "size": 9159723,
+  "result": {
+    "generator": "typed-v3",
+    "cases": 1,
+    "profiles": [
+      "O0g2+x6+o2"
+    ],
+    "totals": {
+      "luvex": {
+        "pass": 1
+      }
+    },
+    "by_profile": {},
+    "failures": {},
+    "quality": {
+      "round_trips": 1,
+      "by_decompiler": {
+        "luvex": {
+          "round_trips": 1,
+          "similarity": 0.004980676021659747,
+          "size": 0.35156894246067455,
+          "locals": 3.8645418326693224,
+          "nesting": 0,
+          "endless": 0,
+          "names": 9.01639344262295,
+          "cpu_ms_median": 26905.584000000003,
+          "cpu_ms_total": 26905.584000000003
+        }
+      }
+    }
+  },
+  "log": "luvex: 1/1 pass | 0 mismatch, 0 don't recompile, 0 decompile failures, 0 refused | 0 unusable inputs\nreadability on the 1 round trips every decompiler passed:\n  decompiler  similarity   size  locals  nesting  endless  names g2  cpu ms\n  luvex             0.0%  0.35x   3.86x    +0.00        0      9.0%  26905.58\n1 round trips in 40.2s\n"
+}

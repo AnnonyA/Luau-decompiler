@@ -1,0 +1,20 @@
+{
+  "sha256": "274430831a9668bacdd82aeea50bb17a226083c001697c6f8da4efcceec50bcc",
+  "size": 10546712,
+  "result": {
+    "generator": "typed-v3",
+    "cases": 1,
+    "profiles": [
+      "O0g2+x6+o2"
+    ],
+    "totals": {
+      "luvex": {
+        "refused": 1
+      }
+    },
+    "by_profile": {},
+    "failures": {}
+  },
+  "log": "luvex: 0/1 pass | 0 mismatch, 0 don't recompile, 0 decompile failures, 1 refused | 0 unusable inputs\n  refused     1x  unsupported (exit N): instruction count NN exceeds limit NN (offset NN)  (e.g. promise O0g2+x6+o2)\n1 round trips in 24.4s\n",
+  "detail": "Refused: unsupported (exit 1): instruction count 868996 exceeds limit 500000 (offset 210696)\n"
+}

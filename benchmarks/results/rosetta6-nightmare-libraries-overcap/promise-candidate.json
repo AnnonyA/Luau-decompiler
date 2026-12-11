@@ -1,0 +1,33 @@
+{
+  "sha256": "274430831a9668bacdd82aeea50bb17a226083c001697c6f8da4efcceec50bcc",
+  "size": 10546712,
+  "result": {
+    "generator": "typed-v3",
+    "cases": 1,
+    "profiles": [
+      "O0g2+x6+o2"
+    ],
+    "totals": {
+      "luvex": {
+        "recompile_failed": 1
+      }
+    },
+    "by_profile": {
+      "luvex": {
+        "O0g2+x6+o2": 1
+      }
+    },
+    "failures": {
+      "luvex": [
+        {
+          "case": "promise",
+          "profile": "O0g2+x6+o2",
+          "kind": "recompile_failed",
+          "detail": "syntax error: 33567: Out of local registers when trying to allocate value897: exceeded limit 200"
+        }
+      ]
+    }
+  },
+  "log": "luvex: 0/1 pass | 0 mismatch, 1 don't recompile, 0 decompile failures, 0 refused | 0 unusable inputs\n  failures by profile: O0g2+x6+o2 1\n  promise O0g2+x6+o2 RecompileFailed: syntax error: 33567: Out of local registers when trying to allocate value897: exceeded limit 200\n1 round trips in 45.4s\n",
+  "detail": "RecompileFailed: syntax error: 33567: Out of local registers when trying to allocate value897: exceeded limit 200\n"
+}
