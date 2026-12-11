@@ -1,0 +1,110 @@
+[
+  {
+    "case": "mut1-606",
+    "profile": "O0g2+x6+o2",
+    "bytes": 1859471,
+    "input_sha256": "04ff1b3a3483332b82244c2619bd7f2e5943249808cf4446448379b8c5a50679",
+    "baseline": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 16335.735
+    },
+    "candidate": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 9793.662
+    }
+  },
+  {
+    "case": "mut1-620",
+    "profile": "O0g2+x6+o2",
+    "bytes": 1972876,
+    "input_sha256": "c7dc9ecce04d5d0031dd3225c9575ac8fc7231c62834e5d59eecf105e937d149",
+    "baseline": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 15898.985
+    },
+    "candidate": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 10546.399
+    }
+  },
+  {
+    "case": "mut1-625",
+    "profile": "O0g2+x6+o2",
+    "bytes": 2013634,
+    "input_sha256": "c239591e96a0aee1e1011e51e5134c73de7bf9a48530974a30b20872a0474a23",
+    "baseline": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 15516.133
+    },
+    "candidate": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 10578.996
+    }
+  },
+  {
+    "case": "mut1-634",
+    "profile": "O0g2+x6+o2",
+    "bytes": 2063054,
+    "input_sha256": "3ac8825369aa80eeca1b962a166e0cdbadbb16ccd3f1071e26742f577088cf8f",
+    "baseline": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 17700.624
+    },
+    "candidate": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 10852.84
+    }
+  },
+  {
+    "case": "mut1-642",
+    "profile": "O0g2+x6+o2",
+    "bytes": 1925097,
+    "input_sha256": "38f707e93886b14ea47c436375be2be1fcddff560694b0a7f3128f24cb583a57",
+    "baseline": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 16795.38
+    },
+    "candidate": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 10370.262999999999
+    }
+  },
+  {
+    "case": "mut1-796",
+    "profile": "O0g2+x6+o2",
+    "bytes": 2072454,
+    "input_sha256": "dced7e9231ef856d4876e3ac853e77ca58beb35658f86f746622cb7fa19519eb",
+    "baseline": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 17585.679
+    },
+    "candidate": {
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "failures": [],
+      "cpu_ms": 11397.769
+    }
+  }
+]
