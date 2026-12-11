@@ -56,6 +56,10 @@ export interface DecodedInstruction {
   builtinId?: number;
 }
 
+// Effects are populated before the instruction leaves the decoder.
+type PendingEffects = Omit<DecodedInstruction, "defs" | "uses"> &
+  Partial<Pick<DecodedInstruction, "defs" | "uses">>;
+
 export function decodeInstructionWord(
   words: Uint32Array,
   pc: number,
@@ -72,7 +76,7 @@ export function decodeInstructionWord(
     throw new Error(`opcode ${opcodeName(opcode)} at pc ${pc} needs ${width} words, ${words.length - pc} remain`);
   }
   const aux = width === 2 ? words[pc + 1] : undefined;
-  const insn: DecodedInstruction = {
+  const insn: PendingEffects = {
     pc,
     rawWord,
     width,
@@ -85,15 +89,19 @@ export function decodeInstructionWord(
     d: insnD(rawWord),
     e: insnE(rawWord),
     aux,
-    defs: [],
-    uses: [],
+    defs: undefined,
+    uses: undefined,
     jumpTarget: jumpTarget(rawWord, pc),
   };
   annotateEffects(insn, constantCount);
-  return insn;
+  // Allocate an empty list only if annotation supplied none. Each returned
+  // instruction still owns both lists, including the empty ones.
+  insn.defs ??= [];
+  insn.uses ??= [];
+  return insn as DecodedInstruction;
 }
 
-function annotateEffects(insn: DecodedInstruction, constantCount: number): void {
+function annotateEffects(insn: PendingEffects, constantCount: number): void {
   const { opcode, a, b, c, d, aux } = insn;
   switch (opcode) {
     case Opcode.LOADNIL:
