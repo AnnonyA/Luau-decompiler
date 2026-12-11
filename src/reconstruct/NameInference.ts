@@ -294,7 +294,8 @@ function hasAdjacentScratchCandidate(statements: readonly Statement[]): boolean 
 function foldScratchStatements(statements: Statement[]): Statement[] {
   // Overwritten stores are independent of adjacent callee/return folding.
   if (!hasAdjacentScratchCandidate(statements)) return dropOverwrittenGenerated(statements);
-  const { assignedBindings } = scratchBindings(statements);
+  const analysis = scratchBindings(statements);
+  const { assignedBindings } = analysis;
   const folded: Statement[] = [];
   for (let i = 0; i < statements.length; i++) {
     const current = statements[i]!;
@@ -351,7 +352,10 @@ function foldScratchStatements(statements: Statement[]): Statement[] {
     }
     folded.push(current);
   }
-  return dropOverwrittenGenerated(folded);
+  // Each rewrite consumes two adjacent statements and emits one. If the
+  // lengths agree, the original statement identities and lexical proof
+  // still describe the exact same sequence. Otherwise resolve again.
+  return dropOverwrittenGenerated(folded, folded.length === statements.length ? analysis : undefined);
 }
 
 function singleGeneratedAssign(statement: Statement): { name: string; value: Expression } | undefined {
@@ -398,7 +402,7 @@ function scratchBindings(statements: Statement[]): {
   return { assignedBindings, readBindings };
 }
 
-function dropOverwrittenGenerated(statements: Statement[]): Statement[] {
+function dropOverwrittenGenerated(statements: Statement[], analysis?: ReturnType<typeof scratchBindings>): Statement[] {
   // A last statement cannot be overwritten in this block. Do not resolve
   // bindings at all if every earlier statement fails a necessary condition.
   let hasDiscardableStore = false;
@@ -407,7 +411,7 @@ function dropOverwrittenGenerated(statements: Statement[]): Statement[] {
     if (assigned && isDiscardableInitializer(assigned.value)) { hasDiscardableStore = true; break; }
   }
   if (!hasDiscardableStore) return statements;
-  const { assignedBindings, readBindings } = scratchBindings(statements);
+  const { assignedBindings, readBindings } = analysis ?? scratchBindings(statements);
   const out: Statement[] = [];
   const items = [...statements];
   // The slow scan can cross only resolved stores of read-free values.
