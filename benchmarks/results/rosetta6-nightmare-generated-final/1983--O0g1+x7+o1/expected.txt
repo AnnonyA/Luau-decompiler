@@ -1,0 +1,99 @@
+L1	2	"fake1.5" 2
+L2	3	"ABC" 2 1
+Lx	1	20
+Ly	1	1
+Ly	1	2
+L3	2	"mine" 1
+L4	6	{"k"=1e-07,1="",2={1=1,2="10"},3=3} {"nil"="����",1="nil",2={1=65536,2="\
+"}} 135 0 2 9
+L5	8	"k,v,a,b,b2,a2,x,y,l,r,m,p,z,c1,c2,ck,cv,s1,s2,s3" 2 1 7 2 true "abc" {"count"=1,"key"=1,"x"=2,"y"=1}
+L6	4	{"1abc"=0,"end"="�",2=false} "%d%%" 0 "é"
+L9	4	nil 1 1 {"1abc"=0,"end"="�",2=false}
+L10	5	"a!" "zz!" nil -2 "one"
+L11	3	"hi child" true true
+L12	9	"b1" "b3" "b1" "b2" "b3" "b1" "other" "other" "other"
+L13	4	10.000000100000001 25.0000001 24.0000001 19.0000001
+L14	1	19.0000001
+L15	0	
+L16	3	nil nil 0
+L17	2	17.0000001 17.0000001
+L19	3	true "x y15" 9007199254740992
+L19	3	true "x y15" 9007199254740992
+L19	3	true "x y15" 9007199254740992
+L19	3	true "x y15" 9007199254740992
+L19	3	true "x y15" 9007199254740992
+L19	3	true "x y15" 9007199254740992
+L19	3	true "x y15" 9007199254740992
+L19	3	true "x y15" 9007199254740992
+L20	6	7 nil true 10 "s" 2
+L21	4	"10" 2 49 48
+Ls	3	"long\
+string{braces}" true "\"long\\\
+string\"| 3.14|ab  |ff"
+Lt	5	"abcabc" "{BRACES}" nil 13 "{{braces}}"
+L22	8	"k,v,a,b,b2,a2,x,y,l,r,m,p,z,c1,c2,ck,cv,s1,s2,s3" 2 1 7 2 true "abc" {"count"=1,"key"=1,"x"=2,"y"=1}
+L23	2	-13 -10
+L26	1	1
+L27	8	nil nil nil nil nil nil nil nil
+L28	4	nan nan nan nan
+L29	4	9 nan nan 0
+L30	2	nan ""
+L31	4	false -6.9999999 3 0
+L32	4	2.5 7.5 8.5 5.5
+L33	1	5.5
+L32	4	2.5 7.5 8.5 5.5
+L33	1	5.5
+L32	4	2.5 7.5 8.5 5.5
+L33	1	5.5
+L36	4	nan nan nan nan
+L37	1	nan
+L38	2	10 -2.5
+L36	4	nan nan nan nan
+L37	1	nan
+L38	2	10 4294967296
+L36	4	nan nan nan nan
+L37	1	nan
+L38	2	10 -65536
+L39	0	
+L40	4	nan nan nan nan
+L41	1	nan
+L42	5	0 "single|65536" nil nan true
+L43	3	12 13 46
+L44	4	11 12 41 4
+L45	8	"k,v,a,b,b2,a2,x,y,l,r,m,p,z,c1,c2,ck,cv,s1,s2,s3" 2 1 7 2 true "abc" {"count"=1,"key"=1,"x"=2,"y"=1}
+L46	4	nan "x yquote\"s0x yquote\"s0x yquote\"s0" 10 true
+L51	3	nil nil 0
+L52	1	10
+L53	4	9007199254740996 {"count"="0","end"=-2.5,"two words"="%d%%","y"="back\\slash"} -3 3
+L54	4	0 0 0 990
+L55	1	2
+L56	4	5 5 15 5
+L57	5	"a!" "zz!" nil 0 "one"
+L58	3	"hi child" true true
+L59	4	{"1abc"=3.141592653589793e+300,"count"="]]"} false true -2
+L60	3	2 -1 "a]]b"
+L61	4	-6 -4.5 -2.5 -5
+L62	1	-5
+L63	2	-18 -8
+L65	3	1 5 -20
+L66	3	nil nil 0
+L67	4	true false 1.2 "éfalse"
+L68	6	1073741824 1 -0 {-1=true,1e+300="]]"} 0 ""
+L69	8	"b1" "b0" "b1" "b1" "b1" "b1" nil "b3"
+L70	8	"k,v,a,b,b2,a2,x,y,l,r,m,p,z,c1,c2,ck,cv,s1,s2,s3" 2 1 7 2 true "abc" {"count"=1,"key"=1,"x"=2,"y"=1}
+L71	17	false "plain" false 5 false "prog:?: attempt to index nil with 'field'" false "prog:?: attempt to perform arithmetic (add) on number and table" true 0 false "handled: prog:?: x" true false "nested" false nil
+L72	2	4.5 5
+L74	4	1 -2 0 -1
+L75	1	-1
+L76	4	12 -12 4 2
+L77	1	-4
+L78	6	12 {1=4} {1=0.0000012,2=12,3=6,4=10,5=0} 12 {1e+300=-12} nil
+L79	1	8
+L80	4	11 11 15 11
+L81	6	{"two words"="false",1=0,2={1=inf,2=""},3="nil",4=3,5=-0.5} {"nil"="-0",1=1,2={1=1000,2="long\
+string"},3=0.5,4=0.5,true=1.1102230246251565e-16} 135 0 2 9
+L82	7	2 4 6 false true "table: 0x#1&s" 7
+L83	0	
+L85	0	
+L88	4	{1=127,2=3.141592653589793} {1="end",2="  spaced  "} nil false
+== Returned
