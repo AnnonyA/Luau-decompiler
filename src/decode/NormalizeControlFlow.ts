@@ -5515,7 +5515,15 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
     }
   }
   const linearDead = allocationSuffixesOnly ? undefined : linearDeadResults(proto);
-  const facts = allocationSuffixesOnly || linearDead !== undefined ? undefined : constantsAt(proto, joinedDivisions);
+  if (linearDead !== undefined) {
+    // The linear proof excludes branches, landing bundles and early returns.
+    // Every original instruction was reachable. Keep the same surviving
+    // words without building edge, reachability or pinned-target indices.
+    const kept = linearDead.instructions.filter(op => op.opcode !== Opcode.NOP && !linearDead.dead.has(op.pc));
+    return rebuildLinearPrototype(proto, kept);
+  }
+
+  const facts = allocationSuffixesOnly ? undefined : constantsAt(proto, joinedDivisions);
   if (facts?.size === 0) return proto;
   const original = proto.instructions;
   let numericFacts: Map<number,Facts>|undefined;
@@ -5539,7 +5547,7 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
   let directTargets: Set<number> | undefined;
   let pcToIndex: Map<number, number> | undefined;
   const noFacts: FactReader = new Map<number, Scalar>();
-  const rewritten = linearDead?.instructions ?? (facts === undefined ? [...original] : original.map((insn, at) => {
+  const rewritten = (facts === undefined ? [...original] : original.map((insn, at) => {
     let decision = insn.jumpTarget === undefined ? undefined : branchOf(insn, facts.get(insn.pc) ?? noFacts, proto);
     const prep = original[at - 1];
     if (decision === undefined && !proto.locals.length && !proto.feedback.length &&
@@ -5600,7 +5608,7 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
     }
     return insn;
   }));
-  const dead = linearDead?.dead ?? (facts === undefined ? new Set<number>() : deadResults(proto, rewritten, facts, joinedDivisions));
+  const dead = (facts === undefined ? new Set<number>() : deadResults(proto, rewritten, facts, joinedDivisions));
   for (let index = 0; index < rewritten.length; index++) {
     const insn = rewritten[index]!;
     if (dead.has(insn.pc)) rewritten[index] = { ...insn, opcode: Opcode.NOP, rawWord: 0, width: 1, aux: undefined,
@@ -6541,6 +6549,64 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
     return [{ ...insn, opcode: Opcode.NOP, rawWord: 0, width: 1, aux: undefined,
       jumpTarget: undefined, uses: [], defs: [] }];
   });
+  return rebuildNormalizedPrototype(proto, kept, thread);
+}
+
+/** In a proven linear packet there are no encoded PC edges to relocate.
+ * Keep the same instruction decoder and monotonic debug-boundary rules,
+ * but avoid a PC Map and temporary boxed word/line arrays. */
+function rebuildLinearPrototype(proto: Prototype, kept: DecodedInstruction[]): Prototype {
+  if (!kept.length) return proto;
+  const offsets = new Uint32Array(kept.length + 1);
+  let size = 0;
+  for (let i = 0; i < kept.length; i++) {
+    offsets[i] = size;
+    size += kept[i]!.width;
+  }
+  offsets[kept.length] = size;
+  const code = new Uint32Array(size);
+  for (let i = 0; i < kept.length; i++) {
+    const insn = kept[i]!, pc = offsets[i]!;
+    code[pc] = insn.rawWord;
+    if (insn.width === 2) code[pc + 1] = insn.aux!;
+  }
+  if (size === proto.code.length && code.every((word, pc) => word === proto.code[pc])) return proto;
+  const instructions = decodeCodeStream(code, proto.constants.length);
+  for (let i = 0; i < instructions.length; i++) {
+    const origin = kept[i]!;
+    instructions[i]!.originalPc = origin.originalPc ?? origin.pc;
+  }
+  const boundary = (pc: number): number => {
+    let low = 0, high = kept.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (kept[mid]!.pc < pc) low = mid + 1;
+      else high = mid;
+    }
+    return offsets[low]!;
+  };
+  let lineInfo: LineInfo | undefined;
+  if (proto.lineInfo) {
+    const absolute = new Int32Array(size);
+    let previous = 0;
+    for (let i = 0; i < kept.length; i++) {
+      const insn = kept[i]!, target = offsets[i]!;
+      for (let word = 0; word < insn.width; word++) {
+        const line = lineAt(proto, insn.pc + word) ?? proto.lineDefined;
+        absolute[target + word] = line - previous;
+        previous = line;
+      }
+    }
+    lineInfo = { lineGapLog2: 0, deltas: new Uint8Array(size), absolute };
+  }
+  return { ...proto, code, instructions, lineInfo,
+    locals: proto.locals.map(local => ({ ...local, startPc: boundary(local.startPc), endPc: boundary(local.endPc) })),
+    feedback: proto.feedback.map(item => ({ ...item, pc: boundary(item.pc) })),
+  };
+}
+
+function rebuildNormalizedPrototype(proto: Prototype, kept: DecodedInstruction[],
+  thread: (pc: number) => number): Prototype {
   // A pure jump cycle must remain a cycle, never become an empty function.
   if (kept.length === 0) return proto;
   const mapped = new Map<number, number>();
