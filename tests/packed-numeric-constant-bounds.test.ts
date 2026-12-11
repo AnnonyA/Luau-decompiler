@@ -187,6 +187,20 @@ describe("framed instruction and AUX budgets", () => {
       .toThrow(/instruction count 820000 exceeds limit 500000/);
   });
 
+  it("admits a bounded CLI-only extension without changing explicit or default API caps", () => {
+    const bytecode = chunk(largeFrame(500_512, 193_000));
+    const ordinary = {opcodeEncoding:"official"} as const;
+    const extended = {...ordinary, extendedFramedOperations:true};
+    expect(() => decodeBytecode(bytecode, ordinary)).toThrow(/exceeds limit 500000/);
+    const decoded = decodeBytecode(bytecode, extended).module.prototypes[0]!;
+    expect(decoded.instructions).toHaveLength(500_512);
+    expect(decoded.code).toHaveLength(693_512);
+    expect(() => decodeBytecode(bytecode, {...extended, limits:{maxInstructionsPerPrototype:500_000}}))
+      .toThrow(/exceeds limit 500000/);
+    expect(() => decodeBytecode(chunk(largeFrame(500_513, 193_000)), extended))
+      .toThrow(/exceeds limit 500000/);
+  });
+
   it("still rejects excess real operations and truncated AUX", () => {
     const singleWord = Array(500_001).fill(abc(Opcode.LOADNIL, 0));
     expect(() => decodeBytecode(chunk(frame([], singleWord)), {opcodeEncoding:"official"}))

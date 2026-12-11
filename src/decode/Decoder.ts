@@ -18,12 +18,17 @@ export type OpcodeEncoding = "auto" | "official" | "roblox";
 export interface DecodeOptions {
   limits?: Partial<SafetyLimits>;
   opcodeEncoding?: OpcodeEncoding;
+  /** Bounded local CLI path for official framed code; explicit limits still win. */
+  extendedFramedOperations?: boolean;
 }
 
 export interface DecodeResult {
   module: BytecodeModule;
   profile: BytecodeProfile;
 }
+
+const CLI_EXTRA_OPERATIONS_PER_FRAME = 512;
+const CLI_EXTRA_OPERATIONS_PER_MODULE = 1024;
 
 export function decodeBytecode(input: Uint8Array | ArrayBuffer, options: DecodeOptions = {}): DecodeResult {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
@@ -72,7 +77,11 @@ export function decodeBytecode(input: Uint8Array | ArrayBuffer, options: DecodeO
   // validation-index saving, never the sum of savings across prototypes.
   // An explicit instruction limit keeps its raw-word meaning.
   const auxStorageBudget = options.limits?.maxInstructionsPerPrototype === undefined
-    ? {used: 0, transientCredit: 0}
+    ? {
+        used: 0,
+        transientCredit: 0,
+        extraOperationsLeft: options.extendedFramedOperations ? CLI_EXTRA_OPERATIONS_PER_MODULE : 0,
+      }
     : undefined;
   for (let id = 0; id < protoCount; id++) {
     prototypes.push(readPrototype(reader, id, version, typesVersion, strings, limits, encoding, numericPoolBudget, auxStorageBudget));
@@ -164,7 +173,7 @@ function readPrototype(
   limits: SafetyLimits,
   encoding: OpcodeEncodingState,
   numericPoolBudget: PackedNumericBudget,
-  auxStorageBudget: { used: number; transientCredit: number } | undefined,
+  auxStorageBudget: { used: number; transientCredit: number; extraOperationsLeft: number } | undefined,
 ): Prototype {
   let protoSize = 0;
   let protoStart = reader.offset;
@@ -195,7 +204,10 @@ function readPrototype(
   if (codeSize > limits.maxInstructionsPerPrototype) {
     const maxOperations = limits.maxInstructionsPerPrototype;
     const operations = auxStorageBudget && version >= 12 && encoding.value === "official"
-      ? countFramedOperations(reader, codeSize, protoStart + protoSize, maxOperations)
+      ? countFramedOperations(
+          reader, codeSize, protoStart + protoSize,
+          maxOperations + Math.min(CLI_EXTRA_OPERATIONS_PER_FRAME, auxStorageBudget.extraOperationsLeft),
+        )
       : undefined;
     if (!auxStorageBudget || operations === undefined) {
       throw new BytecodeError("limit", `instruction count ${codeSize} exceeds limit ${maxOperations}`, reader.offset);
@@ -209,6 +221,7 @@ function readPrototype(
       throw new BytecodeError("limit", `instruction count ${codeSize} exceeds limit ${maxOperations}`, reader.offset);
     }
     auxStorageBudget.used += extra;
+    auxStorageBudget.extraOperationsLeft -= Math.max(0, operations - maxOperations);
     auxStorageBudget.transientCredit = credit;
   }
   let code: Uint32Array = new Uint32Array(codeSize);

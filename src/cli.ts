@@ -55,7 +55,9 @@ if (command === "serve") {
   }
   // The version comment and separator are part of the logical source. The
   // first transport header identifies the build and is not a code line.
-  const result = decompile(bytes, {...options,nativeLinePrefix:EXPORTED_LUAU_HEADER_LINES});
+  const result = decompile(bytes, {
+    ...options, extendedFramedOperations: true, nativeLinePrefix: EXPORTED_LUAU_HEADER_LINES,
+  });
   if (!result.ok) {
     process.stderr.write(`${result.error}\n`);
     process.exit(1);
