@@ -1,0 +1,124 @@
+{
+  "scope": "Two serial, focused, exact-input checks, not a complete tier run",
+  "rosetta": "cfbdabca80a74b7742aa39bd62483c5b6075c5ac",
+  "adapter_sha256": "61602d3f2728a41fa760f86de4e311ccf53d3c820d23395b9c6f64862e0a7551",
+  "base_engine": "b7f2c4f4e4939221ada22e227780e1776b082252",
+  "candidate_engine": "23085f82077fbb7e15e1bedc6c14c4029a8eadf5",
+  "command": "RAYON_NUM_THREADS=1 rosetta fuzz --grammar nasty --seeds SEED..SEED_PLUS_ONE --profiles O0g2+x6+o2; capture then exec unchanged stock adapter; cmp bytecode",
+  "cases": {
+    "25114": {
+      "base": {
+        "sha256": "2b2658d9b1492c8e2247d73565fda1b24552b951b8046c97006b13e7bd8da368",
+        "size": 7080041,
+        "report": {
+          "generator": "typed-v3-nasty",
+          "cases": 1,
+          "profiles": [
+            "O0g2+x6+o2"
+          ],
+          "totals": {
+            "luvex": {
+              "refused": 1
+            }
+          },
+          "by_profile": {},
+          "failures": {}
+        },
+        "log": "luvex: 0/1 pass | 0 mismatch, 0 don't recompile, 0 decompile failures, 1 refused | 0 unusable inputs\n  refused     1x  unsupported (exit N): instruction count NN exceeds limit NN (offset NN)  (e.g. seed25114 O0g2+x6+o2)\n1 round trips in 15.5s\n",
+        "detail": "Refused: unsupported (exit 1): instruction count 575909 exceeds limit 500000 (offset 173209)\n"
+      },
+      "candidate": {
+        "sha256": "2b2658d9b1492c8e2247d73565fda1b24552b951b8046c97006b13e7bd8da368",
+        "size": 7080041,
+        "report": {
+          "generator": "typed-v3-nasty",
+          "cases": 1,
+          "profiles": [
+            "O0g2+x6+o2"
+          ],
+          "totals": {
+            "luvex": {
+              "pass": 1
+            }
+          },
+          "by_profile": {},
+          "failures": {},
+          "quality": {
+            "round_trips": 1,
+            "by_decompiler": {
+              "luvex": {
+                "round_trips": 1,
+                "similarity": 0.015891779912635684,
+                "size": 0.36102575023750383,
+                "locals": 4.396887159533074,
+                "nesting": 1,
+                "endless": 0,
+                "names": 7.377049180327869,
+                "cpu_ms_median": 23457.177000000003,
+                "cpu_ms_total": 23457.177000000003
+              }
+            }
+          }
+        },
+        "log": "luvex: 1/1 pass | 0 mismatch, 0 don't recompile, 0 decompile failures, 0 refused | 0 unusable inputs\nreadability on the 1 round trips every decompiler passed:\n  decompiler  similarity   size  locals  nesting  endless  names g2  cpu ms\n  luvex             0.0%  0.36x   4.40x    +1.00        0      7.4%  23457.18\n1 round trips in 32.3s\n"
+      }
+    },
+    "25429": {
+      "base": {
+        "sha256": "b3b7236215cbd75f89c9ac25ce13692ee69af9cdc572d895356fc9a98fbde23d",
+        "size": 6464529,
+        "report": {
+          "generator": "typed-v3-nasty",
+          "cases": 1,
+          "profiles": [
+            "O0g2+x6+o2"
+          ],
+          "totals": {
+            "luvex": {
+              "refused": 1
+            }
+          },
+          "by_profile": {},
+          "failures": {}
+        },
+        "log": "luvex: 0/1 pass | 0 mismatch, 0 don't recompile, 0 decompile failures, 1 refused | 0 unusable inputs\n  refused     1x  unsupported (exit N): instruction count NN exceeds limit NN (offset NN)  (e.g. seed25429 O0g2+x6+o2)\n1 round trips in 14.8s\n",
+        "detail": "Refused: unsupported (exit 1): instruction count 522444 exceeds limit 500000 (offset 172244)\n"
+      },
+      "candidate": {
+        "sha256": "b3b7236215cbd75f89c9ac25ce13692ee69af9cdc572d895356fc9a98fbde23d",
+        "size": 6464529,
+        "report": {
+          "generator": "typed-v3-nasty",
+          "cases": 1,
+          "profiles": [
+            "O0g2+x6+o2"
+          ],
+          "totals": {
+            "luvex": {
+              "pass": 1
+            }
+          },
+          "by_profile": {},
+          "failures": {},
+          "quality": {
+            "round_trips": 1,
+            "by_decompiler": {
+              "luvex": {
+                "round_trips": 1,
+                "similarity": 0.002676097210496664,
+                "size": 0.35821964238008613,
+                "locals": 4.039370078740157,
+                "nesting": 1,
+                "endless": 0,
+                "names": 8.130081300813007,
+                "cpu_ms_median": 21537.375999999997,
+                "cpu_ms_total": 21537.375999999997
+              }
+            }
+          }
+        },
+        "log": "luvex: 1/1 pass | 0 mismatch, 0 don't recompile, 0 decompile failures, 0 refused | 0 unusable inputs\nreadability on the 1 round trips every decompiler passed:\n  decompiler  similarity   size  locals  nesting  endless  names g2  cpu ms\n  luvex             0.0%  0.36x   4.04x    +1.00        0      8.1%  21537.38\n1 round trips in 29.7s\n"
+      }
+    }
+  }
+}
