@@ -1,0 +1,14 @@
+{
+  "profile": "O0g2+x6+o2",
+  "inventory_total": 48,
+  "archived_exact_passes": 11,
+  "explicit_pairs": 37,
+  "explicit_pairs_both_pass": 37,
+  "paired_cpu_sum_ms": {
+    "baseline": 627695.073,
+    "candidate": 393532.139
+  },
+  "median_paired_reduction_percent": 37.58523625278922,
+  "candidate_cpu_lower_pairs": 37,
+  "note": "Diagnostic serial single-pass CPU, not randomized order, not hosted or official tier score. Archived passes excluded from CPU comparison."
+}
