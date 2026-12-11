@@ -907,17 +907,27 @@ function inlineStatements(statements: Statement[]): Statement[] {
   let budget=100_000;
   for (;;) {
     const {bindings}=analyzeBindings(body);
-    const owners=new Map<Expression,(typeof bindings)[number]>();
     const positions=new Map<Statement,number>();
     for(let i=0;i<body.statements.length;i++)positions.set(body.statements[i]!,i);
-    const shadows=new Map<string,number[]>();
-    for(const binding of bindings) {
-      for(const ref of binding.reads)owners.set(ref.node,binding);
-      const position=positions.get(binding.declaration as Statement);
-      if(binding.scope!==body || position===undefined)continue;
-      const list=shadows.get(binding.name) ?? [];
-      list.push(position);shadows.set(binding.name,list);
-    }
+    // Literal-only candidates need neither reader identities nor shadow slots.
+    // Build both from the same unchanged binding snapshot on the first read.
+    let lookup: {
+      owners: Map<Expression,(typeof bindings)[number]>;
+      shadows: Map<string,number[]>;
+    } | undefined;
+    const lexicalLookup = () => {
+      if(lookup)return lookup;
+      const owners=new Map<Expression,(typeof bindings)[number]>();
+      const shadows=new Map<string,number[]>();
+      for(const binding of bindings) {
+        for(const ref of binding.reads)owners.set(ref.node,binding);
+        const position=positions.get(binding.declaration as Statement);
+        if(binding.scope!==body || position===undefined)continue;
+        const list=shadows.get(binding.name) ?? [];
+        list.push(position);shadows.set(binding.name,list);
+      }
+      return lookup={owners,shadows};
+    };
     const removed = new Set<number>();
     const changed = new Map<number, Statement>();
     const current = (position: number) => changed.get(position) ?? body.statements[position]!;
@@ -931,6 +941,7 @@ function inlineStatements(statements: Statement[]): Statement[] {
       if(--budget<0)return false;
       if(value.kind === "literal")return true;
       if(value.kind === "identifier") {
+        const {owners,shadows}=lexicalLookup();
         const owner=owners.get(value);
         return !!owner && owner.declaration.kind === "local" && !owner.writes.length &&
           !(shadows.get(owner.name) ?? []).some(position=>position>from && position<to && !removed.has(position));
@@ -1002,7 +1013,7 @@ function inlineStatements(statements: Statement[]): Statement[] {
     const stableNonCandidateReads = (value: Expression): boolean => {
       if (value.kind === "literal") return true;
       if (value.kind === "identifier") {
-        const owner = owners.get(value);
+        const owner = lexicalLookup().owners.get(value);
         if (!owner || owner.declaration.kind !== "local") return false;
         if (owner.scope !== body) return true;
         const {names, values} = owner.declaration;
@@ -1015,20 +1026,20 @@ function inlineStatements(statements: Statement[]): Statement[] {
     // Incremental replacements preserve candidate use identities and
     // their statement positions. Index the eligible scope and position pairs
     // once per binding graph instead of revisiting nested bindings each time.
-    const candidates = bindings.flatMap(binding => {
-      if (binding.scope !== body) return [];
+    const candidates: Array<{binding:(typeof bindings)[number]; from:number; to:number; use:(typeof bindings)[number]["reads"][number]}> = [];
+    for (const binding of bindings) {
+      if (binding.scope !== body) continue;
       const declaration = binding.declaration;
       const value = declaration.kind === "local" && declaration.names.length === 1 &&
         declaration.values.length === 1 ? declaration.values[0] : undefined;
       // Replacing an identifier use can turn that entire initializer into
       // a table. No other root expression can change its kind in this epoch.
-      if (value?.kind !== "table" && value?.kind !== "identifier") return [];
+      if (value?.kind !== "table" && value?.kind !== "identifier") continue;
       const from = positions.get(binding.declaration as Statement);
       const use = binding.reads[0];
       const to = use && positions.get(use.statement);
-      return use && from !== undefined && to !== undefined && to > from
-        ? [{binding, from, to, use}] : [];
-    });
+      if (use && from !== undefined && to !== undefined && to > from) candidates.push({binding, from, to, use});
+    }
     // Keep candidate order, but retire endpoints that disappeared from
     // this binding graph. Removed positions cannot become live again until
     // the outer loop builds a new binding graph.
