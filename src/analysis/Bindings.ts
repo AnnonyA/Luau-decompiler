@@ -29,19 +29,38 @@ const emptyReferences: readonly Reference[] = Object.freeze([]);
 export function analyzeBindings(
   root: Block, captures?: Map<Block, Set<string>>, assignmentSpellings?: Set<string>,
 ): { bindings: LexicalBinding[]; globals: Set<string>; globalWrites: Set<string> } {
+  return walkBindings(root, captures, assignmentSpellings, true);
+}
+
+/** The naming pipeline sometimes needs scope resolution but not the
+ * reference inventory. Keep the same traversal, recording lexical depth
+ * alone when declaring each visible name. */
+export function summarizeBindings(root: Block, captures?: Map<Block, Set<string>>): {
+  globals: Set<string>; globalWrites: Set<string>;
+} {
+  const {globals, globalWrites} = walkBindings(root, captures, undefined, false);
+  return {globals, globalWrites};
+}
+
+function walkBindings(root: Block, captures: Map<Block, Set<string>> | undefined,
+  assignmentSpellings: Set<string> | undefined, recordReferences: boolean,
+): { bindings: LexicalBinding[]; globals: Set<string>; globalWrites: Set<string> } {
   const bindings: LexicalBinding[] = [], globals = new Set<string>();
   const globalWrites = new Set<string>();
   // One lookup per reference, independent of lexical nesting. Record each
   // declaration in nested blocks (including duplicate spellings), so leaving
   // a block can restore the declarations it shadowed in reverse order.
-  const visible = new Map<string, LexicalBinding>();
+  const visible = new Map<string, LexicalBinding | number>();
   const undoNames: string[] = [];
-  const undoBindings: (LexicalBinding | undefined)[] = [];
+  const undoBindings: (LexicalBinding | number | undefined)[] = [];
   let scopeDepth = 0;
   const functions = [root];
   const declare = (name: string, declaration: Statement | Expression, scope: Block, declarationIndex?: number) => {
-    const binding: LexicalBinding = {name,declaration,declarationIndex,scope,depth:functions.length-1,reads:emptyReferences,writes:emptyReferences,captured:false};
-    bindings.push(binding);
+    const depth=functions.length-1;
+    const binding: LexicalBinding | number = recordReferences
+      ? {name,declaration,declarationIndex,scope,depth,reads:emptyReferences,writes:emptyReferences,captured:false}
+      : depth;
+    if (typeof binding !== "number") bindings.push(binding);
     if (scopeDepth !== 0) {
       undoNames.push(name);
       undoBindings.push(visible.get(name));
@@ -50,27 +69,29 @@ export function analyzeBindings(
   };
   const reference = (node: Identifier, scope: Block, statement: Statement, write=false, declarationRoot=false) => {
     const binding = visible.get(node.name);
-    if (!binding) {
+    if (binding === undefined) {
       globals.add(node.name);
       if (write) globalWrites.add(node.name);
       return;
     }
-    const key = write ? "writes" : "reads";
-    const list = binding[key];
-    const ref = {node,scope,statement,declarationRoot};
-    if (list === emptyReferences) binding[key] = [ref];
-    else (list as Reference[]).push(ref); // Allocated only above, while constructing the analysis.
-
-    if (functions.length - 1 > binding.depth) {
-      binding.captured = true;
+    const depth = typeof binding === "number" ? binding : binding.depth;
+    if (typeof binding !== "number") {
+      const key = write ? "writes" : "reads";
+      const list = binding[key];
+      const ref = {node,scope,statement,declarationRoot};
+      if (list === emptyReferences) binding[key] = [ref];
+      else (list as Reference[]).push(ref);
+      if (functions.length - 1 > depth) binding.captured = true;
+    }
+    if (functions.length - 1 > depth) {
       // Forward a grandchild's free binding through each enclosing closure.
       // At each boundary this spelling identifies one visible outer binding.
-      if (captures) for (let i = functions.length - 1; i > binding.depth; i--) {
+      if (captures) for (let i = functions.length - 1; i > depth; i--) {
         const body = functions[i]!;
         let names = captures.get(body);
         if (!names) captures.set(body, names = new Set());
-        if (names.has(binding.name)) break;
-        names.add(binding.name);
+        if (names.has(node.name)) break;
+        names.add(node.name);
       }
     }
   };

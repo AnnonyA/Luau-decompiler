@@ -1,6 +1,6 @@
 import type { Block, Chunk, Expression, Statement } from "../ast/Ast.js";
 import { NameAllocator, isValidIdentifier } from "./Naming.js";
-import { analyzeBindings, replaceReferences, type LexicalBinding } from "../analysis/Bindings.js";
+import { analyzeBindings, summarizeBindings, replaceReferences, type LexicalBinding } from "../analysis/Bindings.js";
 import {
   INSTANCE_METHODS, STRING_METHODS, argumentSlot, emptyUseSummary, lowerCamel, nameFromFieldKey,
   nameFromInitializer, nameFromUses, plural, singular, type UseSummary,
@@ -48,7 +48,7 @@ export function repairUndeclaredAutoLocals(ast: Chunk, allocatedNames?: Readonly
   // spelling alone (index, value, count, ...) cannot justify a local binding.
   // Keep the legacy AST-only repair when no provenance inventory is supplied.
   const globals = allocatedNames === undefined ? new Set<string>()
-    : new Set([...analyzeBindings(ast.body).globals].filter(name => !allocatedNames.has(name)));
+    : new Set([...summarizeBindings(ast.body).globals].filter(name => !allocatedNames.has(name)));
   return { kind: "chunk", body: repairBlock(ast.body, [globals]) };
 }
 
@@ -1218,7 +1218,7 @@ function note(binding: Binding | undefined, name: string | undefined, score: num
 function renameChunk(ast: Chunk): Chunk {
   const bindings: Binding[] = [];
   const captures = new Map<Block, Set<string>>();
-  const { globals } = analyzeBindings(ast.body, captures);
+  const { globals } = summarizeBindings(ast.body, captures);
   const methodCaptures = new Set<Binding>();
   collect(ast.body.statements, { bindings, captures, methodCaptures }, [new Map()], 0, 0);
   const names = allocate(bindings);

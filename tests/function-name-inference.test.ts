@@ -1,6 +1,6 @@
 import {expect, it} from 'vitest';
 import {block, chunk, ident, lit, type Expression, type Statement} from '../src/ast/Ast.ts';
-import {analyzeBindings} from '../src/analysis/Bindings.ts';
+import {analyzeBindings, summarizeBindings} from '../src/analysis/Bindings.ts';
 import {inferHumanNames} from '../src/reconstruct/NameInference.ts';
 import {styleLocalNames} from '../src/reconstruct/NameStyle.ts';
 import {printLuau} from '../src/print/LuauPrinter.ts';
@@ -232,4 +232,34 @@ it('keeps new initializer candidates after a table replaces a one-use alias', ()
   expect(output.match(/makeTagged\(\)/g)).toHaveLength(1);
   expect(output.indexOf('makeTagged()')).toBeLessThan(output.indexOf('barrier()'));
   expect(output.indexOf('barrier()')).toBeLessThan(output.indexOf('emit('));
+});
+
+it('summarizes ordered globals and transitive captures without treating depth zero or repeat locals as global', () => {
+  const capturedRead = ident('outer');
+  const condition = ident('done');
+  const innerBody = block([returns(capturedRead, ident('self'), ident('g'))]);
+  const methodBody = block([{kind: 'function-decl', local: true, name: 'inner', params: [],
+    isVararg: false, body: innerBody}, returns(ident('inner'))]);
+  const root = block([
+    {kind: 'local', names: ['outer', 'self'], values: [ident('seed'), lit(false)]},
+    {kind: 'repeat', test: condition, body: block([
+      {kind: 'local', names: ['done'], values: [ident('check')]},
+      {kind: 'assign', targets: [ident('out'), ident('outer')], values: [ident('done'), lit(true)]},
+    ])},
+    {kind: 'function-decl', local: false, name: 'T:read', params: [], isVararg: false, body: methodBody},
+    returns(ident('done'), ident('self')),
+  ]);
+  const fullCaptures = new Map(), summaryCaptures = new Map();
+  const full = analyzeBindings(root, fullCaptures);
+  const summary = summarizeBindings(root, summaryCaptures);
+  expect([...summary.globals]).toEqual(['seed', 'check', 'out', 'T', 'g', 'done']);
+  expect([...summary.globalWrites]).toEqual(['out']);
+  expect([...summary.globals]).toEqual([...full.globals]);
+  expect([...summary.globalWrites]).toEqual([...full.globalWrites]);
+  expect([...summaryCaptures.keys()]).toEqual([innerBody, methodBody]);
+  for (const [body, names] of fullCaptures) expect([...summaryCaptures.get(body)]).toEqual([...names]);
+  expect([...summaryCaptures.get(innerBody)]).toEqual(['outer', 'self']);
+  expect([...summaryCaptures.get(methodBody)]).toEqual(['outer']);
+  expect(full.bindings.find(binding => binding.name === 'done')?.reads[1]?.node).toBe(condition);
+  expect(full.bindings.find(binding => binding.name === 'outer')?.reads[0]?.node).toBe(capturedRead);
 });
