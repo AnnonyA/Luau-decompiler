@@ -1,0 +1,15 @@
+{
+  "resources": {
+    "bytecode size": 2,
+    "instruction count": 60,
+    "constant count": 2
+  },
+  "sections": {
+    "cases": 3,
+    "libraries": 6,
+    "generated": 34,
+    "gauntlet": 21
+  },
+  "prior_verified": 17,
+  "new_pairs": 3
+}

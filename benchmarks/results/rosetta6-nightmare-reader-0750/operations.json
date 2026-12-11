@@ -1,0 +1,29 @@
+[
+  {
+    "case": "nasty22744",
+    "detail": "Refused: unsupported (exit 1): instruction count 788949 exceeds limit 500000 (offset 195889)",
+    "words": 788949,
+    "limit": 500000,
+    "offset": 195889,
+    "operations": 529213,
+    "aux_words": 259736
+  },
+  {
+    "case": "nasty25628",
+    "detail": "Refused: unsupported (exit 1): instruction count 890050 exceeds limit 500000 (offset 8517)",
+    "words": 890050,
+    "limit": 500000,
+    "offset": 8517,
+    "operations": 594524,
+    "aux_words": 295526
+  },
+  {
+    "case": "nasty25940",
+    "detail": "Refused: unsupported (exit 1): instruction count 810349 exceeds limit 500000 (offset 30023)",
+    "words": 810349,
+    "limit": 500000,
+    "offset": 30023,
+    "operations": 542910,
+    "aux_words": 267439
+  }
+]
