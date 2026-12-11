@@ -1,0 +1,258 @@
+{
+  "maxWordsPerOperation": 2,
+  "limits": {
+    "bytes": 16777216,
+    "operations": 500000
+  },
+  "localEvidenceRows": 34,
+  "localPass": 8,
+  "localConfirmedCaps": 26,
+  "officialDetailOnlyCaps": 30,
+  "sameInputSameLimitsOnly": {
+    "blockers": 56,
+    "eligible": 739,
+    "maxPasses": 683
+  },
+  "note": "Official-detail bounds only, no new replay of remaining rows. Ceiling conditional on same inputs, eligibility, and unchanged engine admission caps, not a forecast or score.",
+  "provenByOfficialDetail": [
+    {
+      "section": "generated",
+      "case": "nasty1017",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1254928,
+      "minOperations": 627464,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1037",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1217438,
+      "minOperations": 608719,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1079",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1065444,
+      "minOperations": 532722,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1117",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1217139,
+      "minOperations": 608570,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1137",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1161800,
+      "minOperations": 580900,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1185",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1109994,
+      "minOperations": 554997,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1227",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1273576,
+      "minOperations": 636788,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1257",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1339346,
+      "minOperations": 669673,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1285",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1420945,
+      "minOperations": 710473,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1319",
+      "profile": "O0g2+x6+o2",
+      "reportedBytes": 18103664,
+      "maxBytes": 16777216
+    },
+    {
+      "section": "generated",
+      "case": "nasty1419",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1063173,
+      "minOperations": 531587,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1485",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1315214,
+      "minOperations": 657607,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1491",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1067320,
+      "minOperations": 533660,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1527",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1370093,
+      "minOperations": 685047,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1589",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1296409,
+      "minOperations": 648205,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1603",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1293519,
+      "minOperations": 646760,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1609",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1208835,
+      "minOperations": 604418,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1627",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1074627,
+      "minOperations": 537314,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1633",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1199778,
+      "minOperations": 599889,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1643",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1202881,
+      "minOperations": 601441,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1663",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1170671,
+      "minOperations": 585336,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1697",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1190792,
+      "minOperations": 595396,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1737",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1100788,
+      "minOperations": 550394,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1775",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1381528,
+      "minOperations": 690764,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1787",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1336143,
+      "minOperations": 668072,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1897",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1174435,
+      "minOperations": 587218,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1935",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1188233,
+      "minOperations": 594117,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1959",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1178230,
+      "minOperations": 589115,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1983",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1365417,
+      "minOperations": 682709,
+      "maxOperations": 500000
+    },
+    {
+      "section": "generated",
+      "case": "nasty1997",
+      "profile": "O0g2+x6+o2",
+      "reportedWords": 1190131,
+      "minOperations": 595066,
+      "maxOperations": 500000
+    }
+  ]
+}
