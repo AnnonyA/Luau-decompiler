@@ -24,7 +24,7 @@ import type { DecodedInstruction } from "../decode/DecodedInstruction.js";
 import { BuiltinFunction, CaptureType, Opcode, isFastCall } from "../decode/Opcode.js";
 import {lineAt, type BytecodeModule, type Prototype} from "../decode/Prototype.js";
 import type { Diagnostic } from "../diagnostics.js";
-import { buildSsa, type SsaFunction } from "../ssa/SsaBuilder.js";
+import { buildSsa, buildSsaForSource, ssaDefAt, ssaUseAt, type SsaFunction } from "../ssa/SsaBuilder.js";
 import { openTailsAt } from "../dataflow/OpenTails.js";
 import { computeLiveness, type Liveness } from "../dataflow/Liveness.js";
 import { NameAllocator, debugNameAt, isValidIdentifier, parameterNames, variadicEntryLabel } from "./Naming.js";
@@ -51,10 +51,14 @@ export interface FunctionIr {
 }
 
 export function analyzePrototype(prototype: Prototype): FunctionIr {
+  return analyzePrototypeInner(prototype, false);
+}
+
+function analyzePrototypeInner(prototype: Prototype, sourceOnly: boolean): FunctionIr {
   const cfg = buildControlFlowGraph(prototype);
   const dominators = computeDominators(cfg);
   const postDominators = computePostDominators(cfg);
-  const ssa = buildSsa(cfg, dominators);
+  const ssa = sourceOnly ? buildSsaForSource(cfg, dominators) : buildSsa(cfg, dominators);
   const loops = findNaturalLoops(cfg, dominators);
   const structure = structureControlFlow(cfg, dominators, postDominators, loops);
   return { cfg, dominators, postDominators, ssa, loops, structure };
@@ -298,6 +302,22 @@ export function reconstructFunction(
   parentContext?: ChildContext,
   guardedNumericIds?: ReadonlySet<number>,
 ): ReconstructedFunction {
+  return reconstruct(module, proto, parentContext, guardedNumericIds, false);
+}
+
+/** Source-only entry point. Keep the inspection SSA on reconstructFunction. */
+export function reconstructSourceFunction(
+  module: BytecodeModule, proto: Prototype, guardedNumericIds?: ReadonlySet<number>,
+): Omit<ReconstructedFunction, "ir"> {
+  // The later AST passes do not need to keep the analysis graph alive.
+  const {ir: _inspection, ...source} = reconstruct(module, proto, undefined, guardedNumericIds, true);
+  return source;
+}
+
+function reconstruct(
+  module: BytecodeModule, proto: Prototype, parentContext: ChildContext | undefined,
+  guardedNumericIds: ReadonlySet<number> | undefined, sourceOnly: boolean,
+): ReconstructedFunction {
   const allocator = parentContext ? new NameAllocator(parentContext.allocator) : moduleNameAllocator(module);
   const seen = new Set<number>(), reusable = new Set<number>();
   for (const owner of module.prototypes) for (const instruction of owner.instructions) {
@@ -306,7 +326,7 @@ export function reconstructFunction(
     if (seen.has(id)) reusable.add(id);
     else seen.add(id);
   }
-  const names = new ReconstructionNames(analyzeClosureCachePriming(module), reusable, guardedNumericIds);
+  const names = new ReconstructionNames(analyzeClosureCachePriming(module), reusable, guardedNumericIds, sourceOnly);
   const result = buildFunction(module, proto, allocator, parentContext?.captures ?? new Map(), names);
   names.finish();
   return result;
@@ -317,7 +337,7 @@ export function reconstructFunction(
 export class ReconstructionNames {
   constructor(readonly closureCachePrimes: ReadonlyMap<string, readonly CaptureIdentity[]>,
     readonly reusableCaptureProtos: ReadonlySet<number>,
-    readonly guardedNumericIds?: ReadonlySet<number>) {}
+    readonly guardedNumericIds?: ReadonlySet<number>, readonly sourceOnly = false) {}
   readonly closureIdentityDiagnostics: Diagnostic[] = [];
   private readonly identityNotes = new Set<string>();
   identityDiagnostic(code: string, prototypeId: number, pc: number, message: string): void {
@@ -376,7 +396,7 @@ function buildFunction(
     const free = analyzeBindings(block([{kind: "return", values: expressions}])).globals;
     for (const name of free) allocator.protectCapture(name);
   }
-  const ir = analyzePrototype(proto);
+  const ir = analyzePrototypeInner(proto, names.sourceOnly);
   const builder = new SourceBuilder(module, proto, ir, allocator, captures, names, family);
   const reconstructedBody = block(builder.build());
   const body = proto.locals.length ? groupDebugDeclarations(reconstructedBody) : reconstructedBody;
@@ -802,7 +822,7 @@ export class SourceBuilder {
       // proof across parent activations. Self captures also need cache modeling.
       if (cap.capture?.type !== CaptureType.VAL || cap.capture.source === insn.a) return undefined;
       const home = this.ir.cfg.blockOfPc.get(cap.pc)!;
-      let value = this.ir.ssa.useAt.get(`${home}:${cap.pc}:${cap.capture.source}`);
+      let value = ssaUseAt(this.ir.ssa, home, cap.pc, cap.capture.source);
       const seen = new Set<number>();
       while (value !== undefined && !seen.has(value)) {
         seen.add(value);
@@ -1924,7 +1944,7 @@ export class SourceBuilder {
       if(b.fallthrough===undefined||b.fallthrough!==b.branch||
         (last?.opcode!==Opcode.JUMPIF&&last?.opcode!==Opcode.JUMPIFNOT)||
         b.instructions.slice(0,-1).some(i=>i.opcode!==Opcode.NOP))break;
-      const value=this.ir.ssa.useAt.get(`${id}:${last.pc}:${last.a}`);
+      const value=ssaUseAt(this.ir.ssa, id, last.pc, last.a);
       const kind=value===undefined?undefined:this.ir.ssa.values[value]?.op.kind;
       // An otherwise unused call or lookup could be deferred to this one
       // read. Skip only values already held in a join/parameter slot or inert.
@@ -2179,8 +2199,8 @@ export class SourceBuilder {
     if (!prep) return false;
     const home = this.ir.cfg.blockOfPc.get(prep.pc);
     if (home === undefined) return false;
-    const callee = this.ir.ssa.useAt.get(`${home}:${prep.pc}:${base}`);
-    const slot = this.ir.ssa.useAt.get(`${home}:${prep.pc}:${register}`);
+    const callee = ssaUseAt(this.ir.ssa, home, prep.pc, base);
+    const slot = ssaUseAt(this.ir.ssa, home, prep.pc, register);
     if (callee === undefined || slot === undefined) return false;
     const producer = this.ir.ssa.values[callee]?.instruction;
     return producer !== undefined && producer === this.ir.ssa.values[slot]?.instruction &&
@@ -4069,7 +4089,7 @@ export class SourceBuilder {
       if (block.successors.length !== 1 || block.instructions.some(op => op.pc > sink.pc &&
           op.opcode !== Opcode.JUMP && op.opcode !== Opcode.NOP)) return false;
     }
-    const value = ssa.useAt.get(`${home}:${sink.pc}:${sink.a}`);
+    const value = ssaUseAt(ssa, home, sink.pc, sink.a);
     const reaching = value === undefined ? undefined : ssa.values[value];
     const allocation = reaching?.instruction;
     const noOpenCell = (op: DecodedInstruction, block: number) =>
@@ -4117,7 +4137,7 @@ export class SourceBuilder {
     const owner = this.env.get(sink.a);
     if (!owner?.name || !owner.pinned || owner.alias || owner.forwardRef || !this.isDeclaredInScope(owner.name)) return undefined;
     const cfg=this.ir.cfg, home=cfg.blockOfPc.get(sink.pc);
-    const id=home===undefined?undefined:this.ir.ssa.useAt.get(`${home}:${sink.pc}:${sink.a}`);
+    const id=home===undefined?undefined:ssaUseAt(this.ir.ssa, home, sink.pc, sink.a);
     const value=id===undefined?undefined:this.ir.ssa.values[id];
     // A prior closure in a reused register is harmless only if the
     // original CLOSEUPVALS has already detached every reaching cell.
@@ -4362,8 +4382,8 @@ export class SourceBuilder {
            i.opcode===Opcode.SETLIST&&i.c===0&&i.b<=reg) return;
         if(!i.uses.includes(reg))continue;
         if(i.opcode!==Opcode.SETTABLE||i.b!==reg||i.a===reg||i.c===reg)return;
-        recordWrites.push({block:id,pc:i.pc,scalar:scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.a}`),false)&&
-          scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.c}`),true)});
+        recordWrites.push({block:id,pc:i.pc,scalar:scalar(ssaUseAt(this.ir.ssa, id, i.pc, i.a),false)&&
+          scalar(ssaUseAt(this.ir.ssa, id, i.pc, i.c),true)});
         stores.add(id);
       }
       if(foundSink)continue;
@@ -4468,8 +4488,8 @@ export class SourceBuilder {
            i.opcode===Opcode.SETLIST&&i.c===0&&i.b<=reg) return;
         if(!i.uses.includes(reg))continue;
         if(i.opcode!==Opcode.SETTABLE||i.b!==reg||i.a===reg||i.c===reg)return;
-        if(!scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.a}`),false)||
-           !scalar(this.ir.ssa.useAt.get(`${id}:${i.pc}:${i.c}`),true))nonScalarStore=true;
+        if(!scalar(ssaUseAt(this.ir.ssa, id, i.pc, i.a),false)||
+           !scalar(ssaUseAt(this.ir.ssa, id, i.pc, i.c),true))nonScalarStore=true;
         stores.add(id);
       }
       if(foundSink)continue;
@@ -6395,7 +6415,7 @@ export class SourceBuilder {
         if(!needs.has(dest))continue;
         // An ordinary scratch definition gets a new local. The hazard is
         // an inner phi reusing the old owner on just one outer arm.
-        const value=this.ir.ssa.defAt.get(`${id}:${op.pc}:${dest}`);
+        const value=ssaDefAt(this.ir.ssa, id, op.pc, dest);
         if(value!==undefined&&this.phiInputs.get(value)?.length)writes.add(dest);
       }
       work.push(...arm.successors);
@@ -7225,7 +7245,7 @@ export class SourceBuilder {
     const loop = this.currentLoop();
     const carried = loop && (this.loopPhiNames.get(`${loop.header}:${register}`) ??
       this.loopPhiNames.get(`${loop.latch}:${register}`));
-    const value = this.ir.ssa.defAt.get(`${home}:${insn.pc}:${register}`);
+    const value = ssaDefAt(this.ir.ssa, home, insn.pc, register);
     // The last write feeds the backedge phi, but earlier read/modify/write
     // steps in the same iteration still update that lexical accumulator.
     // Debug names starting mid-iteration cannot create a new shadow cell.
@@ -7337,7 +7357,7 @@ export class SourceBuilder {
     const slots = Array.from({length: count}, (_, i) => insn.a + i);
     if (slots.some(register => this.env.get(register)?.forwardRef)) return false;
     const owners = slots.map(register => {
-      const id = this.ir.ssa.defAt.get(`${home}:${insn.pc}:${register}`);
+      const id = ssaDefAt(this.ir.ssa, home, insn.pc, register);
       const keys = id === undefined ? [] : this.phiInputs.get(id) ?? [];
       return [...new Set(keys.flatMap(key => {
         const name = this.phiNames.get(key);
@@ -7391,7 +7411,7 @@ export class SourceBuilder {
     const exhaustion = this.iteratorExhaustion;
     if (insn && exhaustion && register < exhaustion.base) {
       const home = this.ir.cfg.blockOfPc.get(insn.pc);
-      const id = home !== exhaustion.entry ? undefined : this.ir.ssa.useAt.get(`${home}:${insn.pc}:${register}`);
+      const id = home !== exhaustion.entry ? undefined : ssaUseAt(this.ir.ssa, home, insn.pc, register);
       const value = id === undefined ? undefined : this.ir.ssa.values[id];
       if (value?.op.kind === "phi" && value.register === register && home !== undefined &&
           this.ir.dominators.dominates(value.block, home) &&

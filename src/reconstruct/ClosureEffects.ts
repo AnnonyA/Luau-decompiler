@@ -2,7 +2,7 @@ import type { ControlFlowGraph } from "../cfg/ControlFlowGraph.js";
 import type { DecodedInstruction } from "../decode/DecodedInstruction.js";
 import { Opcode } from "../decode/Opcode.js";
 import type { BytecodeModule, Prototype } from "../decode/Prototype.js";
-import type { SsaFunction } from "../ssa/SsaBuilder.js";
+import { ssaDefAt, ssaUseAt, type SsaFunction } from "../ssa/SsaBuilder.js";
 
 /** Small, deliberately closed effect proof for the interval between two loads
  * of a closure constant. In particular, a CALL is not harmless just because
@@ -13,7 +13,7 @@ export class ClosureEffects {
     private readonly cfg: ControlFlowGraph, private readonly ssa: SsaFunction) {}
 
   valueAt(insn: DecodedInstruction, register: number): number | undefined {
-    return this.ssa.useAt.get(`${this.cfg.blockOfPc.get(insn.pc)}:${insn.pc}:${register}`);
+    return ssaUseAt(this.ssa, this.cfg.blockOfPc.get(insn.pc), insn.pc, register);
   }
 
   root(value: number | undefined): number | undefined {
@@ -205,7 +205,7 @@ export class ClosureEffects {
     const load = this.proto.instructions[index];
     if (!load || (load.opcode !== Opcode.DUPCLOSURE && load.opcode !== Opcode.NEWCLOSURE)) return false;
     const home = this.cfg.blockOfPc.get(load.pc)!;
-    const closure = this.ssa.defAt.get(`${home}:${load.pc}:${load.a}`);
+    const closure = ssaDefAt(this.ssa, home, load.pc, load.a);
     if (closure === undefined) return false;
     const pending = [{id: this.cfg.blockOfPc.get(end)!, limit: end}], checked = new Map<number, number>();
     while (pending.length) {

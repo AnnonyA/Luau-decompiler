@@ -16,9 +16,56 @@ export interface SsaFunction {
   useAt: Map<string, number>;
 }
 
+type SsaIndexKey = string | number;
+type SourceSsaIndices = {
+  key: (block: number | undefined, pc: number, register: number) => SsaIndexKey;
+  uses: Map<SsaIndexKey, number>;
+  defs: Map<SsaIndexKey, number>;
+};
+
+const sourceSsaIndices = new WeakMap<SsaFunction, SourceSsaIndices>();
+
+function sourceIndices(blockCount: number): SourceSsaIndices {
+  const registerStride = 1024;
+  const pcStride = blockCount * registerStride;
+  const maxPc = Math.floor(Number.MAX_SAFE_INTEGER / pcStride) - 1;
+  return {
+    key(block, pc, register) {
+      // All three components still participate in the key. Reserve a
+      // complete PC window even at the upper bound of exact integers.
+      if (blockCount > 0 && block !== undefined && Number.isInteger(block) && block >= 0 && block < blockCount &&
+          Number.isInteger(pc) && pc >= 0 && pc <= maxPc &&
+          Number.isInteger(register) && register >= 0 && register < registerStride) {
+        return pc * pcStride + block * registerStride + register;
+      }
+      return `${block}:${pc}:${register}`;
+    },
+    uses: new Map(), defs: new Map(),
+  };
+}
+
+export function ssaUseAt(ssa: SsaFunction, block: number | undefined, pc: number, register: number): number | undefined {
+  const index = sourceSsaIndices.get(ssa);
+  return index ? index.uses.get(index.key(block, pc, register)) : ssa.useAt.get(`${block}:${pc}:${register}`);
+}
+
+export function ssaDefAt(ssa: SsaFunction, block: number | undefined, pc: number, register: number): number | undefined {
+  const index = sourceSsaIndices.get(ssa);
+  return index ? index.defs.get(index.key(block, pc, register)) : ssa.defAt.get(`${block}:${pc}:${register}`);
+}
+
 export function buildSsa(cfg: ControlFlowGraph, dominators: DominatorTree): SsaFunction {
+  return build(cfg, dominators, true);
+}
+
+/** Internal source reconstruction never enumerates inspection-only indices. */
+export function buildSsaForSource(cfg: ControlFlowGraph, dominators: DominatorTree): SsaFunction {
+  return build(cfg, dominators, false);
+}
+
+function build(cfg: ControlFlowGraph, dominators: DominatorTree, includeInspection: boolean): SsaFunction {
   const useAt = new Map<string, number>();
-  const liveness = computeLiveness(cfg);
+  const source = includeInspection ? undefined : sourceIndices(cfg.blocks.length);
   const values: SsaValue[] = [];
   const phis = new Map<number, PhiNode[]>();
   const versions = new Map<number, number>();
@@ -53,27 +100,31 @@ export function buildSsa(cfg: ControlFlowGraph, dominators: DominatorTree): SsaF
     addValue(register, cfg.entry, -1, { kind: "parameter", index: register }, "parameter");
   }
 
-  const phiByBlockReg = new Map<string, PhiNode>();
-  for (const [register, sites] of defsByRegisterFromCfg(cfg)) {
-    const work = [...sites];
-    const placed = new Set<number>();
-    while (work.length > 0) {
-      const blockId = work.pop()!;
-      for (const frontier of dominators.dominanceFrontier[blockId] ?? []) {
-        if (placed.has(frontier)) {
-          continue;
+  // With no frontier, every definition has an empty placement worklist.
+  // Neither scanning definition sites nor solving register liveness can
+  // affect the result in this case.
+  if (dominators.dominanceFrontier.some(frontier => frontier.length !== 0)) {
+    const liveness = computeLiveness(cfg);
+    for (const [register, sites] of defsByRegisterFromCfg(cfg)) {
+      const work = [...sites];
+      const placed = new Set<number>();
+      while (work.length > 0) {
+        const blockId = work.pop()!;
+        for (const frontier of dominators.dominanceFrontier[blockId] ?? []) {
+          if (placed.has(frontier)) {
+            continue;
+          }
+          if (!liveness.liveIn[frontier]?.has(register)) {
+            continue;
+          }
+          placed.add(frontier);
+          const value = addValue(register, frontier, cfg.blocks[frontier]!.startPc, { kind: "phi", operands: [] }, "phi");
+          const phi: PhiNode = { value: value.id, register, block: frontier, operands: [] };
+          const list = phis.get(frontier) ?? [];
+          list.push(phi);
+          phis.set(frontier, list);
+          work.push(frontier);
         }
-        if (!liveness.liveIn[frontier]?.has(register)) {
-          continue;
-        }
-        placed.add(frontier);
-        const value = addValue(register, frontier, cfg.blocks[frontier]!.startPc, { kind: "phi", operands: [] }, "phi");
-        const phi: PhiNode = { value: value.id, register, block: frontier, operands: [] };
-        const list = phis.get(frontier) ?? [];
-        list.push(phi);
-        phis.set(frontier, list);
-        phiByBlockReg.set(`${frontier}:${register}`, phi);
-        work.push(frontier);
       }
     }
   }
@@ -101,31 +152,33 @@ export function buildSsa(cfg: ControlFlowGraph, dominators: DominatorTree): SsaF
   const rename = (blockId: number): void => {
     const snapshot = new Map(current);
     stack.push(snapshot);
-    const defined: number[] = [];
+    const defined = includeInspection ? [] as number[] : undefined;
     for (const phi of phis.get(blockId) ?? []) {
       current.set(phi.register, phi.value);
-      defined.push(phi.value);
+      defined?.push(phi.value);
     }
 
     for (const insn of cfg.blocks[blockId]!.instructions) {
       const produced = lowerInstruction(insn, (register) => {
         const value = lookup(register, blockId, insn.pc);
-        useAt.set(`${blockId}:${insn.pc}:${register}`, value);
+        if (source) source.uses.set(source.key(blockId, insn.pc, register), value);
+        else useAt.set(`${blockId}:${insn.pc}:${register}`, value);
         return value;
       });
-      for (const use of produced.uses) {
+      if (includeInspection) for (const use of produced.uses) {
         values[use]?.uses.push(insn.pc);
       }
       produced.defs.forEach((def, index) => {
         const register = insn.defs[index] ?? insn.a;
         const value = addValue(register, blockId, insn.pc, def, classify(insn, index), insn);
         current.set(register, value.id);
-        defined.push(value.id);
-        defAt.set(`${blockId}:${insn.pc}:${register}`, value.id);
+        defined?.push(value.id);
+        if (source) source.defs.set(source.key(blockId, insn.pc, register), value.id);
+        else defAt.set(`${blockId}:${insn.pc}:${register}`, value.id);
       });
     }
 
-    blockValues.set(blockId, defined);
+    if (defined) blockValues.set(blockId, defined);
 
     for (const succ of cfg.blocks[blockId]!.successors) {
       for (const phi of phis.get(succ) ?? []) {
@@ -135,7 +188,7 @@ export function buildSsa(cfg: ControlFlowGraph, dominators: DominatorTree): SsaF
         if (phiValue && phiValue.op.kind === "phi") {
           phiValue.op.operands.push({ pred: blockId, value: incoming });
         }
-        values[incoming]?.uses.push(phi.value);
+        if (includeInspection) values[incoming]?.uses.push(phi.value);
       }
     }
 
@@ -159,16 +212,18 @@ export function buildSsa(cfg: ControlFlowGraph, dominators: DominatorTree): SsaF
     phi.operands.push({ pred: -1, value: incoming });
     const value = values[phi.value]!;
     if (value.op.kind === "phi") value.op.operands.push({ pred: -1, value: incoming });
-    values[incoming]!.uses.push(phi.value);
+    if (includeInspection) values[incoming]!.uses.push(phi.value);
   }
   rename(cfg.entry);
 
   const registerAt = new Map<string, number>();
-  for (const value of values) {
+  if (includeInspection) for (const value of values) {
     registerAt.set(`${value.block}:${value.pc}:${value.register}`, value.id);
   }
 
-  return { values, phis, defAt, blockValues, registerAt, useAt };
+  const result = { values, phis, defAt, blockValues, registerAt, useAt };
+  if (source) sourceSsaIndices.set(result, source);
+  return result;
 }
 
 function defsByRegisterFromCfg(cfg: ControlFlowGraph): Map<number, number[]> {

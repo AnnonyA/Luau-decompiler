@@ -141,7 +141,7 @@ import { Opcode } from "./decode/Opcode.js";
 import { DiagnosticBag, type Diagnostic } from "./diagnostics.js";
 import { disassembleModule } from "./disasm/Disassembler.js";
 import { printLuau, hasArtificialComments, type PrintOptions } from "./print/LuauPrinter.js";
-import { reconstructFunction } from "./reconstruct/Reconstructor.js";
+import { reconstructSourceFunction } from "./reconstruct/Reconstructor.js";
 import { exceedsGuardedNumericBudget } from "./reconstruct/GuardedNumericBudget.js";
 import { lowerClosureIdentity } from "./reconstruct/ClosureIdentityLowering.js";
 import { recoverClosureFactories } from "./reconstruct/ClosureInlineRecovery.js";
@@ -265,10 +265,10 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     const fallback = guardedNumericFallback(reconstructionModule);
     const guardedIds = fallback ? new Set(reconstructionModule.prototypes
       .filter((p, i) => p !== fallback.prototypes[i]).map(p => p.id)) : undefined;
-    let reconstructed = reconstructFunction(reconstructionModule, reconstructionModule.prototypes[main.id]!, undefined, guardedIds);
+    let reconstructed = reconstructSourceFunction(reconstructionModule, reconstructionModule.prototypes[main.id]!, guardedIds);
     if (fallback && exceedsGuardedNumericBudget(reconstructed.guardedNumericBodies)) {
       reconstructionModule = fallback;
-      reconstructed = reconstructFunction(reconstructionModule, reconstructionModule.prototypes[main.id]!);
+      reconstructed = reconstructSourceFunction(reconstructionModule, reconstructionModule.prototypes[main.id]!);
     }
     const factories = recoverClosureFactories(chunk(reconstructed.body.statements), reconstructionModule);
     const lowered = lowerClosureIdentity(factories.ast, reconstructionModule);
