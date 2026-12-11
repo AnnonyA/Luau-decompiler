@@ -172,16 +172,23 @@ function reusePrivateScalarIntervals(body:Block,parameters:number):void {
     }
     if(valid)stages.push({binding,start,last});
   }
-  if(stages.length<32||stages.length>512)return;
+  if(stages.length<32||stages.length>1024)return;
+  // Keep the existing bounded search for register reuse. For wider frames,
+  // try one private scratch entry per proven binding instead of searching a
+  // growing list of simultaneously live slots.
+  const wide=stages.length>512;
   stages.sort((a,b)=>a.start-b.start);
   const slots:{name:string;last:number;index:number}[]=[];
   const ownersBySlot:{binding:LexicalBinding;slot:typeof slots[number]}[]=[];
   for(const {binding,start,last} of stages){
-    let slot=slots.find(x=>x.last<start);
+    let slot=wide?undefined:slots.find(x=>x.last<start);
     if(!slot){
-      let name='luvexValue'+(slots.length+1);
-      while(names.has(name))name+='_';
-      names.add(name);
+      let name='';
+      if(!wide){
+        name='luvexValue'+(slots.length+1);
+        while(names.has(name))name+='_';
+        names.add(name);
+      }
       slot={name,last,index:slots.length+1};
       slots.push(slot);
     }
@@ -207,8 +214,8 @@ function reusePrivateScalarIntervals(body:Block,parameters:number):void {
       : {kind:'local',names:[scratch],values:[{kind:'table',fields:[]}]};
     return block([storage,...statements]);
   };
-  const packed=build();
-  const scalarPeak=activeLexicalPeak(packed,parameters);
+  const packed=wide?undefined:build();
+  const scalarPeak=packed===undefined?Infinity:activeLexicalPeak(packed,parameters);
   if(scalarPeak>190){
     // A large set of simultaneously live scalar slots still cannot be
     // declared as locals. Store only the already proved uncaptured values
@@ -222,7 +229,7 @@ function reusePrivateScalarIntervals(body:Block,parameters:number):void {
       return;
     }
   }
-  if(minimumSavings&&scalarPeak<activeLexicalPeak(body,parameters))body.statements=packed.statements;
+  if(packed&&minimumSavings&&scalarPeak<activeLexicalPeak(body,parameters))body.statements=packed.statements;
 }
 
 /** Keep the original evaluations and allocation order in a constructor

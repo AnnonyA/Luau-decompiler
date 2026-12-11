@@ -32,8 +32,8 @@ function sample(count:number) {
   return boundLocalLifetimes(chunk(statements),{foldSingleUseTemps:false});
 }
 
-it("backs proven scalar slots with private storage above the local limit",()=>{
-  const count=205, out=sample(count), names=analyzeBindings(out.body);
+it.each([205,550])("backs %i proven scalar slots with private storage above the local limit",(count)=>{
+  const out=sample(count), names=analyzeBindings(out.body);
   expect(names.bindings.some(b=>b.name==="luvexScratch_")).toBe(true);
   expect(names.bindings.find(b=>b.name==="held")).toMatchObject({captured:true});
   expect(names.globals.has("luvexScratch")).toBe(true);
@@ -59,7 +59,7 @@ ${printLuau(out)}
 end)()
 print(value, public, made, seen, shortSeen)
 `);
-    expect(execFileSync(vm,[file],{encoding:"utf8",timeout:5000})).toBe("changed\tpublic global\t205\t205\t38\n");
+    expect(execFileSync(vm,[file],{encoding:"utf8",timeout:5000})).toBe(`changed\tpublic global\t${count}\t${count}\t38\n`);
   }finally{rmSync(d,{recursive:true,force:true});}
 });
 
