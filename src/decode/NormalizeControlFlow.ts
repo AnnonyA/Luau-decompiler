@@ -5051,7 +5051,7 @@ function resultOf(insn: DecodedInstruction, facts: FactReader, proto: Prototype,
   }
 }
 
-function branchOf(insn: DecodedInstruction, facts: Facts, proto: Prototype): boolean | undefined {
+function branchOf(insn: DecodedInstruction, facts: FactReader, proto: Prototype): boolean | undefined {
   const a = facts.get(insn.a);
   if (a === undefined) return undefined;
   switch (insn.opcode) {
@@ -5538,8 +5538,9 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
   // Keep the prep (including its zero-trip exit and conversion errors).
   let directTargets: Set<number> | undefined;
   let pcToIndex: Map<number, number> | undefined;
+  const noFacts: FactReader = new Map<number, Scalar>();
   const rewritten = linearDead?.instructions ?? (facts === undefined ? [...original] : original.map((insn, at) => {
-    let decision = branchOf(insn,facts.get(insn.pc)??new Map(),proto);
+    let decision = insn.jumpTarget === undefined ? undefined : branchOf(insn, facts.get(insn.pc) ?? noFacts, proto);
     const prep = original[at - 1];
     if (decision === undefined && !proto.locals.length && !proto.feedback.length &&
         (insn.opcode === Opcode.JUMPIF || insn.opcode === Opcode.JUMPIFNOT) &&

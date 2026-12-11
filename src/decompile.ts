@@ -155,6 +155,8 @@ export type TypeAnnotationMode = "off" | "functions" | "useful";
 export interface DecompileOptions extends DecodeOptions, PrintOptions, NameStyleOptions {
   /** Keep native callback origins when exporting with a fixed source header. */
   nativeLinePrefix?: number;
+  /** Set false for source-only consumers. The result then has an empty listing. */
+  includeDisassembly?: boolean;
   debugNames?: boolean;
   typeAnnotations?: TypeAnnotationMode;
   ifExpressions?: boolean;
@@ -508,7 +510,7 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
       module: decoded.module,
       profile: decoded.profile,
       diagnostics: [...diagnostics.all],
-      disassembly: disassembleModule(decoded.module),
+      disassembly: options.includeDisassembly === false ? "" : disassembleModule(decoded.module),
       validation,
     };
   } catch (error) {

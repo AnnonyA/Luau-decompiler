@@ -1,0 +1,65 @@
+{
+  "engine_base": "23085f82077fbb7e15e1bedc6c14c4029a8eadf5",
+  "rosetta": "cfbdabca80a74b7742aa39bd62483c5b6075c5ac",
+  "profile": "O0g2+x6+o2",
+  "case": "lume",
+  "sha256": "bc4b7b282565594a5b781c3cda3e2084cbac422236fe17fa4101140ae7571a87",
+  "timings": [
+    {
+      "tag": "base-a",
+      "wall_seconds": 16.56651121899995,
+      "cpu_seconds": 25.713673999999997,
+      "normalized_output_sha256": "a638efdeb07353e061acda653dea11f13277986d0cd375d1ae4309f970f203ab"
+    },
+    {
+      "tag": "candidate-b",
+      "wall_seconds": 15.371428557002218,
+      "cpu_seconds": 23.448617,
+      "normalized_output_sha256": "a638efdeb07353e061acda653dea11f13277986d0cd375d1ae4309f970f203ab"
+    },
+    {
+      "tag": "candidate-c",
+      "wall_seconds": 14.527614311002253,
+      "cpu_seconds": 22.818937000000002,
+      "normalized_output_sha256": "a638efdeb07353e061acda653dea11f13277986d0cd375d1ae4309f970f203ab"
+    },
+    {
+      "tag": "base-d",
+      "wall_seconds": 15.713125310001487,
+      "cpu_seconds": 24.593388000000004,
+      "normalized_output_sha256": "a638efdeb07353e061acda653dea11f13277986d0cd375d1ae4309f970f203ab"
+    }
+  ],
+  "stock": {
+    "generator": "typed-v3",
+    "cases": 1,
+    "profiles": [
+      "O0g2+x6+o2"
+    ],
+    "totals": {
+      "luvex": {
+        "pass": 1
+      }
+    },
+    "by_profile": {},
+    "failures": {},
+    "quality": {
+      "round_trips": 1,
+      "by_decompiler": {
+        "luvex": {
+          "round_trips": 1,
+          "similarity": 0.0028968714104848914,
+          "size": 0.359251619703592,
+          "locals": 4.332046332046332,
+          "nesting": 1,
+          "endless": 0,
+          "names": 8.94308943089431,
+          "cpu_ms_median": 25378.952999999998,
+          "cpu_ms_total": 25378.952999999998
+        }
+      }
+    }
+  },
+  "default_api_listing_sha256": "ba64641d5a413e7c2ae61457c46512308e1bc6895323e3bd38618f5cdc6ffc39",
+  "scope": "Local paired single profile. Evidence of an exact-output cost improvement; no new official score."
+}

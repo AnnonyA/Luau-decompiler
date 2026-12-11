@@ -90,8 +90,17 @@ function annotateFoldedLocals(ast: Chunk, options: CleanupOptions): Chunk {
 function finalizeReturnExpressions<T>(node: T, separate: CleanupOptions["nativeSeparateReturnSlots"]): T {
   if (!node || typeof node !== "object") return node;
   if (Array.isArray(node)) return node.map(x=>finalizeReturnExpressions(x,separate)) as T;
-  const mapped = Object.fromEntries(Object.entries(node).map(([key, value]) =>
-    [key, finalizeReturnExpressions(value,separate)]));
+  // Copy the same enumerable string keys without building pairs twice.
+  const mapped: Record<string, unknown> = {};
+  const source = node as Record<string, unknown>;
+  for (const key of Object.keys(source)) {
+    const value = finalizeReturnExpressions(source[key], separate);
+    if (key === "__proto__") {
+      Object.defineProperty(mapped, key, { value, enumerable: true, writable: true, configurable: true });
+    } else {
+      mapped[key] = value;
+    }
+  }
   if (mapped.kind === "block") {
     mapped.statements = recoverReturnIfExpressions(mapped.statements as Statement[],separate);
   }
