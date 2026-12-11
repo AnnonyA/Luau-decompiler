@@ -1,0 +1,16 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> luau-decompiler@0.2.0 test
+> vitest run tests/packed-numeric-constant-bounds.test.ts -t admits a bounded CLI-only extension
+
+
+ RUN  v3.2.7 /workspace/scratch/fce7d4f31abc/luvex-next/nightmare-resume/large-framed-reader-budget
+
+ ✓ tests/packed-numeric-constant-bounds.test.ts (13 tests | 12 skipped) 967ms
+   ✓ framed instruction and AUX budgets > admits a bounded CLI-only extension without changing explicit or default API caps  966ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed | 12 skipped (13)
+   Start at  06:15:20
+   Duration  3.57s (transform 1.84s, setup 0ms, collect 2.35s, tests 967ms, environment 0ms, prepare 65ms)
+

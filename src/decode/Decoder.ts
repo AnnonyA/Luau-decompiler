@@ -27,8 +27,13 @@ export interface DecodeResult {
   profile: BytecodeProfile;
 }
 
-const CLI_EXTRA_OPERATIONS_PER_FRAME = 512;
-const CLI_EXTRA_OPERATIONS_PER_MODULE = 1024;
+// Retain the conservative defaults for callers that did not opt in to
+// framed local decoding. Bounds below are independent of Rosetta or tooling.
+const CLI_MAX_FRAMED_BYTES = 32 * 1024 * 1024;
+const CLI_EXTRA_OPERATIONS_PER_FRAME = 500_000;
+const CLI_EXTRA_OPERATIONS_PER_MODULE = 1_000_000;
+const CLI_PACKED_NUMERIC_BYTES = 4 * 1024 * 1024;
+const CLI_PACKED_NUMERIC_ENTRIES = 524_288;
 
 export function decodeBytecode(input: Uint8Array | ArrayBuffer, options: DecodeOptions = {}): DecodeResult {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
@@ -36,8 +41,14 @@ export function decodeBytecode(input: Uint8Array | ArrayBuffer, options: DecodeO
   if (bytes.length === 0) {
     throw new BytecodeError("empty", "bytecode is empty");
   }
-  if (bytes.length > limits.maxBytecodeBytes) {
-    throw new BytecodeError("limit", `bytecode size ${bytes.length} exceeds limit ${limits.maxBytecodeBytes}`);
+  const extendedFramedSize =
+    options.extendedFramedOperations === true &&
+    options.limits?.maxBytecodeBytes === undefined &&
+    options.opcodeEncoding !== "roblox" &&
+    bytes[0]! >= 12;
+  const maxInputBytes = extendedFramedSize ? CLI_MAX_FRAMED_BYTES : limits.maxBytecodeBytes;
+  if (bytes.length > maxInputBytes) {
+    throw new BytecodeError("limit", `bytecode size ${bytes.length} exceeds limit ${maxInputBytes}`);
   }
 
   const reader = new BytecodeReader(bytes, limits);
@@ -71,11 +82,14 @@ export function decodeBytecode(input: Uint8Array | ArrayBuffer, options: DecodeO
   const numericPoolBudget: PackedNumericBudget = {
     remaining: options.limits?.maxConstantsPerPrototype === undefined ? PACKED_NUMERIC_BYTES : 0,
     entries: PACKED_NUMERIC_BYTES / Int32Array.BYTES_PER_ELEMENT,
+    extended: false,
   };
   // Track retained over-cap raw code module-wide. The old PC Set was
   // transient (one prototype at a time), so credit only the largest
   // validation-index saving, never the sum of savings across prototypes.
   // An explicit instruction limit keeps its raw-word meaning.
+  const extendNumericPool = options.extendedFramedOperations === true &&
+    options.limits?.maxConstantsPerPrototype === undefined;
   const auxStorageBudget = options.limits?.maxInstructionsPerPrototype === undefined
     ? {
         used: 0,
@@ -84,7 +98,14 @@ export function decodeBytecode(input: Uint8Array | ArrayBuffer, options: DecodeO
       }
     : undefined;
   for (let id = 0; id < protoCount; id++) {
-    prototypes.push(readPrototype(reader, id, version, typesVersion, strings, limits, encoding, numericPoolBudget, auxStorageBudget));
+    const prototype = readPrototype(reader, id, version, typesVersion, strings, limits, encoding, numericPoolBudget, auxStorageBudget, extendNumericPool);
+    if (bytes.length > limits.maxBytecodeBytes && encoding.value !== "official") {
+      throw new BytecodeError("limit", `bytecode size ${bytes.length} exceeds limit ${limits.maxBytecodeBytes}`);
+    }
+    prototypes.push(prototype);
+  }
+  if (bytes.length > limits.maxBytecodeBytes && prototypes.length === 0) {
+    throw new BytecodeError("limit", `bytecode size ${bytes.length} exceeds limit ${limits.maxBytecodeBytes}`);
   }
   if (encoding.value === "roblox") {
     profile.notes.push("Roblox opcode encoding was detected and normalized");
@@ -174,6 +195,7 @@ function readPrototype(
   encoding: OpcodeEncodingState,
   numericPoolBudget: PackedNumericBudget,
   auxStorageBudget: { used: number; transientCredit: number; extraOperationsLeft: number } | undefined,
+  extendNumericPool: boolean,
 ): Prototype {
   let protoSize = 0;
   let protoStart = reader.offset;
@@ -201,9 +223,12 @@ function readPrototype(
   }
 
   const codeSize = reader.varint();
+  let confirmFramedEncoding = false;
   if (codeSize > limits.maxInstructionsPerPrototype) {
     const maxOperations = limits.maxInstructionsPerPrototype;
-    const operations = auxStorageBudget && version >= 12 && encoding.value === "official"
+    confirmFramedEncoding = auxStorageBudget !== undefined &&
+      auxStorageBudget.extraOperationsLeft > 0 && encoding.value === "auto" && version >= 12;
+    const operations = auxStorageBudget && version >= 12 && (encoding.value === "official" || confirmFramedEncoding)
       ? countFramedOperations(
           reader, codeSize, protoStart + protoSize,
           maxOperations + Math.min(CLI_EXTRA_OPERATIONS_PER_FRAME, auxStorageBudget.extraOperationsLeft),
@@ -228,8 +253,20 @@ function readPrototype(
   for (let i = 0; i < codeSize; i++) {
     code[i] = reader.u32();
   }
-  code = normalizeInstructionStream(code, id, encoding);
+  if (confirmFramedEncoding) {
+    // The admission count used official opcode boundaries. Do not retry this
+    // expanded frame with a different encoding if official validation fails.
+    validateInstructionStream(code, id);
+    encoding.value = "official";
+  } else {
+    code = normalizeInstructionStream(code, id, encoding);
+  }
 
+  if (extendNumericPool && !numericPoolBudget.extended && version >= 12 && encoding.value === "official") {
+    numericPoolBudget.remaining += CLI_PACKED_NUMERIC_BYTES - PACKED_NUMERIC_BYTES;
+    numericPoolBudget.entries += CLI_PACKED_NUMERIC_ENTRIES - PACKED_NUMERIC_BYTES / Int32Array.BYTES_PER_ELEMENT;
+    numericPoolBudget.extended = true;
+  }
   const constantCount = reader.varint();
   let constants: LuauConstant[];
   if (constantCount > limits.maxConstantsPerPrototype) {
@@ -350,7 +387,7 @@ function countFramedOperations(
 }
 
 const PACKED_NUMERIC_BYTES = 1 << 20;
-type PackedNumericBudget = { remaining: number; entries: number };
+type PackedNumericBudget = { remaining: number; entries: number; extended: boolean };
 
 /** Check the entire fixed-width layout before allocating. Never admit
  * oversized mixed pools, template payloads, or a cross-prototype read. */

@@ -197,7 +197,7 @@ describe("framed instruction and AUX budgets", () => {
     expect(decoded.code).toHaveLength(693_512);
     expect(() => decodeBytecode(bytecode, {...extended, limits:{maxInstructionsPerPrototype:500_000}}))
       .toThrow(/exceeds limit 500000/);
-    expect(() => decodeBytecode(chunk(largeFrame(500_513, 193_000)), extended))
+    expect(() => decodeBytecode(chunk(largeFrame(1_000_001, 193_000)), extended))
       .toThrow(/exceeds limit 500000/);
   });
 
