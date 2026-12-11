@@ -1,0 +1,79 @@
+[
+  {
+    "section": "cases",
+    "case": "deep_branches",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): bytecode size 31587785 exceeds limit 16777216",
+    "resource": "bytecode size",
+    "reported": 31587785,
+    "limit": 16777216,
+    "latest_pair": {
+      "input_sha256": "a9615e808859e9f1cc51a58b00f8177f3166a9c247504a27dc5dd3473d349094",
+      "bytes": 31587785,
+      "official": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): bytecode size 31587785 exceeds limit 16777216"
+      },
+      "candidate": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): bytecode size 31587785 exceeds limit 16777216"
+      }
+    }
+  },
+  {
+    "section": "cases",
+    "case": "deep_branches",
+    "profile": "O1g2+x6+o3",
+    "official_detail": "unsupported (exit 1): instruction count 693429 exceeds limit 500000 (offset 136393)",
+    "resource": "instruction count",
+    "reported": 693429,
+    "limit": 500000,
+    "latest_pair": {
+      "input_sha256": "1b1dbb16ad24d1e8ec636845086489ca70ea204935dc9db646380bef7ea4cbd2",
+      "bytes": 6378843,
+      "official": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): instruction count 693429 exceeds limit 500000 (offset 136393)"
+      },
+      "candidate": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): instruction count 693429 exceeds limit 500000 (offset 136393)"
+      },
+      "opcode_count": {
+        "words": 693429,
+        "limit": 500000,
+        "offset": 136393,
+        "operations": 500326,
+        "aux_words": 193103
+      }
+    }
+  },
+  {
+    "section": "cases",
+    "case": "deep_branches",
+    "profile": "O2g1+x7+o3",
+    "official_detail": "unsupported (exit 1): instruction count 693436 exceeds limit 500000 (offset 145292)",
+    "resource": "instruction count",
+    "reported": 693436,
+    "limit": 500000,
+    "latest_pair": {
+      "input_sha256": "c8d9ec3157c1305877d27b380dcbaeba4f8c6a6d69029fbb43ff8fd47e2c1372",
+      "bytes": 6388068,
+      "official": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): instruction count 693436 exceeds limit 500000 (offset 145292)"
+      },
+      "candidate": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): instruction count 693436 exceeds limit 500000 (offset 145292)"
+      },
+      "opcode_count": {
+        "words": 693436,
+        "limit": 500000,
+        "offset": 145292,
+        "operations": 500326,
+        "aux_words": 193110
+      }
+    }
+  }
+]

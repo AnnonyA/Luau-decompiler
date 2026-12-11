@@ -1,0 +1,749 @@
+[
+  {
+    "section": "cases",
+    "case": "deep_branches",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): bytecode size 31587785 exceeds limit 16777216",
+    "resource": "bytecode size",
+    "reported": 31587785,
+    "limit": 16777216,
+    "latest_pair": {
+      "input_sha256": "a9615e808859e9f1cc51a58b00f8177f3166a9c247504a27dc5dd3473d349094",
+      "bytes": 31587785,
+      "official": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): bytecode size 31587785 exceeds limit 16777216"
+      },
+      "candidate": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): bytecode size 31587785 exceeds limit 16777216"
+      }
+    }
+  },
+  {
+    "section": "cases",
+    "case": "deep_branches",
+    "profile": "O1g2+x6+o3",
+    "official_detail": "unsupported (exit 1): instruction count 693429 exceeds limit 500000 (offset 136393)",
+    "resource": "instruction count",
+    "reported": 693429,
+    "limit": 500000,
+    "latest_pair": {
+      "input_sha256": "1b1dbb16ad24d1e8ec636845086489ca70ea204935dc9db646380bef7ea4cbd2",
+      "bytes": 6378843,
+      "official": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): instruction count 693429 exceeds limit 500000 (offset 136393)"
+      },
+      "candidate": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): instruction count 693429 exceeds limit 500000 (offset 136393)"
+      },
+      "opcode_count": {
+        "words": 693429,
+        "limit": 500000,
+        "offset": 136393,
+        "operations": 500326,
+        "aux_words": 193103
+      }
+    }
+  },
+  {
+    "section": "cases",
+    "case": "deep_branches",
+    "profile": "O2g1+x7+o3",
+    "official_detail": "unsupported (exit 1): instruction count 693436 exceeds limit 500000 (offset 145292)",
+    "resource": "instruction count",
+    "reported": 693436,
+    "limit": 500000,
+    "latest_pair": {
+      "input_sha256": "c8d9ec3157c1305877d27b380dcbaeba4f8c6a6d69029fbb43ff8fd47e2c1372",
+      "bytes": 6388068,
+      "official": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): instruction count 693436 exceeds limit 500000 (offset 145292)"
+      },
+      "candidate": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): instruction count 693436 exceeds limit 500000 (offset 145292)"
+      },
+      "opcode_count": {
+        "words": 693436,
+        "limit": 500000,
+        "offset": 145292,
+        "operations": 500326,
+        "aux_words": 193110
+      }
+    }
+  },
+  {
+    "section": "libraries",
+    "case": "bump",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 678265 exceeds limit 500000 (offset 6363)",
+    "resource": "instruction count",
+    "reported": 678265,
+    "limit": 500000,
+    "prior_verified": {
+      "status": "pass",
+      "engine": "5d5b600ce39c91fb5ae8d7e303b92d7f54900a70",
+      "issue_comment": 7566742107
+    }
+  },
+  {
+    "section": "libraries",
+    "case": "fun",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 757093 exceeds limit 500000 (offset 178083)",
+    "resource": "instruction count",
+    "reported": 757093,
+    "limit": 500000,
+    "prior_verified": {
+      "status": "over_current_engine_instruction_cap",
+      "engine": "5d5b600ce39c91fb5ae8d7e303b92d7f54900a70",
+      "issue_comment": 7568923528
+    }
+  },
+  {
+    "section": "libraries",
+    "case": "lume",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 636244 exceeds limit 500000 (offset 175057)",
+    "resource": "instruction count",
+    "reported": 636244,
+    "limit": 500000,
+    "prior_verified": {
+      "status": "pass",
+      "engine": "5d5b600ce39c91fb5ae8d7e303b92d7f54900a70",
+      "issue_comment": 7566742107
+    }
+  },
+  {
+    "section": "libraries",
+    "case": "promise",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 868996 exceeds limit 500000 (offset 210696)",
+    "resource": "instruction count",
+    "reported": 868996,
+    "limit": 500000,
+    "prior_verified": {
+      "status": "over_current_engine_instruction_cap",
+      "engine": "5d5b600ce39c91fb5ae8d7e303b92d7f54900a70",
+      "issue_comment": 7568923528
+    }
+  },
+  {
+    "section": "libraries",
+    "case": "t",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 534292 exceeds limit 500000 (offset 174268)",
+    "resource": "instruction count",
+    "reported": 534292,
+    "limit": 500000,
+    "prior_verified": {
+      "status": "pass",
+      "engine": "5d5b600ce39c91fb5ae8d7e303b92d7f54900a70",
+      "issue_comment": 7566742107
+    }
+  },
+  {
+    "section": "libraries",
+    "case": "tween",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): constant count 130731 exceeds limit 100000 (offset 1915083)",
+    "resource": "constant count",
+    "reported": 130731,
+    "limit": 100000,
+    "prior_verified": {
+      "status": "pass",
+      "engine": "5d5b600ce39c91fb5ae8d7e303b92d7f54900a70",
+      "issue_comment": 7566742107
+    }
+  },
+  {
+    "section": "generated",
+    "case": "nasty1017",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1254928 exceeds limit 500000 (offset 33638)",
+    "resource": "instruction count",
+    "reported": 1254928,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1037",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1217438 exceeds limit 500000 (offset 11393)",
+    "resource": "instruction count",
+    "reported": 1217438,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1073",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 965497 exceeds limit 500000 (offset 22979)",
+    "resource": "instruction count",
+    "reported": 965497,
+    "limit": 500000,
+    "prior_verified": {
+      "status": "over_current_engine_instruction_cap",
+      "engine": "404ce4e",
+      "issue_comment": 7579214779
+    }
+  },
+  {
+    "section": "generated",
+    "case": "nasty1079",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1065444 exceeds limit 500000 (offset 3709)",
+    "resource": "instruction count",
+    "reported": 1065444,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1117",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1217139 exceeds limit 500000 (offset 168029)",
+    "resource": "instruction count",
+    "reported": 1217139,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1137",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1161800 exceeds limit 500000 (offset 7947)",
+    "resource": "instruction count",
+    "reported": 1161800,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1185",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1109994 exceeds limit 500000 (offset 184491)",
+    "resource": "instruction count",
+    "reported": 1109994,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1227",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1273576 exceeds limit 500000 (offset 24524)",
+    "resource": "instruction count",
+    "reported": 1273576,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1257",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1339346 exceeds limit 500000 (offset 8991)",
+    "resource": "instruction count",
+    "reported": 1339346,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1285",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1420945 exceeds limit 500000 (offset 29663)",
+    "resource": "instruction count",
+    "reported": 1420945,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1319",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): bytecode size 18103664 exceeds limit 16777216",
+    "resource": "bytecode size",
+    "reported": 18103664,
+    "limit": 16777216
+  },
+  {
+    "section": "generated",
+    "case": "nasty1419",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1063173 exceeds limit 500000 (offset 190329)",
+    "resource": "instruction count",
+    "reported": 1063173,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1485",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1315214 exceeds limit 500000 (offset 197707)",
+    "resource": "instruction count",
+    "reported": 1315214,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1491",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1067320 exceeds limit 500000 (offset 9490)",
+    "resource": "instruction count",
+    "reported": 1067320,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1527",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1370093 exceeds limit 500000 (offset 4926)",
+    "resource": "instruction count",
+    "reported": 1370093,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1557",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 879109 exceeds limit 500000 (offset 185296)",
+    "resource": "instruction count",
+    "reported": 879109,
+    "limit": 500000,
+    "prior_verified": {
+      "status": "over_current_engine_instruction_cap",
+      "engine": "404ce4e",
+      "issue_comment": 7579214779
+    }
+  },
+  {
+    "section": "generated",
+    "case": "nasty1589",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1296409 exceeds limit 500000 (offset 188422)",
+    "resource": "instruction count",
+    "reported": 1296409,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1603",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1293519 exceeds limit 500000 (offset 198011)",
+    "resource": "instruction count",
+    "reported": 1293519,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1609",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1208835 exceeds limit 500000 (offset 23016)",
+    "resource": "instruction count",
+    "reported": 1208835,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1627",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1074627 exceeds limit 500000 (offset 193804)",
+    "resource": "instruction count",
+    "reported": 1074627,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1633",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1199778 exceeds limit 500000 (offset 191163)",
+    "resource": "instruction count",
+    "reported": 1199778,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1643",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1202881 exceeds limit 500000 (offset 16457)",
+    "resource": "instruction count",
+    "reported": 1202881,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1663",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1170671 exceeds limit 500000 (offset 165320)",
+    "resource": "instruction count",
+    "reported": 1170671,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1697",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1190792 exceeds limit 500000 (offset 194945)",
+    "resource": "instruction count",
+    "reported": 1190792,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1737",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1100788 exceeds limit 500000 (offset 207128)",
+    "resource": "instruction count",
+    "reported": 1100788,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1753",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1026846 exceeds limit 500000 (offset 27479)",
+    "resource": "instruction count",
+    "reported": 1026846,
+    "limit": 500000,
+    "prior_verified": {
+      "status": "over_current_engine_instruction_cap",
+      "engine": "404ce4e",
+      "issue_comment": 7579214779
+    }
+  },
+  {
+    "section": "generated",
+    "case": "nasty1775",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1381528 exceeds limit 500000 (offset 186399)",
+    "resource": "instruction count",
+    "reported": 1381528,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1787",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1336143 exceeds limit 500000 (offset 4555)",
+    "resource": "instruction count",
+    "reported": 1336143,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1897",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1174435 exceeds limit 500000 (offset 189649)",
+    "resource": "instruction count",
+    "reported": 1174435,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1935",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1188233 exceeds limit 500000 (offset 159074)",
+    "resource": "instruction count",
+    "reported": 1188233,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1959",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1178230 exceeds limit 500000 (offset 7327)",
+    "resource": "instruction count",
+    "reported": 1178230,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1969",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1034761 exceeds limit 500000 (offset 20714)",
+    "resource": "instruction count",
+    "reported": 1034761,
+    "limit": 500000,
+    "prior_verified": {
+      "status": "over_current_engine_instruction_cap",
+      "engine": "404ce4e",
+      "issue_comment": 7579214779
+    }
+  },
+  {
+    "section": "generated",
+    "case": "nasty1983",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1365417 exceeds limit 500000 (offset 185188)",
+    "resource": "instruction count",
+    "reported": 1365417,
+    "limit": 500000
+  },
+  {
+    "section": "generated",
+    "case": "nasty1997",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1190131 exceeds limit 500000 (offset 164476)",
+    "resource": "instruction count",
+    "reported": 1190131,
+    "limit": 500000
+  },
+  {
+    "section": "gauntlet",
+    "case": "seed21830",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): constant count 109069 exceeds limit 100000 (offset 1562849)",
+    "resource": "constant count",
+    "reported": 109069,
+    "limit": 100000,
+    "prior_verified": {
+      "status": "pass",
+      "engine": "5d5b600ce39c91fb5ae8d7e303b92d7f54900a70",
+      "issue_comment": 7569784028
+    }
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty22362",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 755283 exceeds limit 500000 (offset 171766)",
+    "resource": "instruction count",
+    "reported": 755283,
+    "limit": 500000,
+    "prior_verified": {
+      "status": "over_current_engine_instruction_cap",
+      "engine": "c4871599a15120dab3bee28e2ae6b562df2ee194",
+      "issue_comment": 7571008501
+    }
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty22366",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 929863 exceeds limit 500000 (offset 6473)",
+    "resource": "instruction count",
+    "reported": 929863,
+    "limit": 500000
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty22744",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 788949 exceeds limit 500000 (offset 195889)",
+    "resource": "instruction count",
+    "reported": 788949,
+    "limit": 500000,
+    "latest_pair": {
+      "input_sha256": "ea0e6e3f9472d825ba92ff920699b69a2fa2d6acd1e6937e836413fcc2beee3e",
+      "bytes": 9528592,
+      "official": {
+        "status": "refused",
+        "failures": []
+      },
+      "candidate": {
+        "status": "refused",
+        "failures": []
+      }
+    }
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty23248",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1007395 exceeds limit 500000 (offset 185265)",
+    "resource": "instruction count",
+    "reported": 1007395,
+    "limit": 500000
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty23359",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 744231 exceeds limit 500000 (offset 13914)",
+    "resource": "instruction count",
+    "reported": 744231,
+    "limit": 500000,
+    "prior_verified": {
+      "status": "over_current_engine_instruction_cap",
+      "engine": "c4871599a15120dab3bee28e2ae6b562df2ee194",
+      "issue_comment": 7571008501
+    }
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty23851",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 647218 exceeds limit 500000 (offset 191926)",
+    "resource": "instruction count",
+    "reported": 647218,
+    "limit": 500000,
+    "prior_verified": {
+      "status": "pass",
+      "engine": "c4871599a15120dab3bee28e2ae6b562df2ee194",
+      "issue_comment": 7570605972
+    }
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty23854",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1169896 exceeds limit 500000 (offset 190512)",
+    "resource": "instruction count",
+    "reported": 1169896,
+    "limit": 500000
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty25114",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 575909 exceeds limit 500000 (offset 173209)",
+    "resource": "instruction count",
+    "reported": 575909,
+    "limit": 500000,
+    "prior_verified": {
+      "status": "pass",
+      "engine": "c4871599a15120dab3bee28e2ae6b562df2ee194",
+      "issue_comment": 7570605972
+    }
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty25115",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1146690 exceeds limit 500000 (offset 188749)",
+    "resource": "instruction count",
+    "reported": 1146690,
+    "limit": 500000
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty25245",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 756666 exceeds limit 500000 (offset 189716)",
+    "resource": "instruction count",
+    "reported": 756666,
+    "limit": 500000,
+    "prior_verified": {
+      "status": "over_current_engine_instruction_cap",
+      "engine": "c4871599a15120dab3bee28e2ae6b562df2ee194",
+      "issue_comment": 7571008501
+    }
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty25339",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1282708 exceeds limit 500000 (offset 10050)",
+    "resource": "instruction count",
+    "reported": 1282708,
+    "limit": 500000
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty25398",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1126139 exceeds limit 500000 (offset 180473)",
+    "resource": "instruction count",
+    "reported": 1126139,
+    "limit": 500000
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty25429",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 522444 exceeds limit 500000 (offset 172244)",
+    "resource": "instruction count",
+    "reported": 522444,
+    "limit": 500000,
+    "prior_verified": {
+      "status": "pass",
+      "engine": "c4871599a15120dab3bee28e2ae6b562df2ee194",
+      "issue_comment": 7570176946
+    }
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty25433",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1084294 exceeds limit 500000 (offset 183359)",
+    "resource": "instruction count",
+    "reported": 1084294,
+    "limit": 500000
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty25628",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 890050 exceeds limit 500000 (offset 8517)",
+    "resource": "instruction count",
+    "reported": 890050,
+    "limit": 500000,
+    "latest_pair": {
+      "input_sha256": "5d9e8e991d9a1b5ea696deada431ba4fed69c0a30a11d00d939489b9557f347d",
+      "bytes": 10695153,
+      "official": {
+        "status": "refused",
+        "failures": []
+      },
+      "candidate": {
+        "status": "refused",
+        "failures": []
+      }
+    }
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty25674",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1306008 exceeds limit 500000 (offset 200660)",
+    "resource": "instruction count",
+    "reported": 1306008,
+    "limit": 500000
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty25788",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 911592 exceeds limit 500000 (offset 3783)",
+    "resource": "instruction count",
+    "reported": 911592,
+    "limit": 500000
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty25860",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1016527 exceeds limit 500000 (offset 20620)",
+    "resource": "instruction count",
+    "reported": 1016527,
+    "limit": 500000
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty25879",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1065338 exceeds limit 500000 (offset 6508)",
+    "resource": "instruction count",
+    "reported": 1065338,
+    "limit": 500000
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty25940",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 810349 exceeds limit 500000 (offset 30023)",
+    "resource": "instruction count",
+    "reported": 810349,
+    "limit": 500000,
+    "latest_pair": {
+      "input_sha256": "5a0a06a65087ad982bd3b4320c9b846bafd01f93e834d3a55e2b44f14109930b",
+      "bytes": 9759833,
+      "official": {
+        "status": "refused",
+        "failures": []
+      },
+      "candidate": {
+        "status": "refused",
+        "failures": []
+      }
+    }
+  }
+]
