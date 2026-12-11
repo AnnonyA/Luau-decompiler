@@ -1,0 +1,78 @@
+{
+  "scope": "Focused stock serial, not a tier rerun",
+  "rosetta": "cfbdabca80a74b7742aa39bd62483c5b6075c5ac",
+  "stock_adapter": "61602d3f2728a41fa760f86de4e311ccf53d3c820d23395b9c6f64862e0a7551",
+  "profile": "O0g2+x6+o2",
+  "old": "b7f2c4f4e4939221ada22e227780e1776b082252",
+  "candidate": "5ee9175f5b5d6b2fcf34c1c84fad36db3716d22b",
+  "results": {
+    "23359": {
+      "sha256": "388b7a3d3b5d91e4eb2a62c61105381cfc373107f90cc06d978ec79f19b7663d",
+      "old_cli": "instruction count 744231 exceeds limit 500000 (offset 13914)",
+      "candidate_stock": {
+        "generator": "typed-v3-nasty",
+        "cases": 1,
+        "profiles": [
+          "O0g2+x6+o2"
+        ],
+        "totals": {
+          "luvex": {
+            "pass": 1
+          }
+        },
+        "by_profile": {},
+        "failures": {},
+        "quality": {
+          "round_trips": 1,
+          "by_decompiler": {
+            "luvex": {
+              "round_trips": 1,
+              "similarity": 0.0027207526727579534,
+              "size": 0.3533460541559874,
+              "locals": 4.038314176245211,
+              "nesting": 1,
+              "endless": 0,
+              "names": 8.94308943089431,
+              "cpu_ms_median": 26865.127,
+              "cpu_ms_total": 26865.127
+            }
+          }
+        }
+      }
+    },
+    "23851": {
+      "sha256": "fa6f6065be4a5e1eb0642737ee32834cc542a70a6fb4093de460491793552bd3",
+      "old_cli": "instruction count 647218 exceeds limit 500000 (offset 191926)",
+      "candidate_stock": {
+        "generator": "typed-v3-nasty",
+        "cases": 1,
+        "profiles": [
+          "O0g2+x6+o2"
+        ],
+        "totals": {
+          "luvex": {
+            "pass": 1
+          }
+        },
+        "by_profile": {},
+        "failures": {},
+        "quality": {
+          "round_trips": 1,
+          "by_decompiler": {
+            "luvex": {
+              "round_trips": 1,
+              "similarity": 0.0017684815247775987,
+              "size": 0.35356196580237553,
+              "locals": 4.488,
+              "nesting": 1,
+              "endless": 0,
+              "names": 8.19672131147541,
+              "cpu_ms_median": 23771.067,
+              "cpu_ms_total": 23771.067
+            }
+          }
+        }
+      }
+    }
+  }
+}
