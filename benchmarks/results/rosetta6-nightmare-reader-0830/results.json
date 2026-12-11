@@ -1,0 +1,142 @@
+[
+  {
+    "section": "gauntlet",
+    "case": "nasty25788",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 911592 exceeds limit 500000 (offset 3783)",
+    "resource": "instruction count",
+    "reported": 911592,
+    "limit": 500000,
+    "latest_pair": {
+      "input_sha256": "2e7cff5862096d190e0c8d3b2347977b1fb284d87075400af1052a29b8a8f8fc",
+      "bytes": 10941390,
+      "official": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): instruction count 911592 exceeds limit 500000 (offset 3783)"
+      },
+      "candidate": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): instruction count 911592 exceeds limit 500000 (offset 3783)"
+      },
+      "opcode_count": {
+        "words": 911592,
+        "limit": 500000,
+        "offset": 3783,
+        "operations": 608416,
+        "aux_words": 303176
+      }
+    }
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty22366",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 929863 exceeds limit 500000 (offset 6473)",
+    "resource": "instruction count",
+    "reported": 929863,
+    "limit": 500000,
+    "latest_pair": {
+      "input_sha256": "06ef52e72938a621b1a1c057691a489c3a98d2bb75fe3267a4e564e25fd5f7d4",
+      "bytes": 11152569,
+      "official": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): instruction count 929863 exceeds limit 500000 (offset 6473)"
+      },
+      "candidate": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): instruction count 929863 exceeds limit 500000 (offset 6473)"
+      },
+      "opcode_count": {
+        "words": 929863,
+        "limit": 500000,
+        "offset": 6473,
+        "operations": 620196,
+        "aux_words": 309667
+      }
+    }
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty23248",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1007395 exceeds limit 500000 (offset 185265)",
+    "resource": "instruction count",
+    "reported": 1007395,
+    "limit": 500000,
+    "latest_pair": {
+      "input_sha256": "6e2fae108223265748b4300baa3f20665de686d0b4ff2fdcce2c1502a94c713c",
+      "bytes": 12023992,
+      "official": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): instruction count 1007395 exceeds limit 500000 (offset 185265)"
+      },
+      "candidate": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): instruction count 1007395 exceeds limit 500000 (offset 185265)"
+      },
+      "opcode_count": {
+        "words": 1007395,
+        "limit": 500000,
+        "offset": 185265,
+        "operations": 670141,
+        "aux_words": 337254
+      }
+    }
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty25860",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1016527 exceeds limit 500000 (offset 20620)",
+    "resource": "instruction count",
+    "reported": 1016527,
+    "limit": 500000,
+    "latest_pair": {
+      "input_sha256": "adc716d22127c2462163376a8ce8d902b7323dd252a9fa2d8e35ef4bfc7b75c1",
+      "bytes": 12113862,
+      "official": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): instruction count 1016527 exceeds limit 500000 (offset 20620)"
+      },
+      "candidate": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): instruction count 1016527 exceeds limit 500000 (offset 20620)"
+      },
+      "opcode_count": {
+        "words": 1016527,
+        "limit": 500000,
+        "offset": 20620,
+        "operations": 675811,
+        "aux_words": 340716
+      }
+    }
+  },
+  {
+    "section": "gauntlet",
+    "case": "nasty25879",
+    "profile": "O0g2+x6+o2",
+    "official_detail": "unsupported (exit 1): instruction count 1065338 exceeds limit 500000 (offset 6508)",
+    "resource": "instruction count",
+    "reported": 1065338,
+    "limit": 500000,
+    "latest_pair": {
+      "input_sha256": "9b47a8b9286c490b4984a7380cbaa14a78575fcd9a2555859d29b83bcfaa8837",
+      "bytes": 12686833,
+      "official": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): instruction count 1065338 exceeds limit 500000 (offset 6508)"
+      },
+      "candidate": {
+        "status": "refused",
+        "detail": "Refused: unsupported (exit 1): instruction count 1065338 exceeds limit 500000 (offset 6508)"
+      },
+      "opcode_count": {
+        "words": 1065338,
+        "limit": 500000,
+        "offset": 6508,
+        "operations": 707485,
+        "aux_words": 357853
+      }
+    }
+  }
+]
