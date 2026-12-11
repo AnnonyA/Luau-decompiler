@@ -5247,7 +5247,7 @@ function constantsAt(proto: Prototype, joinedDivisions?: ReadonlySet<number>, re
 /** A large, strictly linear fixed-arity packet has one incoming state per
  * instruction and no merge. Consume facts at the use site, then solve the
  * same dead-result transfer once backwards instead of building two worklists. */
-function linearDeadResults(proto: Prototype): { dead: Set<number>; instructions: DecodedInstruction[] } | undefined {
+function linearSurvivors(proto: Prototype): DecodedInstruction[] | undefined {
   const ops = proto.instructions;
   if (ops.length < 1024 || ops.at(-1)?.opcode !== Opcode.RETURN) return;
   for (let i = 0; i < ops.length; i++) {
@@ -5267,7 +5267,7 @@ function linearDeadResults(proto: Prototype): { dead: Set<number>; instructions:
     }
   }
   // The allowlist cannot capture a register or consume an open result.
-  const facts: Facts = new Map(), captured = new Set<number>();
+  const facts: Facts = new Map();
   const pure = new Uint8Array(ops.length), instructions = [...ops];
   const debugByRegister = new Map<number, Prototype["locals"][number][]>();
   for (const local of proto.locals) {
@@ -5303,18 +5303,25 @@ function linearDeadResults(proto: Prototype): { dead: Set<number>; instructions:
         d: folded, uses: [] };
       instructions[i] = op;
     }
-    if (op.defs.length === 1 &&
-        (op.opcode === Opcode.MOVE || resultOf(op, facts, proto) !== unknown)) pure[i] = 1;
-    transfer(op, facts, proto, captured);
+    // No captured register can be invalidated by a call or metamethod in
+    // this proven linear packet. Reuse the result for purity and transfer.
+    const result = resultOf(op, facts, proto);
+    if (op.defs.length === 1 && (op.opcode === Opcode.MOVE || result !== unknown)) pure[i] = 1;
+    if (op.call) {
+      for (const register of facts.keys()) if (register >= op.a) facts.delete(register);
+    }
+    for (const register of op.defs) facts.delete(register);
+    if (result !== unknown) facts.set(op.a, result);
   }
-  const live = new Set<number>(), dead = new Set<number>();
+  const live: boolean[] = [], kept: DecodedInstruction[] = [];
   for (let i = ops.length - 1; i >= 0; i--) {
     const op = instructions[i]!;
-    if (pure[i] && !live.has(op.a)) { dead.add(op.pc); continue; }
-    for (const reg of op.defs) live.delete(reg);
-    for (const reg of op.uses) live.add(reg);
+    if (pure[i] && !live[op.a]) continue;
+    for (const reg of op.defs) live[reg] = false;
+    for (const reg of op.uses) live[reg] = true;
+    if (op.opcode !== Opcode.NOP) kept.push(op);
   }
-  return { dead, instructions };
+  return kept.reverse();
 }
 
 /** Remove only dead register computations proved free of heap/frame effects.
@@ -5514,13 +5521,12 @@ function normalizePrototype(proto: Prototype, prototypes: readonly Prototype[], 
       }
     }
   }
-  const linearDead = allocationSuffixesOnly ? undefined : linearDeadResults(proto);
-  if (linearDead !== undefined) {
+  const linearKept = allocationSuffixesOnly ? undefined : linearSurvivors(proto);
+  if (linearKept !== undefined) {
     // The linear proof excludes branches, landing bundles and early returns.
     // Every original instruction was reachable. Keep the same surviving
     // words without building edge, reachability or pinned-target indices.
-    const kept = linearDead.instructions.filter(op => op.opcode !== Opcode.NOP && !linearDead.dead.has(op.pc));
-    return rebuildLinearPrototype(proto, kept);
+    return rebuildLinearPrototype(proto, linearKept);
   }
 
   const facts = allocationSuffixesOnly ? undefined : constantsAt(proto, joinedDivisions);
