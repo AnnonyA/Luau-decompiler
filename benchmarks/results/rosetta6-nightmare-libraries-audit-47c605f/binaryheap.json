@@ -1,0 +1,148 @@
+{
+  "O0g1+x7+o1": {
+    "generator": "typed-v3",
+    "cases": 1,
+    "profiles": [
+      "O0g1+x7+o1"
+    ],
+    "totals": {
+      "engine": {
+        "pass": 1
+      }
+    },
+    "by_profile": {},
+    "failures": {},
+    "quality": {
+      "round_trips": 1,
+      "by_decompiler": {
+        "engine": {
+          "round_trips": 1,
+          "similarity": 0.07036118768155575,
+          "size": 5.10056208482371,
+          "locals": 8.206349206349207,
+          "nesting": 7.0,
+          "endless": 0,
+          "cpu_ms_median": 9793.367999999999,
+          "cpu_ms_total": 9793.367999999999
+        }
+      }
+    }
+  },
+  "O0g2+x6+o2": {
+    "generator": "typed-v3",
+    "cases": 1,
+    "profiles": [
+      "O0g2+x6+o2"
+    ],
+    "totals": {
+      "engine": {
+        "pass": 1
+      }
+    },
+    "by_profile": {},
+    "failures": {},
+    "quality": {
+      "round_trips": 1,
+      "by_decompiler": {
+        "engine": {
+          "round_trips": 1,
+          "similarity": 0.015265427646227181,
+          "size": 0.41971977503982316,
+          "locals": 4.075187969924812,
+          "nesting": 1.0,
+          "endless": 0,
+          "names": 9.75609756097561,
+          "cpu_ms_median": 12441.83,
+          "cpu_ms_total": 12441.83
+        }
+      }
+    }
+  },
+  "O1g1+x6+o4": {
+    "generator": "typed-v3",
+    "cases": 1,
+    "profiles": [
+      "O1g1+x6+o4"
+    ],
+    "totals": {
+      "engine": {
+        "unusable": 1
+      }
+    },
+    "by_profile": {},
+    "failures": {}
+  },
+  "O1g2+x6+o3": {
+    "generator": "typed-v3",
+    "cases": 1,
+    "profiles": [
+      "O1g2+x6+o3"
+    ],
+    "totals": {
+      "engine": {
+        "pass": 1
+      }
+    },
+    "by_profile": {},
+    "failures": {},
+    "quality": {
+      "round_trips": 1,
+      "by_decompiler": {
+        "engine": {
+          "round_trips": 1,
+          "similarity": 0.015544731286354363,
+          "size": 0.3699998478848387,
+          "locals": 6.7542857142857144,
+          "nesting": -1.0,
+          "endless": 0,
+          "names": 15.217391304347828,
+          "cpu_ms_median": 11115.845,
+          "cpu_ms_total": 11115.845
+        }
+      }
+    }
+  },
+  "O2g1+x7+o3": {
+    "generator": "typed-v3",
+    "cases": 1,
+    "profiles": [
+      "O2g1+x7+o3"
+    ],
+    "totals": {
+      "engine": {
+        "pass": 1
+      }
+    },
+    "by_profile": {},
+    "failures": {},
+    "quality": {
+      "round_trips": 1,
+      "by_decompiler": {
+        "engine": {
+          "round_trips": 1,
+          "similarity": 0.015494438412133604,
+          "size": 0.3744466811007053,
+          "locals": 6.96,
+          "nesting": -1.0,
+          "endless": 1,
+          "cpu_ms_median": 9676.970000000001,
+          "cpu_ms_total": 9676.970000000001
+        }
+      }
+    }
+  },
+  "O2g2+x7+o4": {
+    "generator": "typed-v3",
+    "cases": 1,
+    "profiles": [
+      "O2g2+x7+o4"
+    ],
+    "totals": {
+      "engine": {
+        "unusable": 1
+      }
+    },
+    "by_profile": {},
+    "failures": {}
+  }
+}
