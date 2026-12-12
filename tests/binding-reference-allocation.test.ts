@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
-import { analyzeBindings } from "../src/analysis/Bindings.js";
-import { block, ident, lit } from "../src/ast/Ast.js";
+import { analyzeBindings, usedRootLocals } from "../src/analysis/Bindings.js";
+import { block, ident, lit, type Statement } from "../src/ast/Ast.js";
 
 it("keeps reference lists independent for shadowed names, captures and unused bindings", () => {
   const outerRead = ident("x"), outerWrite = ident("x"), innerRead = ident("x");
@@ -79,4 +79,37 @@ it("forwards an outer capture through an intermediate closure after shadowed sib
   expect([...captures.get(grandchild)]).toEqual(["x"]);
   expect([...captures.get(parent)]).toEqual(["x"]);
   expect(captures.has(sibling)).toBe(false);
+});
+
+it("matches full binding analysis for root presence across writes, shadows, and captures", () => {
+  const local = (name: string): Statement => ({kind:"local",names:[name],values:[]});
+  const shadowed = local("x"), written = local("y"), captured = local("z"), repeatOnly = local("r");
+  const root = block([
+    shadowed, written, captured, repeatOnly,
+    {kind:"do",body:block([
+      local("x"),
+      {kind:"return",values:[ident("x")]},
+    ])},
+    {kind:"assign",targets:[ident("y")],values:[lit(4)]},
+    {kind:"repeat",body:block([local("r")]),test:ident("r")},
+    {kind:"return",values:[{kind:"function-expr",params:[],isVararg:false,body:block([
+      {kind:"return",values:[ident("z")]},
+    ])}]},
+  ]);
+  const candidates = new Set([shadowed,written,captured,repeatOnly]);
+  const expected = new Set(analyzeBindings(root).bindings.filter(b =>
+    b.scope === root && candidates.has(b.declaration as Statement) && (b.reads.length || b.writes.length)
+  ).map(b => b.declaration));
+  expect(usedRootLocals(root,candidates)).toEqual(expected);
+  expect(expected).toEqual(new Set([written,captured]));
+});
+
+it("matches the last binding when a statement identity is encountered more than once", () => {
+  const local: Statement = {kind:"local",names:["x"],values:[]};
+  const root = block([
+    local,
+    {kind:"expression-stmt",expression:ident("x")},
+    {kind:"do",body:block([local])},
+  ]);
+  expect(usedRootLocals(root,new Set([local]))).toEqual(new Set());
 });

@@ -59,8 +59,25 @@ export function summarizeBindings(root: Block, captures?: Map<Block, Set<string>
   return {globals, globalWrites};
 }
 
+/** A root-local presence query uses the same scope resolver, but only marks
+ * the nominated declaration identities, never keeping individual references. */
+export function usedRootLocals(root: Block, candidates: ReadonlySet<Statement>): ReadonlySet<Statement> {
+  const presence: RootLocalPresence = { candidates, last: new Map(), used: new Set(), count: 0 };
+  if (candidates.size) walkBindings(root, undefined, undefined, false, presence);
+  const used = new Set<Statement>();
+  for (const [declaration, index] of presence.last) if (presence.used.has(index)) used.add(declaration);
+  return used;
+}
+
+interface RootLocalPresence {
+  candidates: ReadonlySet<Statement>;
+  last: Map<Statement, number>;
+  used: Set<number>;
+  count: number;
+}
+
 function walkBindings(root: Block, captures: Map<Block, Set<string>> | undefined,
-  assignmentSpellings: Set<string> | undefined, recordReferences: boolean,
+  assignmentSpellings: Set<string> | undefined, recordReferences: boolean, presence?: RootLocalPresence,
 ): { bindings: LexicalBinding[]; globals: Set<string>; globalWrites: Set<string> } {
   const bindings: LexicalBinding[] = [], globals = new Set<string>();
   const globalWrites = new Set<string>();
@@ -74,10 +91,18 @@ function walkBindings(root: Block, captures: Map<Block, Set<string>> | undefined
   const functions = [root];
   const declare = (name: string, declaration: Statement | Expression, scope: Block, declarationIndex?: number) => {
     const depth=functions.length-1;
-    const binding: LexicalBinding | number = recordReferences
+    let binding: LexicalBinding | number = recordReferences
       ? {name,declaration,declarationIndex,scope,depth,reads:emptyReferences,writes:emptyReferences,captured:false}
       : depth;
     if (typeof binding !== "number") bindings.push(binding);
+    else if (presence && declaration.kind === 'local' && presence.candidates.has(declaration)) {
+      // Nonnegative numbers are ordinary lexical depths; negative ones
+      // identify root-local declarations for this presence-only walk.
+      binding = -++presence.count;
+      // Match a declaration-to-binding map's last entry even if the AST
+      // reuses the same declaration object in more than one position.
+      presence.last.set(declaration, binding);
+    }
     if (scopeDepth !== 0) {
       undoNames.push(name);
       undoBindings.push(visible.get(name));
@@ -86,6 +111,10 @@ function walkBindings(root: Block, captures: Map<Block, Set<string>> | undefined
   };
   const reference = (node: Identifier, scope: Block, statement: Statement, write=false, declarationRoot=false) => {
     const binding = visible.get(node.name);
+    if (presence) {
+      if (typeof binding === "number" && binding < 0) presence.used.add(binding);
+      return;
+    }
     if (binding === undefined) {
       globals.add(node.name);
       if (write) globalWrites.add(node.name);

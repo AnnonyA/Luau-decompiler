@@ -1,5 +1,5 @@
 import { block } from "./Ast.js";
-import { analyzeBindings, canIntroduceImplicitSelf, renameFreeBindings, type LexicalBinding } from "../analysis/Bindings.js";
+import { analyzeBindings, canIntroduceImplicitSelf, renameFreeBindings, usedRootLocals, type LexicalBinding } from "../analysis/Bindings.js";
 import type {
   BinaryOperator,
   Block,
@@ -335,22 +335,16 @@ function removeUnusedLocals(statements: Statement[]): Statement[] {
   for (const statement of statements) {
     if (statement.kind === "function-decl" && !statement.local) liftedNames.add(declarationTail(statement.name));
   }
-  // Without a candidate declaration the resolver cannot justify any removal.
-  if (!statements.some(statement => statement.kind === "local" && statement.names.length === 1 &&
+  // Only these root declarations can be removed by this pass.
+  const candidates = new Set(statements.filter(statement => statement.kind === "local" && statement.names.length === 1 &&
       (statement.values.length === 0 || isNilLiteral(statement.values[0]) ||
-       (statement.values[0]?.kind === "function-expr" && liftedNames.has(statement.names[0]!))))) return statements;
-  const { bindings } = analyzeBindings(block(statements));
-  const byDeclaration = new Map(bindings.map(binding => [binding.declaration, binding]));
-  return statements.filter(statement => {
-    if (statement.kind !== "local" || statement.names.length !== 1) return true;
-    const binding = byDeclaration.get(statement);
-    // A write still needs its lexical declaration, even when the value is not
-    // subsequently read. `_` is an ordinary local, not a discard instruction.
-    if (!binding || binding.reads.length || binding.writes.length) return true;
-    const value = statement.values[0];
-    if (statement.values.length === 0 || isNilLiteral(value)) return false;
-    return value?.kind !== "function-expr" || !liftedNames.has(binding.name);
-  });
+       (statement.values[0]?.kind === "function-expr" && liftedNames.has(statement.names[0]!)))));
+  if (candidates.size === 0) return statements;
+  const used = usedRootLocals(block(statements), candidates);
+  // A write still needs its declaration. A sparse single-name list lacks a
+  // binding in the resolver and must be kept, just like other unknowns.
+  return statements.filter(statement => !candidates.has(statement) || used.has(statement) ||
+    (statement.kind === "local" && !(0 in statement.names)));
 }
 
 function foldCompoundAssigns(statements: Statement[]): Statement[] {
