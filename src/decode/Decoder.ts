@@ -30,10 +30,12 @@ export interface DecodeResult {
 // Retain the conservative defaults for callers that did not opt in to
 // framed local decoding. Bounds below are independent of Rosetta or tooling.
 const CLI_MAX_FRAMED_BYTES = 32 * 1024 * 1024;
-const CLI_EXTRA_OPERATIONS_PER_FRAME = 500_000;
-const CLI_EXTRA_OPERATIONS_PER_MODULE = 1_000_000;
-const CLI_PACKED_NUMERIC_BYTES = 4 * 1024 * 1024;
-const CLI_PACKED_NUMERIC_ENTRIES = 524_288;
+const CLI_EXTRA_OPERATIONS_PER_MODULE = 1_500_000;
+// Bound actual retained word copies in the expanded path. A single large
+// official frame can spend the module budget; no per-frame reserve is reused.
+const CLI_EXTRA_CODE_BYTES_PER_MODULE = 10 * 1024 * 1024;
+const CLI_PACKED_NUMERIC_BYTES = 8 * 1024 * 1024;
+const CLI_PACKED_NUMERIC_ENTRIES = CLI_PACKED_NUMERIC_BYTES / Float64Array.BYTES_PER_ELEMENT;
 
 export function decodeBytecode(input: Uint8Array | ArrayBuffer, options: DecodeOptions = {}): DecodeResult {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
@@ -95,6 +97,7 @@ export function decodeBytecode(input: Uint8Array | ArrayBuffer, options: DecodeO
         used: 0,
         transientCredit: 0,
         extraOperationsLeft: options.extendedFramedOperations ? CLI_EXTRA_OPERATIONS_PER_MODULE : 0,
+        extraCodeBytesLimit: options.extendedFramedOperations ? CLI_EXTRA_CODE_BYTES_PER_MODULE : undefined,
       }
     : undefined;
   for (let id = 0; id < protoCount; id++) {
@@ -194,7 +197,7 @@ function readPrototype(
   limits: SafetyLimits,
   encoding: OpcodeEncodingState,
   numericPoolBudget: PackedNumericBudget,
-  auxStorageBudget: { used: number; transientCredit: number; extraOperationsLeft: number } | undefined,
+  auxStorageBudget: { used: number; transientCredit: number; extraOperationsLeft: number; extraCodeBytesLimit?: number } | undefined,
   extendNumericPool: boolean,
 ): Prototype {
   let protoSize = 0;
@@ -231,7 +234,7 @@ function readPrototype(
     const operations = auxStorageBudget && version >= 12 && (encoding.value === "official" || confirmFramedEncoding)
       ? countFramedOperations(
           reader, codeSize, protoStart + protoSize,
-          maxOperations + Math.min(CLI_EXTRA_OPERATIONS_PER_FRAME, auxStorageBudget.extraOperationsLeft),
+          maxOperations + auxStorageBudget.extraOperationsLeft,
         )
       : undefined;
     if (!auxStorageBudget || operations === undefined) {
@@ -242,7 +245,8 @@ function readPrototype(
     // Account for the prior PC index at only one 32-bit unit per occupied
     // slot (no Set/table overhead); charge the entire replacement bitmap.
     const credit = Math.max(auxStorageBudget.transientCredit, operations * wordBytes - jumpBitmapBytes(codeSize));
-    if (auxStorageBudget.used + extra > 256 * 1024 + credit) {
+    const retainedCodeLimit = auxStorageBudget.extraCodeBytesLimit ?? 256 * 1024 + credit;
+    if (auxStorageBudget.used + extra > retainedCodeLimit) {
       throw new BytecodeError("limit", `instruction count ${codeSize} exceeds limit ${maxOperations}`, reader.offset);
     }
     auxStorageBudget.used += extra;

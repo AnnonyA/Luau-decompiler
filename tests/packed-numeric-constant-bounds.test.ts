@@ -128,6 +128,17 @@ describe("packed large numeric constant pools", () => {
       .toThrow(/constant count 100001 exceeds limit 100000/);
   });
 
+  it("expands only verified homogeneous official pools in the CLI path", () => {
+    const input = chunk(frame(pool(524_289), [ret()]));
+    const extended = {extendedFramedOperations:true, opcodeEncoding:"official"} as const;
+    const constants = decodeBytecode(input, extended).module.prototypes[0]!.constants;
+    expect(constants.length).toBe(524_289);
+    expect(constants[524_288]).toEqual({kind:"number",value:524_288.125});
+    expect(() => decodeBytecode(input)).toThrow(/constant count 524289 exceeds limit 100000/);
+    expect(() => decodeBytecode(input, {...extended, limits:{maxConstantsPerPrototype:100_000}}))
+      .toThrow(/constant count 524289 exceeds limit 100000/);
+  });
+
   it("rejects an oversized mixed pool instead of skipping validation", () => {
     const values = pool();
     values[901] = {kind:"boolean", value: true};
@@ -197,8 +208,34 @@ describe("framed instruction and AUX budgets", () => {
     expect(decoded.code).toHaveLength(693_512);
     expect(() => decodeBytecode(bytecode, {...extended, limits:{maxInstructionsPerPrototype:500_000}}))
       .toThrow(/exceeds limit 500000/);
-    expect(() => decodeBytecode(chunk(largeFrame(1_000_001, 193_000)), extended))
+    expect(() => decodeBytecode(chunk(largeFrame(2_000_001, 193_000)), extended))
       .toThrow(/exceeds limit 500000/);
+  });
+
+  it("allows a single official frame to use the available module operations", () => {
+    const input = chunk(largeFrame(1_000_001, 520_000));
+    const extended = {extendedFramedOperations:true} as const;
+    const decoded = decodeBytecode(input, extended).module.prototypes[0]!;
+    expect(decoded.instructions.length).toBe(1_000_001);
+    expect(decoded.code.length).toBe(1_520_001);
+    expect(decoded.instructions[519_999]?.constantIndex).toBe(0);
+    expect(() => decodeBytecode(input)).toThrow(/exceeds limit 500000/);
+    expect(() => decodeBytecode(input, {...extended, limits:{maxInstructionsPerPrototype:500_000}}))
+      .toThrow(/exceeds limit 500000/);
+  });
+
+  it("charges extra operations across frames instead of granting a new allowance", () => {
+    const first = largeFrame(900_000, 0);
+    const second = largeFrame(1_600_001, 0);
+    expect(() => decodeBytecode(chunk(first, second), {extendedFramedOperations:true}))
+      .toThrow(/instruction count 1600001 exceeds limit 500000/);
+  });
+
+  it("charges retained raw word copies across otherwise admissible frames", () => {
+    const first = largeFrame(930_000, 929_999);
+    const second = largeFrame(900_000, 899_999);
+    expect(() => decodeBytecode(chunk(first, second), {extendedFramedOperations:true}))
+      .toThrow(/instruction count 1799999 exceeds limit 500000/);
   });
 
   it("still rejects excess real operations and truncated AUX", () => {
