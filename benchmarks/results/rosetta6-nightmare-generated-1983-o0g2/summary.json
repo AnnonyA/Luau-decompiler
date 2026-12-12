@@ -1,0 +1,22 @@
+{
+  "scope": "Focused serial Generated replay; no Nightmare score",
+  "rosetta": "cfbdabca80a74b7742aa39bd62483c5b6075c5ac",
+  "adapter_sha256": "61602d3f2728a41fa760f86de4e311ccf53d3c820d23395b9c6f64862e0a7551",
+  "case": "nasty1983",
+  "profile": "O0g2+x6+o2",
+  "input_sha256": "6ec4db4827ea43e35083741d250b9b5fa2caf4aa32472da993ce698ad09ac3e6",
+  "input_size": 16087865,
+  "official_old": "unsupported (exit 1): instruction count 1365417 exceeds limit 500000 (offset 185188)",
+  "official_latest": "timeout",
+  "historical_engine": "b7f2c4f4e4939221ada22e227780e1776b082252",
+  "historical_exit": 1,
+  "historical_local_replay_error": "instruction count 1365417 exceeds limit 500000 (offset 185188)",
+  "engine": "61ad6d74e96f85917c55555bb2fccaf427cba238",
+  "adapter": {
+    "seconds": 27.7198550250032,
+    "exit": 0
+  },
+  "verdict_sha256": "d64a76235b659367e489d178522003c35e6251dc27c94872352458397676a5b4",
+  "expected_trace_sha256": "738d8dae50417cbc39778d17281e2b9e4ebb99b92d97a1d9c33447991265e03a",
+  "output_sha256": "b0edb758ba834eea7c2a3e4c5bbe625b6fe95e4716a74a70ddf97bd83aa40ae7"
+}

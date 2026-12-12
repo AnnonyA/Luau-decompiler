@@ -1,0 +1,27 @@
+{
+  "generator": "typed-v3-nasty",
+  "cases": 1,
+  "profiles": [
+    "O0g2+x6+o2"
+  ],
+  "totals": {
+    "luvex": {
+      "recompile_failed": 1
+    }
+  },
+  "by_profile": {
+    "luvex": {
+      "O0g2+x6+o2": 1
+    }
+  },
+  "failures": {
+    "luvex": [
+      {
+        "case": "seed1983",
+        "profile": "O0g2+x6+o2",
+        "kind": "recompile_failed",
+        "detail": "syntax error: 3544: Out of local registers when trying to allocate field179: exceeded limit 200"
+      }
+    ]
+  }
+}
