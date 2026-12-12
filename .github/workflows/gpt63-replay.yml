@@ -1,0 +1,72 @@
+name: LUVEX focused Generated replay
+on:
+  push:
+    branches: [nightmare/gpt63-replay]
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    env:
+      RAYON_NUM_THREADS: 1
+      ENGINE: 47c605f7dbd2c631f5fff95b942ad85cebbc7330
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ENGINE }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci && npm run build
+      - uses: actions/checkout@v4
+        with:
+          repository: Scrensayol/rosetta
+          ref: cfbdabca80a74b7742aa39bd62483c5b6075c5ac
+          path: rosetta
+          persist-credentials: false
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: rosetta/target/release/rosetta
+          key: gpt63-stock-cfbdabca-linux-1
+      - if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: rosetta
+        run: cargo build --release --locked
+      - name: Stock sequential replays with recorded inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANNONYA_DIR="$PWD"
+          mkdir -p evidence
+          runner=rosetta/target/release/rosetta
+          {
+            git rev-parse HEAD
+            git -C rosetta rev-parse HEAD
+            sha256sum "$runner" rosetta/adapters/annonya.sh
+            node --version
+          } | tee evidence/tools.txt
+          cat > "$RUNNER_TEMP/capture.sh" <<'CAPTURE'
+          set -eu
+          cp "$1" "$OUT/input.luauc"
+          exec sh "$ANNONYA_DIR/rosetta/adapters/annonya.sh" "$1"
+          CAPTURE
+          for profile in O0g1+x7+o1 O1g2+x6+o3 O2g1+x7+o3; do
+            export OUT="$PWD/evidence/$profile"
+            mkdir -p "$OUT"
+            status=0
+            "$runner" fuzz --seeds 1983..1984 --grammar nasty --profiles "$profile" \
+              --decompiler "luvex=sh $RUNNER_TEMP/capture.sh {}" \
+              --work "$OUT/work" --report "$OUT/report.json" || status=$?
+            echo "$status" > "$OUT/exit"
+            test -s "$OUT/report.json"
+            sha256sum "$OUT/input.luauc" "$OUT/report.json"
+            jq '{totals,failures}' "$OUT/report.json"
+          done
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-1983
+          path: evidence
+          retention-days: 14
