@@ -484,6 +484,17 @@ interface ValuePath {
   value?: Expression;
 }
 
+type DefinitionUse = Readonly<{count: number; outsideBlock: boolean}>;
+
+// The common summaries are immutable; only the distinct CFG queries belong
+// in the cache. Do not clamp the exact count of an unindexed query.
+const definitionSummaries: readonly DefinitionUse[] = [0, 1, 2].flatMap(count =>
+  [false, true].map(outsideBlock => Object.freeze({count, outsideBlock})));
+
+function definitionSummary(count: number, outsideBlock: boolean): DefinitionUse {
+  return definitionSummaries[count * 2 + Number(outsideBlock)] ?? {count, outsideBlock};
+}
+
 interface BlockRegisterUse {
   count: number;
   firstWrite: number;
@@ -516,7 +527,7 @@ export class SourceBuilder {
   private readonly registerUseQueries = new WeakMap<readonly DecodedInstruction[], number>();
   private registerUseIndexBudget = 1_500_000;
   private readonly lastNonTableDefinition = new Map<number, Map<number, number>>();
-  private readonly definitionUses = new Map<string, {count: number; outsideBlock: boolean}>();
+  private readonly definitionUses = new Map<number | string, DefinitionUse>();
   private definitionVisitMarks?: Uint32Array;
   private definitionVisitEpoch = 0;
   private readonly definitionWalkWork = new Map<number, number>();
@@ -7099,8 +7110,11 @@ export class SourceBuilder {
   /** Follow this definition until a real overwrite on each executable path.
    * Physical instruction order cannot describe a value's lifetime after block
    * permutation. Cache the immutable CFG query across speculative walks. */
-  private definitionUseInfo(register: number, fromPc: number): {count: number; outsideBlock: boolean} {
-    const key = `${register}:${fromPc}`;
+  private definitionUseInfo(register: number, fromPc: number): DefinitionUse {
+    // Bytecode register IDs occupy one byte. A uint32 PC times 256 is
+    // still exactly representable; keep the general key for other values.
+    const key = (register & 0xff) === register && (fromPc >>> 0) === fromPc
+      ? fromPc * 256 + register : `${register}:${fromPc}`;
     const cached = this.definitionUses.get(key);
     if (cached) return cached;
     const home = this.ir.cfg.blockOfPc.get(fromPc);
@@ -7144,7 +7158,7 @@ export class SourceBuilder {
           }
           if (count >= 2 && outsideBlock) break;
         }
-        const result = {count: Math.min(count, 2), outsideBlock};
+        const result = definitionSummary(Math.min(count, 2), outsideBlock);
         this.definitionUses.set(key, result);
         return result;
       }
@@ -7187,7 +7201,7 @@ export class SourceBuilder {
       }
       if (visits && work < blocks * 2) this.definitionWalkWork.set(register, work + visits);
     }
-    const result = {count, outsideBlock};
+    const result = definitionSummary(count, outsideBlock);
     this.definitionUses.set(key, result);
     return result;
   }

@@ -67,6 +67,22 @@ it.each([false, true])("activates the use index with an actual CFG (open call: %
   }
 });
 
+it("keeps wide register queries separate and retains exact unindexed counts", () => {
+  const b = fixture([
+    abc(Opcode.NOP, 0, 0, 0),
+    ad(Opcode.LOADN, 0, 5),
+    abc(Opcode.MOVE, 2, 0, 0),
+    abc(Opcode.MOVE, 3, 0, 0),
+    abc(Opcode.MOVE, 4, 0, 0),
+    abc(Opcode.RETURN, 0, 2, 0),
+  ]).builder();
+  b.definitionWitnessBudget = 0;
+  expect(b.definitionUseInfo(256, 0)).toEqual({count: 0, outsideBlock: false});
+  expect(b.definitionUseInfo(0, 1)).toEqual({count: 4, outsideBlock: false});
+  expect(b.definitionUseInfo(0, 5)).toEqual({count: 0, outsideBlock: false});
+  expect(b.definitionUseInfo(0, 1)).toEqual({count: 4, outsideBlock: false});
+});
+
 it("restores a partial loop PHI write with the original family order and name", () => {
   const words = [
     ad(Opcode.LOADN, 1, 1),

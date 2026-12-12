@@ -1,0 +1,166 @@
+{
+  "cli_measurements": [
+    {
+      "tag": "1285-1-A",
+      "variant": "framed-reader-module-budget",
+      "elapsed": 35.67218645599496,
+      "cpu": 50.701615000000004,
+      "rss_kib": 1874756,
+      "exit": 0,
+      "sha256": "93be64633e29563d8da20047e192b9a3042cec1707b400f88fe49665dbd96c3c",
+      "size": 6351725
+    },
+    {
+      "tag": "1285-2-B",
+      "variant": "compact-definition-cache",
+      "elapsed": 32.26571374600462,
+      "cpu": 45.538758,
+      "rss_kib": 1876204,
+      "exit": 0,
+      "sha256": "93be64633e29563d8da20047e192b9a3042cec1707b400f88fe49665dbd96c3c",
+      "size": 6351725
+    },
+    {
+      "tag": "1285-3-B",
+      "variant": "compact-definition-cache",
+      "elapsed": 30.174376565992134,
+      "cpu": 42.954125000000005,
+      "rss_kib": 1867052,
+      "exit": 0,
+      "sha256": "93be64633e29563d8da20047e192b9a3042cec1707b400f88fe49665dbd96c3c",
+      "size": 6351725
+    },
+    {
+      "tag": "1285-4-A",
+      "variant": "framed-reader-module-budget",
+      "elapsed": 33.40490235500329,
+      "cpu": 47.917692,
+      "rss_kib": 1869048,
+      "exit": 0,
+      "sha256": "93be64633e29563d8da20047e192b9a3042cec1707b400f88fe49665dbd96c3c",
+      "size": 6351725
+    },
+    {
+      "tag": "25114-1-B",
+      "variant": "compact-definition-cache",
+      "elapsed": 10.849282816008781,
+      "cpu": 17.458287,
+      "rss_kib": 1337892,
+      "exit": 0,
+      "sha256": "e2620a5d800722ab03f40da0796ab9c69605b06ef90cc313dd2c58b151936e41",
+      "size": 1396663
+    },
+    {
+      "tag": "25114-2-A",
+      "variant": "framed-reader-module-budget",
+      "elapsed": 10.950515500997426,
+      "cpu": 17.139504,
+      "rss_kib": 1258296,
+      "exit": 0,
+      "sha256": "e2620a5d800722ab03f40da0796ab9c69605b06ef90cc313dd2c58b151936e41",
+      "size": 1396663
+    },
+    {
+      "tag": "25114-3-A",
+      "variant": "framed-reader-module-budget",
+      "elapsed": 11.095703361992491,
+      "cpu": 17.4396,
+      "rss_kib": 1390836,
+      "exit": 0,
+      "sha256": "e2620a5d800722ab03f40da0796ab9c69605b06ef90cc313dd2c58b151936e41",
+      "size": 1396663
+    },
+    {
+      "tag": "25114-4-B",
+      "variant": "compact-definition-cache",
+      "elapsed": 10.858931891008979,
+      "cpu": 17.477947999999998,
+      "rss_kib": 1165420,
+      "exit": 0,
+      "sha256": "e2620a5d800722ab03f40da0796ab9c69605b06ef90cc313dd2c58b151936e41",
+      "size": 1396663
+    },
+    {
+      "tag": "deep-o1-1-A",
+      "variant": "framed-reader-module-budget",
+      "elapsed": 30.096409341000253,
+      "cpu": 42.702191,
+      "rss_kib": 1934504,
+      "exit": 0,
+      "sha256": "e830726779c5bec39e9e2da952d3e85438f9c4ff8e6d04e22affd978a8981195",
+      "size": 2879844
+    },
+    {
+      "tag": "deep-o1-2-B",
+      "variant": "compact-definition-cache",
+      "elapsed": 31.03375052699994,
+      "cpu": 44.689069,
+      "rss_kib": 1953140,
+      "exit": 0,
+      "sha256": "e830726779c5bec39e9e2da952d3e85438f9c4ff8e6d04e22affd978a8981195",
+      "size": 2879844
+    },
+    {
+      "tag": "deep-o1-3-B",
+      "variant": "compact-definition-cache",
+      "elapsed": 28.991335947997868,
+      "cpu": 42.892637,
+      "rss_kib": 1862712,
+      "exit": 0,
+      "sha256": "e830726779c5bec39e9e2da952d3e85438f9c4ff8e6d04e22affd978a8981195",
+      "size": 2879844
+    },
+    {
+      "tag": "deep-o1-4-A",
+      "variant": "framed-reader-module-budget",
+      "elapsed": 30.46176102499885,
+      "cpu": 44.021849,
+      "rss_kib": 1951388,
+      "exit": 0,
+      "sha256": "e830726779c5bec39e9e2da952d3e85438f9c4ff8e6d04e22affd978a8981195",
+      "size": 2879844
+    }
+  ],
+  "samples": 12,
+  "unit_tests": 45,
+  "scope": "Focused diagnostics, not a complete Nightmare report",
+  "rosetta": "cfbdabca80a74b7742aa39bd62483c5b6075c5ac",
+  "suite": "32d8b442d145c0c7",
+  "inputs": {
+    "nasty1285/O0g2+x6+o2": "e647c5ff5294d3c8f8e74d8a648497ba684762aa660452fc337516f5289cac73",
+    "seed25114/O0g2+x6+o2": "2b2658d9b1492c8e2247d73565fda1b24552b951b8046c97006b13e7bd8da368",
+    "deep_branches/O1g2+x6+o3": "1b1dbb16ad24d1e8ec636845086489ca70ea204935dc9db646380bef7ea4cbd2"
+  },
+  "stock_1285_adapter": {
+    "seconds": 29.102618115008227,
+    "exit": 0
+  },
+  "stock_1285_verdict": {
+    "generator": "typed-v3-nasty",
+    "cases": 1,
+    "profiles": [
+      "O0g2+x6+o2"
+    ],
+    "totals": {
+      "luvex": {
+        "recompile_failed": 1
+      }
+    },
+    "by_profile": {
+      "luvex": {
+        "O0g2+x6+o2": 1
+      }
+    },
+    "failures": {
+      "luvex": [
+        {
+          "case": "seed1285",
+          "profile": "O0g2+x6+o2",
+          "kind": "recompile_failed",
+          "detail": "syntax error: 3860: Out of local registers when trying to allocate field178: exceeded limit 200"
+        }
+      ]
+    }
+  },
+  "stock_1285_input_matches_0835c25": true
+}
