@@ -59,6 +59,7 @@ export function provesPrivateOpenListSuffix(
       if(!block||block.unreachable||active.has(id)||active.size+complete.size>=blockBudget||
         opening===undefined&&!dom.dominates(entry,id))return false;
       active.add(id);
+      let copies = 0;
       for(const op of block.instructions){
         if(opening!==undefined&&op.pc<=opening)continue;
         if(id===end&&op.pc>=endPc)break;
@@ -69,6 +70,15 @@ export function provesPrivateOpenListSuffix(
         if(op===block.instructions.at(-1)&&op.opcode===Opcode.JUMP&&
           op.uses.length===0&&op.defs.length===0&&block.successors.length===1&&
           cfg.blocks[block.successors[0]!]!.startPc===op.jumpTarget)continue;
+        // A register copy has exactly one source and one destination. Prove
+        // disjoint copies directly while checking the block, up to one frame
+        // per block. Longer runs still spend the shared instruction budget.
+        // A copy out of the table exposes it, and a copy into it replaces it.
+        if (op.opcode === Opcode.MOVE && copies < cfg.prototype.maxStackSize) {
+          if (op.a === reg || op.b === reg) return false;
+          copies++;
+          continue;
+        }
         if(++count>640||isFastCall(op.opcode)||op.opcode===Opcode.NATIVECALL||op.opcode===Opcode.BREAK||
           op.opcode===Opcode.CLOSEUPVALS&&op.a<=reg||
           op.capture&&op.capture.type!==CaptureType.UPVAL&&op.capture.source===reg)return false;

@@ -239,3 +239,29 @@ it.each([false, true])("allows fixed prefix batches before the private join but 
     ;
   expect(provesPrivateOpenListSuffix(sink, undefined, start, cfg, dominators, {join, entries: arms})).toBe(!overlap);
 });
+
+it.each(["private", "alias", "clobber", "ref capture", "long block"] as const)(
+  "checks both operands of scratch copies across a long initializer (%s)", variant => {
+    const start = 33;
+    const ops = [abc(Opcode.NEWTABLE, 3), start];
+    for (let slot = 1; slot < start; slot++) {
+      // Both paths fill the same private array. Only one shuffles scratch registers.
+      ops.push(ad(Opcode.JUMPIFNOT, 0, 20));
+      for (let r = 5; r < 25; r++) ops.push(abc(Opcode.MOVE, r, 1));
+      ops.push(ad(Opcode.LOADN, 4, slot), abc(Opcode.SETLIST, 3, 4, 2), slot);
+    }
+    if (variant === "alias") ops.push(abc(Opcode.MOVE, 2, 3));
+    if (variant === "clobber") ops.push(abc(Opcode.MOVE, 3, 2));
+    if (variant === "ref capture") ops.push(ad(Opcode.NEWCLOSURE, 5, 0), abc(Opcode.CAPTURE, 1, 3));
+    if (variant === "long block") ops.push(...Array(700).fill(abc(Opcode.MOVE, 5, 1)));
+    ops.push(abc(Opcode.MOVE, 4, 1), abc(Opcode.CALL, 4, 1, 0),
+      abc(Opcode.SETLIST, 3, 4, 0), start, abc(Opcode.RETURN, 3, 2));
+    const child = proto({numUpvalues: 1, instructions: [abc(Opcode.GETUPVAL, 0, 0), abc(Opcode.RETURN, 0, 2)]});
+    const module = decode(proto({numParams: 3, maxStackSize: 25, instructions: ops, children: [child]})).module;
+    const raw = module.prototypes[module.mainProtoId]!;
+    const {cfg, dominators} = analyzePrototype(raw);
+    const sink = raw.instructions.find(i => i.opcode === Opcode.SETLIST && i.c === 0)!;
+    expect(provesPrivateOpenListSuffix(sink, raw.instructions[0], start, cfg, dominators))
+      .toBe(variant === "private");
+  },
+);
