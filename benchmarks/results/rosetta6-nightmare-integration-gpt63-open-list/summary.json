@@ -1,0 +1,47 @@
+{
+  "scope": "Combined-tree validation: two former-reader-refusal controls, not the GPT focal profiles or a full Nightmare score.",
+  "parent": "11e6a87dab87f6dbfe48b93d8bf520e48a3ba35d",
+  "semantic_patch": "d4e4c5ae1070c3420fe7711c3f4460147753e1e4",
+  "source_patch_stock_report": "https://github.com/AnnonyA/Luau-decompiler/actions/runs/48940310824/job/150523399582",
+  "rosetta": "cfbdabca80a74b7742aa39bd62483c5b6075c5ac",
+  "adapter_sha256": "61602d3f2728a41fa760f86de4e311ccf53d3c820d23395b9c6f64862e0a7551",
+  "profiles": [
+    "O0g2+x6+o2"
+  ],
+  "tests": {
+    "typescript": "pass",
+    "native_enabled_focused": 89
+  },
+  "engine_blobs": {
+    "src/reconstruct/PrivateOpenListSuffix.ts": "94e9499b62dcfa4c8eacb78fd38d72ef7ab449eb",
+    "tests/private-open-list-suffix.test.ts": "b0395d1a72b935ebbe2e4f99a4136aef761125ef"
+  },
+  "controls": [
+    {
+      "case": "bump",
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "prior_local_status": "pass",
+      "input_sha256": "f89625c2aef8b54236d3911713f53ed3e55a2b4adf79b80ac0c219bf66693607",
+      "report_sha256": "d9acf9d470991176d59c3512adfb3d6b2df6cb7e4d6f1bfcebebe1cfcf6e7045",
+      "detail": null,
+      "adapter": {
+        "seconds": 13.277474660993903,
+        "exit": 0
+      }
+    },
+    {
+      "case": "nasty25114",
+      "profile": "O0g2+x6+o2",
+      "status": "pass",
+      "prior_local_status": "pass",
+      "input_sha256": "2b2658d9b1492c8e2247d73565fda1b24552b951b8046c97006b13e7bd8da368",
+      "report_sha256": "636191823643f747ee7d80a06c6cfd98b1445e702c568a798e5e7d493345e175",
+      "detail": null,
+      "adapter": {
+        "seconds": 11.958411503990646,
+        "exit": 0
+      }
+    }
+  ]
+}
