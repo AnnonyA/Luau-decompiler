@@ -1,0 +1,206 @@
+{
+  "scope": "Focused serial stock checks only, not an official Nightmare report",
+  "rosetta": "cfbdabca80a74b7742aa39bd62483c5b6075c5ac",
+  "suite": "32d8b442d145c0c7",
+  "rows": [
+    {
+      "run": "deep-1-A",
+      "engine": "632c779c96b40eda8953f1a6a6aea73359ad5973",
+      "input_sha256": "1b1dbb16ad24d1e8ec636845086489ca70ea204935dc9db646380bef7ea4cbd2",
+      "historical_bytes_equal": true,
+      "adapter": {
+        "seconds": 26.152224081000895,
+        "exit": 0
+      },
+      "report_sha256": "9206bdfb20b99626f21735c550ceaa4f7f2b4f4e85d69ff0619b1d4d8a3e4764",
+      "report": {
+        "generator": "typed-v3",
+        "cases": 1,
+        "profiles": [
+          "O1g2+x6+o3"
+        ],
+        "totals": {
+          "luvex": {
+            "pass": 1
+          }
+        },
+        "by_profile": {},
+        "failures": {},
+        "quality": {
+          "round_trips": 1,
+          "by_decompiler": {
+            "luvex": {
+              "round_trips": 1,
+              "similarity": 0.0016108293493743986,
+              "size": 0.3111627559644903,
+              "locals": 6.084656084656084,
+              "nesting": -1,
+              "endless": 0,
+              "names": 12.76595744680851,
+              "cpu_ms_median": 38525.585999999996,
+              "cpu_ms_total": 38525.585999999996
+            }
+          }
+        }
+      }
+    },
+    {
+      "run": "deep-2-B",
+      "engine": "11e6a87dab87f6dbfe48b93d8bf520e48a3ba35d",
+      "input_sha256": "1b1dbb16ad24d1e8ec636845086489ca70ea204935dc9db646380bef7ea4cbd2",
+      "historical_bytes_equal": true,
+      "adapter": {
+        "seconds": 26.21594971799641,
+        "exit": 0
+      },
+      "report_sha256": "135baf8a5e4b6760a1657c706103e5d20638399853b6107add626752011739cb",
+      "report": {
+        "generator": "typed-v3",
+        "cases": 1,
+        "profiles": [
+          "O1g2+x6+o3"
+        ],
+        "totals": {
+          "luvex": {
+            "pass": 1
+          }
+        },
+        "by_profile": {},
+        "failures": {},
+        "quality": {
+          "round_trips": 1,
+          "by_decompiler": {
+            "luvex": {
+              "round_trips": 1,
+              "similarity": 0.0016108293493743986,
+              "size": 0.3111627559644903,
+              "locals": 6.084656084656084,
+              "nesting": -1,
+              "endless": 0,
+              "names": 12.76595744680851,
+              "cpu_ms_median": 38736.862,
+              "cpu_ms_total": 38736.862
+            }
+          }
+        }
+      }
+    },
+    {
+      "run": "deep-3-B",
+      "engine": "11e6a87dab87f6dbfe48b93d8bf520e48a3ba35d",
+      "input_sha256": "1b1dbb16ad24d1e8ec636845086489ca70ea204935dc9db646380bef7ea4cbd2",
+      "historical_bytes_equal": true,
+      "adapter": {
+        "seconds": 28.166265667998232,
+        "exit": 0
+      },
+      "report_sha256": "f49d790cdfd5a078e459b9fe9b32873419f5d1b590467a7fb5a1a623ddeb2f64",
+      "report": {
+        "generator": "typed-v3",
+        "cases": 1,
+        "profiles": [
+          "O1g2+x6+o3"
+        ],
+        "totals": {
+          "luvex": {
+            "pass": 1
+          }
+        },
+        "by_profile": {},
+        "failures": {},
+        "quality": {
+          "round_trips": 1,
+          "by_decompiler": {
+            "luvex": {
+              "round_trips": 1,
+              "similarity": 0.0016108293493743986,
+              "size": 0.3111627559644903,
+              "locals": 6.084656084656084,
+              "nesting": -1,
+              "endless": 0,
+              "names": 12.76595744680851,
+              "cpu_ms_median": 42076.043,
+              "cpu_ms_total": 42076.043
+            }
+          }
+        }
+      }
+    },
+    {
+      "run": "deep-4-A",
+      "engine": "632c779c96b40eda8953f1a6a6aea73359ad5973",
+      "input_sha256": "1b1dbb16ad24d1e8ec636845086489ca70ea204935dc9db646380bef7ea4cbd2",
+      "historical_bytes_equal": true,
+      "adapter": null,
+      "report_sha256": "dffe99fd09dd4cf38ea7ac660c6d41f82293643d1eb7ae090a539b174d8b95cd",
+      "report": {
+        "generator": "typed-v3",
+        "cases": 1,
+        "profiles": [
+          "O1g2+x6+o3"
+        ],
+        "totals": {
+          "luvex": {
+            "decompile_failed": 1
+          }
+        },
+        "by_profile": {
+          "luvex": {
+            "O1g2+x6+o3": 1
+          }
+        },
+        "failures": {
+          "luvex": [
+            {
+              "case": "deep_branches",
+              "profile": "O1g2+x6+o3",
+              "kind": "decompile_failed",
+              "detail": "timeout"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "run": "25114-B",
+      "engine": "11e6a87dab87f6dbfe48b93d8bf520e48a3ba35d",
+      "input_sha256": "2b2658d9b1492c8e2247d73565fda1b24552b951b8046c97006b13e7bd8da368",
+      "historical_bytes_equal": true,
+      "adapter": {
+        "seconds": 12.667480121002882,
+        "exit": 0
+      },
+      "report_sha256": "bf763c01aa36df72bd3485338fad09081a90f5673b8a2dabfffd20cf562b4c45",
+      "report": {
+        "generator": "typed-v3-nasty",
+        "cases": 1,
+        "profiles": [
+          "O0g2+x6+o2"
+        ],
+        "totals": {
+          "luvex": {
+            "pass": 1
+          }
+        },
+        "by_profile": {},
+        "failures": {},
+        "quality": {
+          "round_trips": 1,
+          "by_decompiler": {
+            "luvex": {
+              "round_trips": 1,
+              "similarity": 0.015891779912635684,
+              "size": 0.36102575023750383,
+              "locals": 4.396887159533074,
+              "nesting": 1,
+              "endless": 0,
+              "names": 7.377049180327869,
+              "cpu_ms_median": 19541.094999999998,
+              "cpu_ms_total": 19541.094999999998
+            }
+          }
+        }
+      }
+    }
+  ]
+}
