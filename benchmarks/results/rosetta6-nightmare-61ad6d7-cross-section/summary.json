@@ -1,0 +1,44 @@
+{
+  "scope": "Former reader-refusal serial controls; no new Nightmare score",
+  "engine": "61ad6d74e96f85917c55555bb2fccaf427cba238",
+  "rosetta": "cfbdabca80a74b7742aa39bd62483c5b6075c5ac",
+  "adapter_sha256": "61602d3f2728a41fa760f86de4e311ccf53d3c820d23395b9c6f64862e0a7551",
+  "controls": [
+    {
+      "case": "nasty1557",
+      "section": "generated",
+      "profile": "O0g2+x6+o2",
+      "input_sha256": "367f482afb8dca4918e1444736e9974b6be96656ec519ce2e182b15ad9cc03dd",
+      "prior_bytes_match": true,
+      "adapter": {
+        "seconds": 16.966159645002335,
+        "exit": 0
+      },
+      "verdict_sha256": "20524b656433875c7b3de35d75307a62a750039e77928cf14b999e6ca74c4f7f"
+    },
+    {
+      "case": "nasty22744",
+      "section": "gauntlet",
+      "profile": "O0g2+x6+o2",
+      "input_sha256": "ea0e6e3f9472d825ba92ff920699b69a2fa2d6acd1e6937e836413fcc2beee3e",
+      "prior_bytes_match": true,
+      "adapter": {
+        "seconds": 15.099036175000947,
+        "exit": 0
+      },
+      "verdict_sha256": "dc5609c117da612f54239fe7d255d7a906e0141f4ca5402082c8ba32dce6f1bd"
+    },
+    {
+      "case": "tween",
+      "section": "libraries",
+      "profile": "O0g2+x6+o2",
+      "input_sha256": "a276ebecd1dd9315aa4a0565ccc714ad6cbef7ddc6339bff7e4a346258e9976d",
+      "prior_bytes_match": true,
+      "adapter": {
+        "seconds": 10.147013614987372,
+        "exit": 0
+      },
+      "verdict_sha256": "d7f7c25f8837be1961da169f2a9a0cf7aa962f21c0c3db87825ac8440232c07d"
+    }
+  ]
+}
