@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       RAYON_NUM_THREADS: 1
-      ENGINE: 47c605f7dbd2c631f5fff95b942ad85cebbc7330
+      ENGINE: d4e4c5ae1070c3420fe7711c3f4460147753e1e4
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,7 +52,7 @@ jobs:
           cp "$1" "$OUT/input.luauc"
           exec sh "$ANNONYA_DIR/rosetta/adapters/annonya.sh" "$1"
           CAPTURE
-          for pair in 1153:O0g1+x7+o1 1175:O0g1+x7+o1 1313:O0g1+x7+o1 1485:O0g1+x7+o1 1485:O1g2+x6+o3 1485:O2g1+x7+o3 1753:O0g1+x7+o1 1753:O1g2+x6+o3 1753:O2g1+x7+o3 1775:O0g1+x7+o1 1775:O1g2+x6+o3 1775:O2g1+x7+o3; do
+          for pair in 1153:O0g1+x7+o1 1175:O0g1+x7+o1 1313:O0g1+x7+o1 1485:O0g1+x7+o1 1485:O1g2+x6+o3 1485:O2g1+x7+o3 1753:O0g1+x7+o1 1753:O1g2+x6+o3 1753:O2g1+x7+o3 1775:O0g1+x7+o1 1775:O1g2+x6+o3 1775:O2g1+x7+o3 1983:O0g1+x7+o1 1983:O1g2+x6+o3 1983:O2g1+x7+o3; do
             seed="${pair%:*}"
             profile="${pair#*:}"
             export OUT="$PWD/evidence/$seed/$profile"
@@ -66,9 +66,24 @@ jobs:
             sha256sum "$OUT/input.luauc" "$OUT/report.json"
             jq '{totals,failures}' "$OUT/report.json"
           done
+      - name: Native Luau 0.747 regression controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/luau-lang/luau/releases/download/0.747/luau-ubuntu.zip -o "$RUNNER_TEMP/luau.zip"
+          echo "6a740240248e872815865a2cb03b0c327f24939478f1d0081a0540cdfd77fdaa  $RUNNER_TEMP/luau.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/luau.zip" -d "$RUNNER_TEMP/luau747"
+          export LUVEX_NATIVE_LUAU="$RUNNER_TEMP/luau747/luau"
+          chmod +x "$LUVEX_NATIVE_LUAU"
+          npm test -- tests/private-open-list-suffix.test.ts tests/open-list-diamond.test.ts tests/phi-open-list-owner.test.ts tests/private-array-suffix.test.ts | tee evidence/native.txt
+      - name: Full engine tests
+        if: always()
+        run: |
+          set -eo pipefail
+          npm test | tee evidence/tests.txt
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: gpt63-prefix-base
+          name: gpt63-prefix-candidate
           path: evidence
           retention-days: 14
