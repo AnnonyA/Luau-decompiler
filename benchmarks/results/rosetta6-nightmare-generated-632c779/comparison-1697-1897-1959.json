@@ -1,0 +1,140 @@
+{
+  "scope": "Focused diagnostics, not a complete Nightmare report",
+  "engine": "632c779c96b40eda8953f1a6a6aea73359ad5973",
+  "rosetta": "cfbdabca80a74b7742aa39bd62483c5b6075c5ac",
+  "suite": "32d8b442d145c0c7",
+  "runs": [
+    {
+      "case": "nasty1697",
+      "profile": "O0g2+x6+o2",
+      "input_sha256": "4b15a6f6bc4ef7996dbdce585dc914eb0570280df4fc0f26b98fbfb26782bd30",
+      "output_sha256": "27fa4dd43a673c839f609ab6f09d528f31ce4ff21b7968285d76af320a6b05c1",
+      "expected_trace_sha256": "615acf34053d49892240fededd526962375cd4a4903a4eba3402eda7baa110fb",
+      "stock_adapter_time": {
+        "seconds": 25.207774529990274,
+        "exit": 0
+      },
+      "same_bytes_b7_error": "instruction count 1190792 exceeds limit 500000 (offset 194945)",
+      "same_bytes_b7_exit": 1,
+      "report_sha256": "73e45ea2b9841c60a0f9f272656d3ce097f5e5624db631e6d2d76cbd28689d2b",
+      "report": {
+        "generator": "typed-v3-nasty",
+        "cases": 1,
+        "profiles": [
+          "O0g2+x6+o2"
+        ],
+        "totals": {
+          "luvex": {
+            "recompile_failed": 1
+          }
+        },
+        "by_profile": {
+          "luvex": {
+            "O0g2+x6+o2": 1
+          }
+        },
+        "failures": {
+          "luvex": [
+            {
+              "case": "seed1697",
+              "profile": "O0g2+x6+o2",
+              "kind": "recompile_failed",
+              "detail": "syntax error: 4619: Out of local registers when trying to allocate field184: exceeded limit 200"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "case": "nasty1897",
+      "profile": "O0g2+x6+o2",
+      "input_sha256": "3a49a5d2898025fc3c305f142d11a2e2f9d88723315c0129c2beb5cc500dcd9e",
+      "output_sha256": "7401cac3d4a765275877f45bf5279cc979b6ef0a7f7b4ce02c54568a04997657",
+      "expected_trace_sha256": "1b3233325957cf52f59fe5d09b1d9fbd8b44ca09d93c298796e9e1fd42bad322",
+      "stock_adapter_time": {
+        "seconds": 24.472089445989695,
+        "exit": 0
+      },
+      "same_bytes_b7_error": "instruction count 1174435 exceeds limit 500000 (offset 189649)",
+      "same_bytes_b7_exit": 1,
+      "report_sha256": "8bac5c9a8cbf115113339c12985f618b442e95f6e7aa8fd6318468570a310fc8",
+      "report": {
+        "generator": "typed-v3-nasty",
+        "cases": 1,
+        "profiles": [
+          "O0g2+x6+o2"
+        ],
+        "totals": {
+          "luvex": {
+            "recompile_failed": 1
+          }
+        },
+        "by_profile": {
+          "luvex": {
+            "O0g2+x6+o2": 1
+          }
+        },
+        "failures": {
+          "luvex": [
+            {
+              "case": "seed1897",
+              "profile": "O0g2+x6+o2",
+              "kind": "recompile_failed",
+              "detail": "syntax error: 1960: Out of local registers when trying to allocate field179: exceeded limit 200"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "case": "nasty1959",
+      "profile": "O0g2+x6+o2",
+      "input_sha256": "49f84f424b3d7c59df9dce1f3a4fd582dc2427b076ef7ac46c16a261e6e029ea",
+      "output_sha256": "b319df134cd2ce3b4a068a12e0824e88024f77e22de013cf18f661382c1eac34",
+      "expected_trace_sha256": "e111207956ad1d592e21954bbb7b05ad4e8b7cdb6673fb6c05bdd6fe9234a033",
+      "stock_adapter_time": {
+        "seconds": 24.829637661998277,
+        "exit": 0
+      },
+      "same_bytes_b7_error": "instruction count 1178230 exceeds limit 500000 (offset 7327)",
+      "same_bytes_b7_exit": 1,
+      "report_sha256": "d07606693e2d31bd0d8a3c931da22b5df5f8543adfa0e43dcd9e4327398cc1df",
+      "report": {
+        "generator": "typed-v3-nasty",
+        "cases": 1,
+        "profiles": [
+          "O0g2+x6+o2"
+        ],
+        "totals": {
+          "luvex": {
+            "recompile_failed": 1
+          }
+        },
+        "by_profile": {
+          "luvex": {
+            "O0g2+x6+o2": 1
+          }
+        },
+        "failures": {
+          "luvex": [
+            {
+              "case": "seed1959",
+              "profile": "O0g2+x6+o2",
+              "kind": "recompile_failed",
+              "detail": "syntax error: 1853: Out of local registers when trying to allocate field175: exceeded limit 200"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "offline_recompile": {
+    "case": "nasty1285",
+    "profile": "O0g2+x6+o2",
+    "engine": "0835c2578d721ca2e6326198bb29c3f30c2721ca",
+    "input_sha256": "e647c5ff5294d3c8f8e74d8a648497ba684762aa660452fc337516f5289cac73",
+    "output_sha256": "93be64633e29563d8da20047e192b9a3042cec1707b400f88fe49665dbd96c3c",
+    "stock_verdict": "timeout",
+    "diagnosis": ":3860: Out of local registers when trying to allocate field178: exceeded limit 200"
+  }
+}
