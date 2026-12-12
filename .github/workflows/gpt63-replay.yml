@@ -52,11 +52,13 @@ jobs:
           cp "$1" "$OUT/input.luauc"
           exec sh "$ANNONYA_DIR/rosetta/adapters/annonya.sh" "$1"
           CAPTURE
-          for profile in O0g1+x7+o1 O1g2+x6+o3 O2g1+x7+o3; do
-            export OUT="$PWD/evidence/$profile"
+          for pair in 1153:O0g1+x7+o1 1175:O0g1+x7+o1 1313:O0g1+x7+o1 1485:O0g1+x7+o1 1485:O1g2+x6+o3 1485:O2g1+x7+o3 1753:O0g1+x7+o1 1753:O1g2+x6+o3 1753:O2g1+x7+o3 1775:O0g1+x7+o1 1775:O1g2+x6+o3 1775:O2g1+x7+o3; do
+            seed="${pair%:*}"
+            profile="${pair#*:}"
+            export OUT="$PWD/evidence/$seed/$profile"
             mkdir -p "$OUT"
             status=0
-            "$runner" fuzz --seeds 1983..1984 --grammar nasty --profiles "$profile" \
+            "$runner" fuzz --seeds "$seed..$((seed+1))" --grammar nasty --profiles "$profile" \
               --decompiler "luvex=sh $RUNNER_TEMP/capture.sh {}" \
               --work "$OUT/work" --report "$OUT/report.json" || status=$?
             echo "$status" > "$OUT/exit"
@@ -67,6 +69,6 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: generated-1983
+          name: gpt63-prefix-base
           path: evidence
           retention-days: 14
