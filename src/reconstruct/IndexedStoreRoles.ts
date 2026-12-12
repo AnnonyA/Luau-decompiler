@@ -1,13 +1,14 @@
 import { analyzeBindings, replaceReferences, type LexicalBinding } from "../analysis/Bindings.js";
+import type { BindingReader } from "../analysis/Bindings.js";
 import type { Chunk, Expression } from "../ast/Ast.js";
 
 /** A directly exported copy-and-key update has independently visible
  * key, value, and result roles. It does not prove an array/dictionary type,
  * actual source spellings, or that the copy callee is pure. */
-export function recoverIndexedStoreRoles(ast:Chunk,nativeNames:ReadonlySet<string>):Chunk {
+export function recoverIndexedStoreRoles(ast:Chunk,nativeNames:ReadonlySet<string>, bindingEpoch: BindingReader = analyzeBindings):Chunk {
   const exit=ast.body.statements.at(-1);
   if(exit?.kind!=="return"||exit.values.length!==1)return ast;
-  const {bindings,globals}=analyzeBindings(ast.body);
+  const {bindings,globals}=bindingEpoch(ast.body);
   if(["getfenv","setfenv","_G"].some(x=>globals.has(x)))return ast;
   const owners=new Map<Expression,LexicalBinding|null>();
   for(const binding of bindings)for(const r of [...binding.reads,...binding.writes]){

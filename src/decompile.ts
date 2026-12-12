@@ -1,3 +1,4 @@
+import { createReadOnlyBindingEpoch } from "./analysis/Bindings.js";
 import {restoreNativeSharedClosureFactories} from "./reconstruct/NativeSharedClosureFactories.js";
 import {restoreNativeGuardedRecursiveCalls} from "./reconstruct/NativeGuardedRecursiveCalls.js";
 import {restoreNativeCallbackResultPackets} from "./reconstruct/NativeCallbackResultPackets.js";
@@ -327,15 +328,16 @@ export function decompile(input: Uint8Array | ArrayBuffer, options: DecompileOpt
     let roles = options.foldSingleUseTemps === false ? scratch : recoverCallArgumentScratch(scratch, reconstructionModule);
     if (preserveCasing) {
       roles = recoverPackageRootNames(roles, debugNames);
-      roles = recoverNumericArrayRoles(roles, debugNames);
-      roles = recoverRelativeIndexRoles(roles, debugNames);
-      roles = recoverIndexedStoreRoles(roles, debugNames);
-      roles = recoverCollectionCallbackNames(roles, debugNames);
-      roles = recoverFactoryVariantNames(roles, debugNames);
-      roles = recoverConstructorReceiverNames(roles, debugNames);
-      roles = recoverTestContextNames(roles, debugNames);
-      roles = recoverInterpolationParameterNames(roles, debugNames);
-      roles = recoverQualifiedModuleNames(roles, debugNames);
+      const nameRoleBindings = createReadOnlyBindingEpoch();
+      roles = recoverNumericArrayRoles(roles, debugNames, nameRoleBindings);
+      roles = recoverRelativeIndexRoles(roles, debugNames, nameRoleBindings);
+      roles = recoverIndexedStoreRoles(roles, debugNames, nameRoleBindings);
+      roles = recoverCollectionCallbackNames(roles, debugNames, nameRoleBindings);
+      roles = recoverFactoryVariantNames(roles, debugNames, nameRoleBindings);
+      roles = recoverConstructorReceiverNames(roles, debugNames, nameRoleBindings);
+      roles = recoverTestContextNames(roles, debugNames, nameRoleBindings);
+      roles = recoverInterpolationParameterNames(roles, debugNames, nameRoleBindings);
+      roles = recoverQualifiedModuleNames(roles, debugNames, nameRoleBindings);
       roles = recoverPromiseRoleNames(roles, debugNames);
       roles = recoverLifecycleScopeNames(roles, debugNames);
       roles = recoverLifecycleDestructorNames(roles, debugNames);

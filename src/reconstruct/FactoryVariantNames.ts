@@ -1,4 +1,5 @@
 import {analyzeBindings,replaceReferences,type LexicalBinding} from "../analysis/Bindings.js";
+import type { BindingReader } from "../analysis/Bindings.js";
 import type {Chunk,Expression} from "../ast/Ast.js";
 import {lowerCamel} from "./NameEvidence.js";
 
@@ -11,8 +12,8 @@ function member(e:Expression):string|undefined{
 /** An explicit mock/stub/no-op implementation is a variant of a named
  * factory product. Keep that distinction instead of using the production
  * product's generic name, but only with both lexical import witnesses. */
-export function recoverFactoryVariantNames(ast:Chunk,nativeNames:ReadonlySet<string>):Chunk{
-  const {bindings,globals,globalWrites}=analyzeBindings(ast.body);
+export function recoverFactoryVariantNames(ast:Chunk,nativeNames:ReadonlySet<string>, bindingEpoch: BindingReader = analyzeBindings):Chunk{
+  const {bindings,globals,globalWrites}=bindingEpoch(ast.body);
   if(globalWrites.has("require")||["getfenv","setfenv","_G"].some(n=>globals.has(n)))return ast;
   const owners=new Map<object,LexicalBinding|null>();
   for(const b of bindings)for(const {node} of [...b.reads,...b.writes]){

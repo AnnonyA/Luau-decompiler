@@ -1,4 +1,5 @@
 import {analyzeBindings,replaceReferences,type LexicalBinding} from "../analysis/Bindings.js";
+import type { BindingReader } from "../analysis/Bindings.js";
 import type {Chunk,Expression,Statement} from "../ast/Ast.js";
 
 type Node=Expression|Statement;
@@ -11,8 +12,8 @@ function roleOf(name:string):"predicate"|"mapper"|"reducer"|"comparator"|undefin
 
 /** Name a stripped callback after its actual collection role. Never use
  * naming conventions alone, overwrite a native spelling, or change scope. */
-export function recoverCollectionCallbackNames(ast:Chunk,nativeNames:ReadonlySet<string>):Chunk {
-  const {bindings,globals,globalWrites}=analyzeBindings(ast.body);
+export function recoverCollectionCallbackNames(ast:Chunk,nativeNames:ReadonlySet<string>, bindingEpoch: BindingReader = analyzeBindings):Chunk {
+  const {bindings,globals,globalWrites}=bindingEpoch(ast.body);
   const occupied=new Set([...globals,...bindings.map(b=>b.name)]);
   const candidates=bindings.filter(b=>{
     const fn=b.declaration;

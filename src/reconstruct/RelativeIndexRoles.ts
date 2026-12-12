@@ -1,4 +1,5 @@
 import { analyzeBindings, replaceReferences, type LexicalBinding } from "../analysis/Bindings.js";
+import type { BindingReader } from "../analysis/Bindings.js";
 import type { Chunk, Expression, Statement } from "../ast/Ast.js";
 
 type Numeric = Extract<Statement,{kind:"numeric-for"}>;
@@ -6,10 +7,10 @@ type Numeric = Extract<Statement,{kind:"numeric-for"}>;
 /** A relative index is proved by its negative-bound update using the
  * collection length and by an independent downstream indexing use. This is
  * a descriptive role, not a recovered original spelling or a type cast. */
-export function recoverRelativeIndexRoles(ast: Chunk, nativeNames: ReadonlySet<string>): Chunk {
+export function recoverRelativeIndexRoles(ast: Chunk, nativeNames: ReadonlySet<string>, bindingEpoch: BindingReader = analyzeBindings): Chunk {
   const returned = ast.body.statements.at(-1);
   if (returned?.kind !== "return" || returned.values.length !== 1) return ast;
-  const {bindings, globals, globalWrites} = analyzeBindings(ast.body);
+  const {bindings, globals, globalWrites} = bindingEpoch(ast.body);
   if (["_G","getfenv","setfenv"].some(k => globals.has(k))) return ast;
   const owners = new Map<Expression, LexicalBinding | null>();
   for (const b of bindings) for (const {node} of [...b.reads,...b.writes]) {

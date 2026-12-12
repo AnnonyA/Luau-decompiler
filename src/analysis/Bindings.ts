@@ -32,6 +32,23 @@ export function analyzeBindings(
   return walkBindings(root, captures, assignmentSpellings, true);
 }
 
+export type BindingReader = (root: Block) => ReturnType<typeof analyzeBindings>;
+
+/** Share a snapshot across consecutive passes that never mutate the AST or
+ * binding analysis. A replacement body starts a new epoch. Do not keep this
+ * reader across any in-place rewrite, even if the root object is unchanged. */
+export function createReadOnlyBindingEpoch(): BindingReader {
+  let previousRoot: Block | undefined;
+  let snapshot: ReturnType<typeof analyzeBindings> | undefined;
+  return (root) => {
+    if (!snapshot || root !== previousRoot) {
+      snapshot = analyzeBindings(root);
+      previousRoot = root;
+    }
+    return snapshot;
+  };
+}
+
 /** The naming pipeline sometimes needs scope resolution but not the
  * reference inventory. Keep the same traversal, recording lexical depth
  * alone when declaring each visible name. */

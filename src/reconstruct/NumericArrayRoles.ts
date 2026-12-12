@@ -1,4 +1,5 @@
 import {analyzeBindings,replaceReferences,type LexicalBinding} from "../analysis/Bindings.js";
+import type { BindingReader } from "../analysis/Bindings.js";
 import type {Chunk,Expression,Statement} from "../ast/Ast.js";
 
 type NumericFor=Extract<Statement,{kind:"numeric-for"}>;
@@ -6,7 +7,7 @@ type Index=Extract<Expression,{kind:"index"}>;
 
 /** Infer an array-like formal from both the length bound and a use of the
  * same loop index on that exact binding. Preserve original debug spellings. */
-export function recoverNumericArrayRoles(ast:Chunk,nativeNames:ReadonlySet<string>):Chunk {
+export function recoverNumericArrayRoles(ast:Chunk,nativeNames:ReadonlySet<string>, bindingEpoch: BindingReader = analyzeBindings):Chunk {
   const loops:NumericFor[]=[],indices:Index[]=[];
   function visit(node:unknown):void{
     if(node===null||typeof node!=="object")return;
@@ -17,7 +18,7 @@ export function recoverNumericArrayRoles(ast:Chunk,nativeNames:ReadonlySet<strin
   }
   visit(ast.body);
   if(!loops.length||!indices.length)return ast;
-  const {globals,bindings}=analyzeBindings(ast.body);
+  const {globals,bindings}=bindingEpoch(ast.body);
   if(globals.has("array")||bindings.some(b=>b.name==="array"))return ast;
   const owners=new Map<object,LexicalBinding|null>();
   for(const b of bindings)for(const {node} of [...b.reads,...b.writes]){

@@ -1,6 +1,6 @@
 import {expect, it} from 'vitest';
 import {block, chunk, ident, lit, type Expression, type Statement} from '../src/ast/Ast.ts';
-import {analyzeBindings, summarizeBindings} from '../src/analysis/Bindings.ts';
+import {analyzeBindings, createReadOnlyBindingEpoch, summarizeBindings} from '../src/analysis/Bindings.ts';
 import {inferHumanNames} from '../src/reconstruct/NameInference.ts';
 import {styleLocalNames} from '../src/reconstruct/NameStyle.ts';
 import {printLuau} from '../src/print/LuauPrinter.ts';
@@ -262,4 +262,20 @@ it('summarizes ordered globals and transitive captures without treating depth ze
   expect([...summaryCaptures.get(methodBody)]).toEqual(['outer']);
   expect(full.bindings.find(binding => binding.name === 'done')?.reads[1]?.node).toBe(condition);
   expect(full.bindings.find(binding => binding.name === 'outer')?.reads[0]?.node).toBe(capturedRead);
+});
+
+it('shares a read-only binding snapshot only until the root block changes', () => {
+  const firstRead = ident('left');
+  const nextRead = ident('right');
+  const first = block([valueLocal('left', lit(11)), returns(firstRead, ident('outside'))]);
+  const next = block([valueLocal('right', lit(11)), returns(nextRead, ident('outside'))]);
+  const epoch = createReadOnlyBindingEpoch();
+  const original = epoch(first);
+  expect(epoch(first)).toBe(original);
+  expect(original.bindings[0]?.reads[0]?.node).toBe(firstRead);
+  const rewritten = epoch(next);
+  expect(rewritten).not.toBe(original);
+  expect(rewritten.bindings[0]?.name).toBe('right');
+  expect(rewritten.bindings[0]?.reads[0]?.node).toBe(nextRead);
+  expect([...rewritten.globals]).toEqual(['outside']);
 });

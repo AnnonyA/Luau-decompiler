@@ -1,4 +1,5 @@
 import {analyzeBindings,replaceReferences,type LexicalBinding} from "../analysis/Bindings.js";
+import type { BindingReader } from "../analysis/Bindings.js";
 import type {Chunk,Expression} from "../ast/Ast.js";
 
 function field(e:Expression):{object:Expression;key:string}|undefined{
@@ -10,8 +11,8 @@ function field(e:Expression):{object:Expression;key:string}|undefined{
 /** A qualified suite label can name an otherwise anonymous relative module.
  * Require the suite body to read that exact exported member, from the exact
  * lexical module binding. Do not infer a name from a title alone. */
-export function recoverQualifiedModuleNames(ast:Chunk,nativeNames:ReadonlySet<string>):Chunk{
-  const {bindings,globals,globalWrites}=analyzeBindings(ast.body);
+export function recoverQualifiedModuleNames(ast:Chunk,nativeNames:ReadonlySet<string>, bindingEpoch: BindingReader = analyzeBindings):Chunk{
+  const {bindings,globals,globalWrites}=bindingEpoch(ast.body);
   if(!globals.has("describe")||["describe","script","require"].some(n=>globalWrites.has(n))||
     ["getfenv","setfenv","_G"].some(n=>globals.has(n)))return ast;
   const owners=new Map<object,LexicalBinding|null>();

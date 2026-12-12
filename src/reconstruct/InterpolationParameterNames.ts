@@ -1,4 +1,5 @@
 import {analyzeBindings,replaceReferences,type LexicalBinding} from "../analysis/Bindings.js";
+import type { BindingReader } from "../analysis/Bindings.js";
 import type {Chunk,Expression,Statement} from "../ast/Ast.js";
 
 type Fn=Extract<Statement,{kind:"function-decl"}>;
@@ -6,8 +7,8 @@ type Triple=[LexicalBinding,LexicalBinding,LexicalBinding];
 
 /** Name stripped interpolation inputs when both an affine scalar branch
  * and explicit interpolation dispatch agree on all three lexical roles. */
-export function recoverInterpolationParameterNames(ast:Chunk,nativeNames:ReadonlySet<string>):Chunk {
-  const {bindings,globals}=analyzeBindings(ast.body);
+export function recoverInterpolationParameterNames(ast:Chunk,nativeNames:ReadonlySet<string>, bindingEpoch: BindingReader = analyzeBindings):Chunk {
+  const {bindings,globals}=bindingEpoch(ast.body);
   const used=new Set([...globals,...bindings.map(b=>b.name)]);
   if(["from","to","ratio"].some(n=>used.has(n)))return ast;
   const byNode=new Map<object,LexicalBinding|null>();

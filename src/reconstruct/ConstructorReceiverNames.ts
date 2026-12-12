@@ -1,12 +1,13 @@
 import {analyzeBindings,replaceReferences,type LexicalBinding} from "../analysis/Bindings.js";
+import type { BindingReader } from "../analysis/Bindings.js";
 import type {Block,Chunk,Expression,Statement} from "../ast/Ast.js";
 
 type Fn=Extract<Expression|Statement,{kind:"function-expr"|"function-decl"}>;
 
 /** The private value assembled, method-bound and returned by a constructor
  * is its receiver. Keep source names and decline any capture of another self. */
-export function recoverConstructorReceiverNames(ast:Chunk,nativeNames:ReadonlySet<string>):Chunk{
-  const {bindings,globals,globalWrites}=analyzeBindings(ast.body);
+export function recoverConstructorReceiverNames(ast:Chunk,nativeNames:ReadonlySet<string>, bindingEpoch: BindingReader = analyzeBindings):Chunk{
+  const {bindings,globals,globalWrites}=bindingEpoch(ast.body);
   if(!globals.has("setmetatable")||globalWrites.has("setmetatable")||
      ["getfenv","setfenv","_G"].some(n=>globals.has(n)))return ast;
   const candidates=bindings.filter(b=>b.declaration.kind==="local"&&b.declaration.names.length===1&&
