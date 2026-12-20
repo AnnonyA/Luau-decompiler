@@ -18,6 +18,14 @@ export class RewindableMembership extends Set<number> {
     this.depth--;
   }
 
+  /** Accept the innermost changes while keeping them rewindable by an
+   * enclosing probe. No checkpoint retains the log once the outermost
+   * transaction commits. */
+  commit(): void {
+    if (this.depth === 0) throw new Error("no membership checkpoint");
+    if (--this.depth === 0) this.undo.length = 0;
+  }
+
   override add(value: number): this {
     if (this.depth && !this.has(value)) this.undo.push({ add: false, value });
     return super.add(value);

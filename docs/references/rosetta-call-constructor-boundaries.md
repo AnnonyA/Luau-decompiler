@@ -495,3 +495,51 @@ metamethod timing, a captured cell and multiple returns with nil holes.
 The original failure, incomplete intermediate report, final reports and
 fixture hashes are preserved in
 `benchmarks/results/rosetta-nested-register-pressure-2026-11-27`.
+
+## Divergent imports and generic table traversal (Rosetta 7)
+
+[Tovek's pinned iterator lifter at `77edf387`](https://github.com/Kiet1308/Tovek/blob/77edf387bf280a2f4d46d57ac85d5c4f071b763f/luau-lifter/src/lifter.rs#L289-L339)
+keeps the prep opcode and step AUX as separate provenance. LUVEX independently
+uses them with the iterator's input packet; no Rust implementation was copied.
+
+The official [Luau 0.747 VM](https://github.com/luau-lang/luau/blob/0.747/VM/src/lvmexecute.cpp)
+uses the cached GETIMPORT constant in a safe environment, otherwise it resolves
+the AUX path. FORGPREP_INEXT requires a table state and numeric zero control;
+FORGPREP_NEXT requires a table state and nil control. Both also require the
+environment flag before replacing the generator. The FORGLOOP high bit then
+controls whether that native cursor stops at the first hole. The function-call
+fallback does not use this bit. The [standard factories](https://github.com/luau-lang/luau/blob/0.747/VM/src/lbaselib.cpp)
+supply zero for `ipairs` and nil for `pairs`.
+
+Only the two-mode convergence case is rewritten: the cached standard factory
+matches the actual prep guard, the latch requests the other traversal, and
+the dynamic GETIMPORT path already names the other factory. With safe standard
+builtins, either factory starts the same native cursor on the same table.
+With fast paths disabled, both specialized preps leave the actual dynamic
+factory results alone. The [optimized compiler](https://github.com/luau-lang/luau/blob/0.747/Compiler/src/Compiler.cpp)
+supplies the corresponding specialized prep when the transformed source is
+recompiled. No environment probe, runtime helper or host setting is inserted.
+
+The rule requires an adjacent import, table copy, fixed three-result call
+and paired prep. The argument must be a fresh local table across inert
+initialization, and no alternate edge may enter the packet or loop interior.
+Direct writes to either factory and modules exposing `_G` are excluded.
+The corresponding new global name is reserved against lexical shadowing.
+Unknown arguments, unrelated import names, and genuinely different outcomes
+between environments are left alone.
+
+The independently authored `native-table-iterator-protocol` witnesses were
+compiled by stock Rosetta 7 at
+`4d2ac9e8c5287f27f151bc4ad2c67ad35f489093` using O2g2+s4. The official
+runner and default adapter pass both directions after this change (0/2 to
+2/2). The original packets and the recovered sources also agree on 18 pinned
+VM executions: O0/O1/O2 recompiles, each with the standard factories in both
+environment states and a custom dynamic factory that returns a distinguishable
+value. The aux-only negative witness instead returns 6 with fast paths on and
+10 with them off without changing any bytecode or globals. A mode-only rewrite
+of that witness is not equivalent.
+
+The published `generalized_iteration/O2g2+s4` replay now matches the three
+hole-traversal counts (3, 3, 3). Its first remaining discrepancy is the later
+`bag` metatable/iterator result. The full case still fails; this is not a tier
+score or a claim to recover the independent FASTCALL changes.

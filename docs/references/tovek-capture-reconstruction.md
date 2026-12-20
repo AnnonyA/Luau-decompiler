@@ -375,3 +375,21 @@ those field reads. If every actual upvalue is a verified immutable VAL
 capture of an exact literal template and is used only by corresponding
 native key reads, lexical aliases retain those captures without rebuilding
 or writing to the tables. Escapes and dynamic keys are left alone.
+
+## Bound expansion of shared acyclic regions
+
+[Tovek's lifter at 77edf387](https://github.com/Kiet1308/Tovek/blob/77edf387bf280a2f4d46d57ac85d5c4f071b763f/luau-lifter/src/lifter.rs)
+keeps bytecode PC-to-block and register inventories separately; its use of a
+small dense register range and deterministic CFG order informs the boundary.
+The independent LUVEX fallback is a single topological schedule for acyclic
+scalar CFGs, not a port of Tovek's lifter. It only lowers a checked operation
+subset with fixed argument/result windows, no captures, no fast calls, and no
+nonempty table allocation hints. [Luau 0.747's VM](https://github.com/luau-lang/luau/blob/0.747/VM/src/lvmexecute.cpp)
+defines the register, comparison, and fixed-call semantics used here.
+
+Only a high estimated expansion of *shared* regions, not the raw number of
+possible paths, selects this fallback. Every edge goes forward and state is
+carried by lexical slots, so a source block is emitted and encountered once,
+without adding a call frame or a dispatch loop. This favors bounded
+reconstruction over source similarity on the affected shapes. The source for
+the exact Rosetta 7 `limits_nesting/O0g1+x7` regression stays untouched.

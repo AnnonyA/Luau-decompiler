@@ -1,0 +1,95 @@
+name: Rosetta 7 official (feature branch)
+
+on:
+  push:
+    branches: [bench/rosetta7-official]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rosetta7-official-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    name: Rosetta 7 ${{ matrix.tier }} (Node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        tier: [spoof, quick, observed, hard-quick, typed]
+    steps:
+      - name: Check out the exact decompiler revision
+        uses: actions/checkout@v4
+        with:
+          path: engine
+          persist-credentials: false
+      - name: Check out the exact official Rosetta 7 suite
+        uses: actions/checkout@v4
+        with:
+          repository: Scrensayol/rosetta
+          ref: 4d2ac9e8c5287f27f151bc4ad2c67ad35f489093
+          path: rosetta7
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: engine/package-lock.json
+      - name: Build LUVEX
+        working-directory: engine
+        run: |
+          npm ci
+          npm run build
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.0
+      - name: Build the official runner unchanged
+        working-directory: rosetta7
+        run: cargo build --release --locked
+      - name: Measure with the official adapter and default engine options
+        env:
+          TIER: ${{ matrix.tier }}
+          RAYON_NUM_THREADS: 2
+        working-directory: rosetta7
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$TIER" in spoof|quick|observed|hard-quick|typed) ;; *) exit 2;; esac
+          test "$(git rev-parse HEAD)" = 4d2ac9e8c5287f27f151bc4ad2c67ad35f489093
+          test "$(git -C "$GITHUB_WORKSPACE/engine" rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          test -z "$(git -C "$GITHUB_WORKSPACE/engine" status --porcelain)"
+          unset ROSETTA_TRANSFORM_OFF ROSETTA_TRANSFORM_ONLY ROSETTA_SPOOF_OFF ROSETTA_PRIVATE_SEED LUAU_DECOMPILE_OPTS
+          export ANNONYA_DIR="$GITHUB_WORKSPACE/engine"
+          out="$GITHUB_WORKSPACE/rosetta-receipts"
+          mkdir -p "$out"
+          {
+            printf 'engine=%s\nsuite=%s\ntier=%s\nthreads=%s\nstarted=%s\n' "$GITHUB_SHA" "$(git rev-parse HEAD)" "$TIER" "$RAYON_NUM_THREADS" "$(date -u +%FT%TZ)"
+            node --version
+            rustc --version
+            sha256sum target/release/rosetta adapters/annonya.sh "$ANNONYA_DIR/dist/cli.js"
+          } > "$out/provenance.txt"
+          set +e
+          target/release/rosetta bench --tier "$TIER" \
+            --decompiler "annonya=$PWD/adapters/annonya.sh {}" --version "annonya=$GITHUB_SHA" \
+            --out "$out" 2>&1 | tee "$out/run.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          printf 'exit=%s\nfinished=%s\n' "$rc" "$(date -u +%FT%TZ)" >> "$out/provenance.txt"
+          if (( rc != 0 )); then exit "$rc"; fi
+          file="$out/annonya-$TIER.json"
+          sha256sum "$file" >> "$out/provenance.txt"
+          node "$ANNONYA_DIR/scripts/rosetta/validate-v7-report.mjs" \
+            "$file" "$TIER" "$GITHUB_SHA" | tee "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain official result and provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rosetta7-${{ matrix.tier }}-${{ github.sha }}
+          path: rosetta-receipts/
+          if-no-files-found: warn
+          retention-days: 30

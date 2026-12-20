@@ -83,6 +83,38 @@ describe("decoder", () => {
     });
   });
 
+  it("retains the fixed and open SETLIST operand order without aliasing effects", () => {
+    const {module} = decode(proto({maxStackSize:24, instructions:[
+      abc(Opcode.SETLIST,3,8,4), 1,
+      abc(Opcode.SETLIST,4,0,1), 1,
+      abc(Opcode.CALL,10,1,0),
+      abc(Opcode.SETLIST,2,8,0), 1,
+      ret(),
+    ]}));
+    const [fixed, empty, open] = module.prototypes[0]!.instructions.filter(i=>i.opcode===Opcode.SETLIST);
+    expect(fixed?.uses).toEqual([3,8,9,10]);
+    expect(empty?.uses).toEqual([4,0]);
+    expect(open?.uses).toEqual([2,8,9,10]);
+    expect(fixed?.uses).not.toBe(open?.uses);
+  });
+
+  it.each([Opcode.FORGPREP, Opcode.FORGPREP_INEXT, Opcode.FORGPREP_NEXT])(
+    "links the generic loop's writes to its preparation at opcode %s", op => {
+      const resultCount = op === Opcode.FORGPREP ? 3 : 2;
+      const destinations = Array.from({length:resultCount}, (_, i) => i + 5);
+      const check = (loopBase:number) => decode(proto({maxStackSize:24, instructions:[
+        ad(op,2,1), ret(),
+        ad(Opcode.FORGLOOP,loopBase,-2), resultCount,
+        ret(),
+      ]})).module.prototypes[0]!.instructions;
+      const [prep,,loop] = check(2);
+      expect(prep?.jumpTarget).toBe(loop?.pc);
+      expect(prep?.defs).toEqual(destinations);
+      expect(loop?.defs).toEqual([4, ...destinations]);
+      expect(check(3)[0]?.defs).toEqual([]);
+    },
+  );
+
   it("decodes nested prototypes and captures", () => {
     const child = proto({
       numParams: 0,

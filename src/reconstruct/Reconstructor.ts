@@ -1,3 +1,4 @@
+import { lowerOverlappingDag } from "./AcyclicDispatch.js";
 import { RewindableMembership } from "./RewindableMembership.js";
 import { normalizationSource } from "../decode/NormalizeControlFlow.js";
 import { findCyclicBlocks } from "../cfg/Cycles.js";
@@ -29,6 +30,7 @@ import { openTailsAt } from "../dataflow/OpenTails.js";
 import { computeLiveness, type Liveness } from "../dataflow/Liveness.js";
 import { NameAllocator, debugNameAt, isValidIdentifier, parameterNames, variadicEntryLabel } from "./Naming.js";
 import { nativeGenericIterationNames, nativeNumericInductionName } from "./NumericInductionDebug.js";
+import { coincidentTableIteratorFactory, tableIteratorImport } from "./NativeTableIteratorProtocol.js";
 import { repeatedArithmeticRegion } from "./RepeatedArithmetic.js";
 import { sharedPrototypeFamily } from "./SharedPrototypeFamily.js";
 import { namedClosureDeclaration } from "./ClosureNames.js";
@@ -426,6 +428,9 @@ function moduleNameAllocator(module: BytecodeModule): NameAllocator {
       if (insn.opcode === Opcode.GETGLOBAL || insn.opcode === Opcode.SETGLOBAL) {
         const constant = prototype.constants[insn.aux ?? 0];
         if (constant?.kind === "string") globals.add(constant.value);
+      } else if (insn.opcode === Opcode.GETIMPORT) {
+        const iteratorImport = tableIteratorImport(prototype, insn);
+        if (iteratorImport) globals.add(iteratorImport.dynamic);
       }
     }
     for (const constant of prototype.constants) {
@@ -466,6 +471,8 @@ interface PendingTable {
   role: string;
   flushed: boolean;
   name?: string;
+  /** A collapsed store cannot be replayed as an exact hash insertion sequence. */
+  elidedStore?: true;
   /** Exact key-only one-slot DUPTABLE allocation, before any field store. */
   templateKey?: string;
 }
@@ -477,6 +484,7 @@ interface PendingSnapshot {
   nested: PendingTable["nested"];
   flushed: boolean;
   name?: string;
+  elidedStore?: true;
 }
 
 interface ValuePath {
@@ -511,6 +519,48 @@ export class SourceBuilder {
   readonly params: string[] = [];
   private readonly env = new Map<number, Binding>();
   private readonly refCells = new Set<string>();
+  private lastReferenceByValue?: Map<number, number>;
+
+  /** REF can be opened by a sibling created after a VAL closure. Use the
+   * exact SSA version, not merely a register reused later for another local. */
+  private valueGetsLaterRef(capture: DecodedInstruction, source: number): boolean {
+    const id = this.closureEffects.valueAt(capture, source);
+    if (id === undefined) return false;
+    if (!this.lastReferenceByValue) {
+      this.lastReferenceByValue = new Map();
+      for (const op of this.proto.instructions) {
+        if (op.capture?.type !== CaptureType.REF) continue;
+        const value = this.closureEffects.valueAt(op, op.capture.source);
+        if (value !== undefined) this.lastReferenceByValue.set(value, op.pc);
+      }
+    }
+    return (this.lastReferenceByValue.get(id) ?? -1) > capture.pc;
+  }
+  private readonly scalarRewritesByBlock = new Map<number, Map<number, number>>();
+
+  /** A parent can overwrite a lexical cell itself before a later REF sees
+   * its new SSA version. Prove a same-block scalar read/modify/write of the
+   * exact version copied by VAL; merely reusing its register is not enough. */
+  private valueFeedsParentRewrite(capture: DecodedInstruction, source: number): boolean {
+    const block = this.ir.cfg.blockOfPc.get(capture.pc);
+    const captured = this.closureEffects.valueAt(capture, source);
+    if (block === undefined || captured === undefined) return false;
+    let writes = this.scalarRewritesByBlock.get(block);
+    if (!writes) {
+      writes = new Map();
+      this.scalarRewritesByBlock.set(block, writes);
+      for (const op of this.ir.cfg.blocks[block]!.instructions) {
+        const register = op.defs[0];
+        if (op.defs.length !== 1 || register === undefined || !op.uses.includes(register)) continue;
+        const def = ssaDefAt(this.ir.ssa, block, op.pc, register);
+        const kind = def === undefined ? undefined : this.ir.ssa.values[def]?.op.kind;
+        if (kind !== "binary" && kind !== "unary" && kind !== "length" && kind !== "concat") continue;
+        const old = this.closureEffects.valueAt(op, register);
+        if (old !== undefined) writes.set(old, op.pc);
+      }
+    }
+    return (writes.get(captured) ?? -1) > capture.pc;
+  }
   private readonly emitted = new RewindableMembership();
   private readonly loopsByHeader = new Map<number, NaturalLoop[]>();
   private readonly loopVisitKeys = new Map<NaturalLoop, number>();
@@ -522,6 +572,7 @@ export class SourceBuilder {
   private cyclicBlocks?: Set<number>;
   private readonly loopTails = new Map<NaturalLoop, {entry: number; follow: number; flag: string}>();
   private readonly consumed = new RewindableMembership();
+  private lastRealReadPc?: Map<number, number>;
   private readonly blockRegisterUses = new Map<number, Map<number, BlockRegisterUse>>();
   private readonly registerUseIndexes = new WeakMap<readonly DecodedInstruction[], ReturnType<typeof indexRegisterUses>>();
   private readonly registerUseQueries = new WeakMap<readonly DecodedInstruction[], number>();
@@ -549,6 +600,9 @@ export class SourceBuilder {
   private readonly terminalPathPackProducers = new Map<number, number>();
   private readonly activeTerminalPathPackJoins = new Set<number>();
   private pendingStack: PendingTable[] = [];
+  /** Bare dynamic lookups forwarded to their consumer (not local reads).
+   * Register reads share the original expression until materialization. */
+  private readonly deferredGlobalReads = new WeakSet<Expression>();
   // Identity follows the actual fields array, including speculative copies.
   // Only a non-list field is ever spliced; the certified prefix is list-only.
   private readonly literalListPrefixes = new WeakMap<TableField[], number>();
@@ -893,6 +947,8 @@ export class SourceBuilder {
   }
 
   build(): Statement[] {
+    const acyclic = lowerOverlappingDag(this.ir.cfg, this.ir.postDominators, this.params, this.allocator);
+    if (acyclic) return acyclic;
     const declarations: Statement[] = [...this.sharedClosureConstants.values()].filter(s => s.hoisted && !s.factory)
       .map(s => ({kind: "local", names: [s.name], values: []}));
     const body = block([...declarations, ...this.emitRange(0, undefined, new Set())]);
@@ -2284,7 +2340,10 @@ export class SourceBuilder {
       // trailing results. A scalar call followed by nil slots must stay scalar.
       if ((first?.kind === "call" || first?.kind === "method-call") &&
           this.callDefinedSlot(base, base + 1, prep) && this.callDefinedSlot(base, base + 2, prep)) {
-        iterators = [first];
+        const home = prep && this.ir.cfg.blocks[this.ir.cfg.blockOfPc.get(prep.pc) ?? -1];
+        const factory = first.kind === "call" && home && prep && loopInsn
+          ? coincidentTableIteratorFactory(this.module, this.proto, home, prep, loopInsn, first) : undefined;
+        iterators = [factory && first.kind === "call" ? { ...first, callee: ident(factory) } : first];
       } else {
         // The compiler supplies nil state/control for a scalar iterator.
         // Removing those slots exposes a new filling tail, so preserve its
@@ -3350,7 +3409,7 @@ export class SourceBuilder {
     // Restore all of that state before ordinary statement reconstruction.
     const savedEnv = new Map(this.env);
     const savedOpen = new Set(this.openPacks);
-    const savedConsumed = new Set(this.consumed);
+    const savedConsumed = this.consumed.checkpoint();
     const savedPending = [...this.pendingStack];
     const savedPendingState = this.snapshotPendings();
     const savedNames = { allocator: this.allocator.checkpoint(), functionCount: this.reconstructionNames.functions.length };
@@ -3363,6 +3422,7 @@ export class SourceBuilder {
         savedPendingState, savedNames, savedScopes, savedPhiNames, savedDeclaredPhis);
       return undefined;
     }
+    this.consumed.commit();
     return walk;
   }
 
@@ -3401,7 +3461,7 @@ export class SourceBuilder {
       trueWrites?.length === 1 && trueWrite?.opcode === Opcode.MOVE && trueWrite.b === last.a;
     const savedEnv = new Map(this.env);
     const savedOpen = new Set(this.openPacks);
-    const savedConsumed = new Set(this.consumed);
+    const savedConsumed = this.consumed.checkpoint();
     const savedPending = [...this.pendingStack];
     const savedPendingState = this.snapshotPendings();
     const savedNames = { allocator: this.allocator.checkpoint(), functionCount: this.reconstructionNames.functions.length };
@@ -3508,6 +3568,7 @@ export class SourceBuilder {
     restoreGuardEnv();
     const mergedName = this.phiNameFor(`phi:${join}:${t}`, t, this.ir.cfg.blocks[join]!.startPc);
     const statements = [...basicWalk.statements, ...this.define(t, expr, last, usedAfterJoin, mergedName)];
+    this.consumed.commit();
     return { statements, follow: join };
   }
 
@@ -3529,15 +3590,29 @@ export class SourceBuilder {
 
   /** Whether `register` is read (by a real use) at or after `pc`. */
   private usedAfterPc(pc: number, register: number): boolean {
-    for (const insn of this.proto.instructions) {
-      if (insn.pc < pc) {
-        continue;
+    // This is a suffix-existence query, not reaching-definition liveness.
+    // The final real read of each slot answers every such query exactly.
+    if (!this.lastRealReadPc) {
+      const final = new Map<number, number>();
+      for (const insn of this.proto.instructions) {
+        if (isFakeUse(insn.opcode)) continue;
+        for (const reg of insn.uses) final.set(reg, insn.pc);
       }
-      if (insn.uses.includes(register) && !isFakeUse(insn.opcode)) {
-        return true;
-      }
+      this.lastRealReadPc = final;
     }
-    return false;
+    const last = this.lastRealReadPc.get(register);
+    return last !== undefined && last >= pc;
+  }
+
+  /** A discarded register value can still invoke user code or throw. A
+   * speculative scalar arm cannot represent that extra evaluation. */
+  private hasDiscardedEvaluation(insn: DecodedInstruction): boolean {
+    if (insn.defs.length !== 1) return false;
+    const effect = effectOf(insn);
+    if (!(effect === "metamethod" || effect === "global-read" || effect === "table-read" ||
+        insn.call?.resultCount === 1)) return false;
+    const reg = insn.defs[0]!;
+    return this.useCount(reg, insn.pc) === 0 && !this.usedOutsideBlock(reg, insn);
   }
 
   /** Walk a value-if guard block: keep ordinary statements, capture the last
@@ -3557,6 +3632,7 @@ export class SourceBuilder {
       if (this.consumed.has(insn.pc) || isControlOnly(insn.opcode) || insn === basic.instructions.at(-1)) {
         continue;
       }
+      if (this.hasDiscardedEvaluation(insn)) return fail();
       const target = this.writeTargetOf(insn);
       // This selected value would lose its declaration. A prelude read must
       // keep that evaluation at its original position, before independent
@@ -3742,11 +3818,7 @@ export class SourceBuilder {
       if (this.consumed.has(insn.pc) || isControlOnly(insn.opcode)) {
         continue;
       }
-      // A fixed-result call may be present only for its effects. The
-      // dry-run define does not emit discard statements, so it cannot
-      // represent this instruction in the arm's one surviving value.
-      if (insn.call?.resultCount === 1 && this.useCount(insn.a, insn.pc) === 0 &&
-          !this.usedOutsideBlock(insn.a, insn)) return fail();
+      if (this.hasDiscardedEvaluation(insn)) return fail();
       const target = this.writeTargetOf(insn);
       if (insn.defs.includes(t)) {
         const before = this.env.get(insn.a);
@@ -3781,7 +3853,7 @@ export class SourceBuilder {
     return undefined;
   }
 
-  private restore(savedEnv: Map<number, Binding>, savedOpen: Set<number>, savedConsumed: Set<number>, savedPending: PendingTable[]): void {
+  private restore(savedEnv: Map<number, Binding>, savedOpen: Set<number>, savedConsumed: Set<number> | number, savedPending: PendingTable[]): void {
     this.env.clear();
     for (const [k, v] of savedEnv) {
       this.env.set(k, v);
@@ -3790,9 +3862,10 @@ export class SourceBuilder {
     for (const v of savedOpen) {
       this.openPacks.add(v);
     }
-    this.consumed.clear();
-    for (const v of savedConsumed) {
-      this.consumed.add(v);
+    if (typeof savedConsumed === "number") this.consumed.rewind(savedConsumed);
+    else {
+      this.consumed.clear();
+      for (const v of savedConsumed) this.consumed.add(v);
     }
     this.pendingStack = savedPending;
   }
@@ -3806,6 +3879,7 @@ export class SourceBuilder {
       nested: [...pending.nested],
       flushed: pending.flushed,
       name: pending.name,
+      elidedStore: pending.elidedStore,
     }));
   }
 
@@ -3816,6 +3890,7 @@ export class SourceBuilder {
       snap.pending.nested = snap.nested;
       snap.pending.flushed = snap.flushed;
       snap.pending.name = snap.name;
+      snap.pending.elidedStore = snap.elidedStore;
     }
   }
 
@@ -3852,7 +3927,7 @@ export class SourceBuilder {
   private restoreValueIf(
     savedEnv: Map<number, Binding>,
     savedOpen: Set<number>,
-    savedConsumed: Set<number>,
+    savedConsumed: Set<number> | number,
     savedPending: PendingTable[],
     savedPendingState: PendingSnapshot[],
     savedNames: { allocator: ReturnType<NameAllocator["checkpoint"]>; functionCount: number },
@@ -3998,11 +4073,15 @@ export class SourceBuilder {
           // Identifier syntax alone does not make a read immutable. User
           // code can write a REF cell without an explicit register definition
           // in this function, even after CLOSEUPVALS detaches that register.
+          // A bare GETGLOBAL or one-component GETIMPORT can invoke the
+          // environment's __index. It is not an immutable lexical read.
+          const globalRead = value.kind === "identifier" && this.deferredGlobalReads.has(value);
           if (value.kind === "literal" || value.kind === "function-expr" ||
-              (value.kind === "identifier" && !writtenNames.has(value.name) && !isCell(value.name))) return value;
+              (value.kind === "identifier" && !globalRead && !writtenNames.has(value.name) && !isCell(value.name))) return value;
           const name = this.allocator.reserve("field");
           this.declareInScope(name);
-          statements.push({kind: "local", names: [name], values: [singleValue(value)]});
+          statements.push({kind: "local", names: [name], values: [singleValue(value)],
+            ...(globalRead ? {preserveEvaluationOrder: true} : {})});
           // This private local is never installed in a register or capture
           // binding; the resulting node cannot observe any later VM write.
           const read = ident(name);
@@ -4694,10 +4773,15 @@ export class SourceBuilder {
     const template = definition?.opcode === Opcode.DUPTABLE ? this.proto.constants[definition.d] : undefined;
     const templateKey = template?.kind === "table" && template.keys.length === 1
       ? this.proto.constants[template.keys[0]!] : undefined;
-    const literal: Expression = { kind: "table", fields: normalizeArrayFields(
-      restoreTemplateFieldOrder(literalFields, template, this.proto.constants)),
+    const arrayReservation = fixedArrayReservation(definition, literalFields);
+    const normalized = normalizeArrayFields(restoreTemplateFieldOrder(literalFields, template, this.proto.constants));
+    const mixedReservation = pending.elidedStore || liftedFields.size ? undefined :
+      fixedMixedReservation(definition, literalFields, normalized);
+    const literal: Expression = { kind: "table", fields: normalized,
       ...(definition && (template?.kind === "tableWithConstants" || template?.kind === "table" || definition.opcode === Opcode.NEWTABLE) ? {nativeTableSite:{
         ownerProtoId:this.proto.id,pc:definition.originalPc??definition.pc,register:definition.a}} : {}),
+      ...(arrayReservation ? { arrayReservation } : {}),
+      ...(mixedReservation ? { mixedReservation } : {}),
       ...(templateKey?.kind === "string" ? {templateKeys: [templateKey.value] as const} : {}) };
     const statements: Statement[] = [...prefix, ...aliases, assignment
       ? { kind: "assign", targets: [ident(name)], values: [literal] }
@@ -4712,7 +4796,11 @@ export class SourceBuilder {
     const fields = this.finishPendingFields(pending, prefix);
     const definition = this.instructionAt(pending.startPc);
     const template = definition?.opcode === Opcode.DUPTABLE ? this.proto.constants[definition.d] : undefined;
-    return { kind: "table", fields: normalizeArrayFields(restoreTemplateFieldOrder(fields, template, this.proto.constants)) };
+    const arrayReservation = fixedArrayReservation(definition, fields);
+    const normalized = normalizeArrayFields(restoreTemplateFieldOrder(fields, template, this.proto.constants));
+    const mixedReservation = pending.elidedStore ? undefined : fixedMixedReservation(definition, fields, normalized);
+    return { kind: "table", fields: normalized, ...(arrayReservation ? { arrayReservation } : {}),
+      ...(mixedReservation ? { mixedReservation } : {}) };
   }
 
   private finishPendingFields(pending: PendingTable, prefix: Statement[]): TableField[] {
@@ -5192,7 +5280,10 @@ export class SourceBuilder {
           // A constructor assigned directly to a live REF cell is observable
           // immediately by existing closures. Use the normal cell assignment
           // path, including aliases, instead of deferring it as a fresh local.
-          statements.push(...this.define(insn.a, {kind: "table", fields}, insn));
+          const arrayReservation = fixedArrayReservation(insn, fields);
+          const mixedReservation = fixedMixedReservation(insn, fields, fields);
+          statements.push(...this.define(insn.a, {kind: "table", fields, ...(arrayReservation ? { arrayReservation } : {}),
+            ...(mixedReservation ? { mixedReservation } : {})}, insn));
           return {statements};
         }
         return { statements, pendingTable: { register: insn.a, fields, nested: [], startPc: insn.pc,
@@ -5571,7 +5662,11 @@ export class SourceBuilder {
     if (!child) {
       return [];
     }
-    const shared = insn.opcode === Opcode.DUPCLOSURE ? this.sharedClosureConstants.get(insn.d) : undefined;
+    // Within a proved private numeric family the child never escapes; the
+    // body can be factored for either opcode. Do not use the ordinary
+    // constant-sharing alias, which this factory path will not declare.
+    const privateDup = insn.opcode === Opcode.DUPCLOSURE && this.family?.members.has(child.id) === true;
+    const shared = insn.opcode === Opcode.DUPCLOSURE && !privateDup ? this.sharedClosureConstants.get(insn.d) : undefined;
     if (shared && shared.pc !== insn.pc) {
       if (!shared.factory) return this.define(insn.a, ident(shared.name), insn);
       const name=this.allocator.reserve("closureValue");
@@ -5639,7 +5734,13 @@ export class SourceBuilder {
         const lexicalNilCapture = binding?.expression.kind === "literal" && binding.expression.value === null &&
           !chunkLoop && scalarCaptureTypes?.[captureIndex] === 15 &&
           child.instructions.some(op=>op.opcode===Opcode.GETUPVAL&&op.b===captureIndex);
-        if (binding && !valueSnapshots.has(source) && (freshSnapshot || lexicalNumericCapture || lexicalNilCapture ||
+        // In a one-shot root region an immutable captured snapshot is enough:
+        // a later REF or scalar parent update must not turn the earlier
+        // VAL closure into a reader of the rewritten lexical cell.
+        const beforeCellMutation = !repeated && !shared && binding?.pinned && binding.name &&
+          binding.expression.kind === "identifier" &&
+          (this.valueGetsLaterRef(cap, source) || this.valueFeedsParentRewrite(cap, source));
+        if (binding && !valueSnapshots.has(source) && (beforeCellMutation || freshSnapshot || lexicalNumericCapture || lexicalNilCapture ||
             (binding.expression.kind !== "literal" &&
             (!binding.pinned || binding.forwardRef || (binding.name && mergedLocals.has(binding.name)))))) {
           const name = this.allocator.reserve((runtimeValue ? nameHint(binding.expression) : undefined) ?? "captured");
@@ -5648,7 +5749,8 @@ export class SourceBuilder {
               {kind: "assign", targets: [ident(name)], values: [binding.expression]});
             hasFreshSnapshot = true;
           } else {
-            statements.push({kind: "local", names: [name], values: [binding.expression]});
+            statements.push({kind: "local", names: [name], values: [binding.expression],
+              ...(beforeCellMutation ? {syntheticValueSnapshot: true, preserveEvaluationOrder: true} : {})});
             this.declareInScope(name);
             if (!binding.pinned) this.env.set(source, { name, expression: ident(name), pinned: true });
           }
@@ -5745,9 +5847,11 @@ export class SourceBuilder {
     });
 
     const capture = captureMap.get(0);
-    if (insn.opcode === Opcode.NEWCLOSURE && captures.length === 1 && capture?.mutable && capture.name &&
+    if ((insn.opcode === Opcode.NEWCLOSURE || privateDup) && captures.length === 1 && capture?.mutable && capture.name &&
         !(captures[0]?.capture?.type === CaptureType.REF && captures[0].capture.source === insn.a)) {
-      const factories = this.factoriesFor(child, capture.name, captureMap, statements);
+      const mainCell = this.proto === this.mainProto && captures[0]?.capture?.type === CaptureType.REF ?
+        captures[0].capture.source : undefined;
+      const factories = this.factoriesFor(child, capture.name, captureMap, statements, mainCell);
       if (factories) {
         const factory: Expression = {kind: "property", object: ident(factories.table), name: "create" + child.id};
         return [...statements, ...this.define(insn.a, {kind: "call", callee: factory, args: [], open: false}, insn, true)];
@@ -5856,11 +5960,11 @@ export class SourceBuilder {
   /** Share code for repeated prototypes, but instantiate each closure at its
    * original site. A factory table belongs to exactly one lexical cell. */
   private factoriesFor(child: Prototype, cell: string, captures: Map<number, CaptureBinding>,
-    statements: Statement[]): PrototypeFactories | undefined {
+    statements: Statement[], mainCell?: number): PrototypeFactories | undefined {
     if (this.family?.members.has(child.id)) return this.family;
     const cached = this.localFactories.get(cell);
     if (!this.inDryRun && cached?.members.has(child.id) && this.isDeclaredInScope(cached.table)) return cached;
-    const members = sharedPrototypeFamily(this.module, child);
+    const members = sharedPrototypeFamily(this.module, child, mainCell);
     if (!members) return;
 
     const table = this.allocator.reserve("closureFactories");
@@ -6551,6 +6655,7 @@ export class SourceBuilder {
       pending.fields.length === 1 && pending.nested.length === 0 && old?.value.kind === "literal" && old.value.value === 0;
     if (old && !old.list && isPureValue(old.value) && (!mixedSpelling || reservation)) {
       pending.fields.splice(previous, 1);
+      pending.elidedStore = true;
       this.stableFieldPrefixes.delete(pending.fields);
       // The array can now shift repeatedly. Fall back instead of rebuilding
       // the full index on every subsequent duplicate write.
@@ -6704,6 +6809,9 @@ export class SourceBuilder {
       this.env.set(register, { name, expression: ident(name), pinned: true, nilLiteral });
       if (sourceLocal) this.allocator.markDeclared(name);
       return [{ kind: "local", names: [name], values: [expression], debugDeclaration, definition, ...(preserveLookupOrder ? { preserveEvaluationOrder: true } : {}) }];
+    }
+    if (expression.kind === "identifier" && (insn.opcode === Opcode.GETGLOBAL || insn.opcode === Opcode.GETIMPORT)) {
+      this.deferredGlobalReads.add(expression);
     }
     this.env.set(register, { name: undefined, expression, pinned: false, nilLiteral: isNilLiteral(expression) });
     // Even if no subsequent instruction reads this register, its evaluation
@@ -7913,6 +8021,58 @@ function isPureValue(expression: Expression): boolean {
     default:
       return false;
   }
+}
+
+/** Ordered writes stay inside the array. Adding nil positions here neither
+ * rehashes the fresh table nor changes an open tail's arity. */
+function fixedArrayReservation(definition: DecodedInstruction | undefined, fields: TableField[]):
+    { size: number; indices: number[] } | undefined {
+  const size = definition?.aux ?? 0;
+  if (definition?.opcode !== Opcode.NEWTABLE || definition.b !== 0 || size > 16 || size <= fields.length) return undefined;
+  const indices: number[] = [];
+  for (const field of fields) {
+    const index = field.key?.kind === "literal" ? field.key.value : undefined;
+    if (field.name !== undefined || typeof index !== "number" || !Number.isInteger(index) || index > size ||
+        index <= (indices.at(-1) ?? 0) ||
+        (field.list ? singleValue(field.value) !== field.value : field.value.kind !== "literal")) return undefined;
+    indices.push(index);
+  }
+  return { size, indices };
+}
+
+/** Record only a bounded, exact initialization. After a possible hash
+ * insertion a later SETLIST may resize, not just store numeric keys. Such
+ * mixed schedules, open tails and effectful operands remain on the old path. */
+function fixedMixedReservation(definition: DecodedInstruction | undefined, fields: TableField[], normalized: TableField[]):
+    { arraySize: number; hashLog: number; keys: (number | string)[] } | undefined {
+  if (definition?.opcode !== Opcode.NEWTABLE || definition.b === 0 || definition.b > 5 || fields.length > 16) return undefined;
+  const allocated = definition.aux ?? 0;
+  let arraySize = allocated;
+  let listEnd = 0;
+  let keyed = false;
+  let mayResize = false;
+  const keys: (number | string)[] = [];
+  for (const field of fields) {
+    if (field.value.kind !== "literal" || typeof field.value.value === "bigint" ||
+        (typeof field.value.value === "number" && !Number.isFinite(field.value.value))) return undefined;
+    const key = field.name ?? (field.key?.kind === "literal" ? field.key.value : undefined);
+    if (typeof key !== "string" && (typeof key !== "number" || !Number.isFinite(key))) return undefined;
+    if (field.list) {
+      if (key !== ++listEnd || mayResize || (key > allocated && keyed)) return undefined;
+      arraySize = Math.max(arraySize, key);
+    } else {
+      keyed = true;
+      if (typeof key !== "number" || !Number.isInteger(key) || key < 1 || key > arraySize) mayResize = true;
+    }
+    keys.push(key);
+  }
+  if (arraySize < 1 || arraySize > 16) return undefined;
+  const positional = normalized.filter(f => !f.key && f.name === undefined).length;
+  const record = normalized.length - positional;
+  const hashLog = record ? 1 + Math.ceil(Math.log2(record)) : 0;
+  // Use ordinary constructor syntax if it would keep both reservations.
+  if (positional === arraySize && hashLog === definition.b) return undefined;
+  return { arraySize, hashLog: definition.b, keys };
 }
 
 /** Recover positional slots without letting named fields truncate an open tail.

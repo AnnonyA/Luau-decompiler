@@ -78,25 +78,33 @@ function endOfTable(p:Prototype,start:number,t:TableExpression,reg=t.nativeTable
  * allocations were completed before the native callee lookup. */
 export function recoverPreallocatedCallArguments(ast:Chunk,module:BytecodeModule,raw:BytecodeModule):Chunk {
   if(!raw.prototypes.some(p=>p.instructions.some(i=>allocs.has(i.opcode))&&p.instructions.some(i=>i.opcode===Opcode.MOVE)))return ast;
-  const symbols=analyzeBindings(ast.body), occupied=new Set([...symbols.globals,...symbols.bindings.map(b=>b.name)]);
-  const nodes:unknown[]=[ast.body];let fuel=100_000;
-  while(nodes.length){
-    if(fuel--===0)return ast;
-    const n=nodes.pop();if(!n||typeof n!=="object")continue;
-    for(const [k,v] of Object.entries(n)){
-      if(["types","paramTypes","returnType","varargType","genericParams"].includes(k)){
-        for(const s of Array.isArray(v)?v:[v])if(typeof s==="string")
-          for(const id of s.match(/[A-Za-z_]\w*/g)??[])occupied.add(id);
-      }else nodes.push(v);
+  // Names are only needed after a candidate's bytecode packet is proved.
+  // If the inventory exceeds its original budget, decline the whole pass
+  // before publishing any edit as before. Always scan the untouched AST.
+  const collectOccupied=():Set<string>|undefined=>{
+    const symbols=analyzeBindings(ast.body), occupied=new Set([...symbols.globals,...symbols.bindings.map(b=>b.name)]);
+    const nodes:unknown[]=[ast.body];let fuel=100_000;
+    while(nodes.length){
+      if(fuel--===0)return;
+      const n=nodes.pop();if(!n||typeof n!=="object")continue;
+      for(const [k,v] of Object.entries(n)){
+        if(["types","paramTypes","returnType","varargType","genericParams"].includes(k)){
+          for(const s of Array.isArray(v)?v:[v])if(typeof s==="string")
+            for(const id of s.match(/[A-Za-z_]\w*/g)??[])occupied.add(id);
+        }else nodes.push(v);
+      }
     }
-  }
+    return occupied;
+  };
+  let occupied:Set<string>|null|undefined;
   const rawLocations=new Map<number,Map<number,number>>();
   const body=rewriteBlocks(ast.body,b=>{
     const statements:Statement[]=[], used=new Set<string>();let changed=false;
     for(const st of b.statements){
       const call=st.kind==="local"&&st.values.length===1&&st.names.length===1?st.values[0]:
         st.kind==="expression-stmt"?st.expression:undefined;
-      if(call?.kind!=="call"||call.open||call.callee.kind!=="identifier"||!call.evaluation){
+      if(call?.kind!=="call"||call.open||call.callee.kind!=="identifier"||!call.evaluation||
+        !call.args.some(arg=>arg.kind==="table"&&arg.nativeTableSite)){
         statements.push(st);continue;
       }
       const ev=call.evaluation,p=raw.prototypes[ev.ownerProtoId],n=module.prototypes[ev.ownerProtoId];
@@ -142,6 +150,8 @@ export function recoverPreallocatedCallArguments(ast:Chunk,module:BytecodeModule
           !p.instructions.slice(t.stop+1,finder).some(i=>i.defs.includes(t.reg)||i.uses.includes(t.reg));
       });
       if(!proven){statements.push(st);continue;}
+      if(occupied===undefined)occupied=collectOccupied()??null;
+      if(!occupied){statements.push(st);continue;}
       const named=new Map<number,string>();
       for(const item of order){
         let id=item.role;

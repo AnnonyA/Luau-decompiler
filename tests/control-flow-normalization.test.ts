@@ -36,6 +36,22 @@ describe("reconstruction control-flow normalization", () => {
     expect(ops[2]!.b).toBe(0);
   });
 
+  it("keeps open fixed-prefix slots across dense liveness word boundaries", () => {
+    const padding = Array<number>(1100).fill(abc(Opcode.NOP, 0, 0, 0));
+    const { normalized } = normalize([...padding,
+      ad(Opcode.LOADN, 31, 11), ad(Opcode.LOADN, 32, 22),
+      ad(Opcode.LOADN, 63, 33), ad(Opcode.LOADN, 64, 44),
+      ad(Opcode.LOADN, 96, 55), // Dead: above the known open pack base.
+      abc(Opcode.MOVE, 65, 0, 0), abc(Opcode.CALL, 65, 1, 0),
+      abc(Opcode.RETURN, 31, 0, 0),
+    ], { maxStackSize: 97, numParams: 1, isVararg: false });
+    const ops = normalized.prototypes[0]!.instructions;
+    expect(ops.filter(i => i.opcode === Opcode.LOADN).map(i => [i.a, i.d]))
+      .toEqual([[31, 11], [32, 22], [63, 33], [64, 44]]);
+    expect(ops.at(-2)?.call?.resultCount).toBe("multret");
+    expect(ops.at(-1)?.b).toBe(0);
+  });
+
   it("folds a closed small numeric packet but keeps an observable negative zero operation", () => {
     const pad = Array<number>(1100).fill(abc(Opcode.NOP, 0, 0, 0));
     const { original, normalized } = normalize([...pad,

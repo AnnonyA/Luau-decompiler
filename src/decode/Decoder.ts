@@ -36,6 +36,9 @@ const CLI_EXTRA_OPERATIONS_PER_MODULE = 1_500_000;
 const CLI_EXTRA_CODE_BYTES_PER_MODULE = 10 * 1024 * 1024;
 const CLI_PACKED_NUMERIC_BYTES = 8 * 1024 * 1024;
 const CLI_PACKED_NUMERIC_ENTRIES = CLI_PACKED_NUMERIC_BYTES / Float64Array.BYTES_PER_ELEMENT;
+// Only pools constructed after checking every numeric tag and the full
+// framed extent can omit the later heterogeneous template walk.
+const packedNumericPools = new WeakSet<LuauConstant[]>();
 
 export function decodeBytecode(input: Uint8Array | ArrayBuffer, options: DecodeOptions = {}): DecodeResult {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
@@ -470,7 +473,7 @@ function readPackedNumericPool(
     return i >= 0 && i < count && Number.isInteger(i) && String(i) === key ? i : -1;
   };
   const at = (i: number): LuauConstant => ({kind: "number", value: readNumber(i)});
-  return new Proxy(target, {
+  const packed = new Proxy(target, {
     get(array, key, receiver) {
       const i = index(key);
       return i < 0 ? Reflect.get(array, key, receiver) : at(i);
@@ -488,6 +491,8 @@ function readPackedNumericPool(
     deleteProperty: () => false,
     preventExtensions: () => false,
   });
+  packedNumericPools.add(packed);
+  return packed;
 }
 
 /** Fallback for pools whose exact values need fewer bytes than int32+spill.
@@ -768,7 +773,8 @@ function validateReferences(prototypes: Prototype[], _strings: string[], profile
     // DUPTABLE templates contain indices of string constants. The
     // reconstruction layer previously skipped missing or non-string keys,
     // silently dropping table fields from the recovered source.
-    for (let templateIndex = 0; templateIndex < proto.constants.length; templateIndex++) {
+    const templateCount = packedNumericPools.has(proto.constants) ? 0 : proto.constants.length;
+    for (let templateIndex = 0; templateIndex < templateCount; templateIndex++) {
       const template = proto.constants[templateIndex]!;
       if (template.kind !== "table" && template.kind !== "tableWithConstants") {
         continue;
@@ -895,6 +901,9 @@ function validateReferences(prototypes: Prototype[], _strings: string[], profile
             `prototype ${proto.id} pc ${insn.pc} ${insn.mnemonic} references missing constant ${index}`,
           );
         }
+        // Untyped loads need only the index check above. Do not box every
+        // packed numeric LOADKX value merely to discard it during validation.
+        if (insn.opcode === Opcode.LOADK || insn.opcode === Opcode.LOADKX) continue;
         const constant = proto.constants[index]!;
         if (insn.opcode === Opcode.GETIMPORT && constant.kind !== "import") {
           throw new BytecodeError(

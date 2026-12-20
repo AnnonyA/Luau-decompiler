@@ -229,6 +229,8 @@ node dist/cli.js decompile chunk.luac --context context.json
 ```
 
 For example, context can turn a generic returned `module` table into a known module name such as `AdditionModule`.
+Hints apply only to lexical bindings, not globals or fields. A name that could
+conflict with an existing binding, known builtin, or annotation is left unchanged.
 
 Leave `--context` out, pass `--no-context`, or use `runtime_context=false` to keep the decompilation purely bytecode-derived.
 

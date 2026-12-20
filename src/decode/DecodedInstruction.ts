@@ -7,7 +7,6 @@ import {
   insnC,
   insnD,
   insnE,
-  instructionWidth,
   isFastCall,
   jumpTarget,
   opcodeDescriptor,
@@ -63,7 +62,7 @@ type PendingEffects = Omit<DecodedInstruction, "defs" | "uses"> &
 export function decodeInstructionWord(
   words: Uint32Array,
   pc: number,
-  constantCount: number,
+  _constantCount: number,
 ): DecodedInstruction {
   if (pc < 0 || pc >= words.length) {
     throw new Error(`instruction pc ${pc} is outside the code stream`);
@@ -71,7 +70,7 @@ export function decodeInstructionWord(
   const rawWord = words[pc]!;
   const opcode = (rawWord & 0xff) as Opcode;
   const descriptor = opcodeDescriptor(opcode);
-  const width = instructionWidth(opcode);
+  const width = descriptor?.hasAux ? 2 : 1;
   if (pc + width > words.length) {
     throw new Error(`opcode ${opcodeName(opcode)} at pc ${pc} needs ${width} words, ${words.length - pc} remain`);
   }
@@ -93,7 +92,7 @@ export function decodeInstructionWord(
     uses: undefined,
     jumpTarget: jumpTarget(rawWord, pc),
   };
-  annotateEffects(insn, constantCount);
+  annotateEffects(insn);
   // Allocate an empty list only if annotation supplied none. Each returned
   // instruction still owns both lists, including the empty ones.
   insn.defs ??= [];
@@ -101,7 +100,7 @@ export function decodeInstructionWord(
   return insn as DecodedInstruction;
 }
 
-function annotateEffects(insn: PendingEffects, constantCount: number): void {
+function annotateEffects(insn: PendingEffects): void {
   const { opcode, a, b, c, d, aux } = insn;
   switch (opcode) {
     case Opcode.LOADNIL:
@@ -268,12 +267,7 @@ function annotateEffects(insn: PendingEffects, constantCount: number): void {
       insn.constantIndex = d;
       break;
     case Opcode.SETLIST:
-      insn.uses = b === 0 ? [a] : collectRange(a, b + Math.max(c - 2, 0));
-      if (c !== 0) {
-        insn.uses = [a, ...collectRange(b, b + c - 2)];
-      } else {
-        insn.uses = [a, b];
-      }
+      insn.uses = c === 0 ? [a, b] : collectListUses(a, b, b + c - 2);
       break;
     case Opcode.FORNPREP:
     case Opcode.FORNLOOP:
@@ -350,12 +344,14 @@ function annotateEffects(insn: PendingEffects, constantCount: number): void {
     default:
       break;
   }
+}
 
-  if (insn.constantIndex !== undefined && (insn.constantIndex < 0 || insn.constantIndex >= constantCount)) {
-    if (!isFastCall(opcode)) {
-      insn.constantIndex = insn.constantIndex;
-    }
-  }
+/** Preserve the existing conservative base register even for an empty list.
+ * Build the final effects once rather than allocating and spreading ranges. */
+function collectListUses(table: number, first: number, last: number): number[] {
+  const uses = [table, first];
+  for (let register = first + 1; register <= last; register++) uses.push(register);
+  return uses;
 }
 
 function collectRange(from: number, to: number): number[] {
@@ -373,13 +369,15 @@ export function decodeCodeStream(words: Uint32Array, constantCount: number): Dec
   const instructions: DecodedInstruction[] = [];
   let pc = 0;
   let openBase: number | undefined;
+  let genericPreps: DecodedInstruction[] | undefined;
+  let genericLoops: Map<number, DecodedInstruction> | undefined;
   while (pc < words.length) {
     const insn = decodeInstructionWord(words, pc, constantCount);
     if (openBase !== undefined) {
       // Open consumers also read every fixed slot before their dynamic
       // tail. Those uses keep conditional arguments/fields/returns in SSA.
       if (insn.opcode === Opcode.SETLIST && insn.c === 0 && openBase >= insn.b) {
-        insn.uses = [insn.a, ...collectRange(insn.b, openBase)];
+        insn.uses = collectListUses(insn.a, insn.b, openBase);
       } else if ((insn.call?.argumentCount === "multret" ||
           (insn.opcode === Opcode.RETURN && insn.b === 0)) && openBase >= insn.a) {
         insn.uses = collectRange(insn.a, openBase);
@@ -395,6 +393,16 @@ export function decodeCodeStream(words: Uint32Array, constantCount: number): Dec
       // setup may sit between an open producer and its consuming call.
       openBase = undefined;
     }
+    // Record only actual generic-loop endpoints as they are decoded.
+    // Ordinary straight-line streams need neither an index nor extra scans.
+    switch (insn.opcode) {
+      case Opcode.FORGPREP: case Opcode.FORGPREP_INEXT: case Opcode.FORGPREP_NEXT:
+        (genericPreps ??= []).push(insn);
+        break;
+      case Opcode.FORGLOOP:
+        (genericLoops ??= new Map()).set(insn.pc, insn);
+        break;
+    }
     instructions.push(insn);
     pc += insn.width;
   }
@@ -402,13 +410,8 @@ export function decodeCodeStream(words: Uint32Array, constantCount: number): Dec
   // variables before the body runs. Recording that on the preparation makes
   // whatever those registers held earlier dead at loop entry; otherwise the
   // stale value looks live into the body and is merged with unrelated code.
-  const byPc = new Map<number, DecodedInstruction>();
-  for (const insn of instructions) {
-    if (insn.opcode === Opcode.FORGLOOP) byPc.set(insn.pc, insn);
-  }
-  for (const insn of instructions) {
-    if (insn.opcode !== Opcode.FORGPREP && insn.opcode !== Opcode.FORGPREP_INEXT && insn.opcode !== Opcode.FORGPREP_NEXT) continue;
-    const loop = insn.jumpTarget === undefined ? undefined : byPc.get(insn.jumpTarget);
+  if (genericLoops && genericPreps) for (const insn of genericPreps) {
+    const loop = insn.jumpTarget === undefined ? undefined : genericLoops.get(insn.jumpTarget);
     if (loop && loop.a === insn.a) insn.defs = loop.defs.filter((register) => register >= loop.a + 3);
   }
   return instructions;

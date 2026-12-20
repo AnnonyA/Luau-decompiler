@@ -1,4 +1,7 @@
-import type { Block, Chunk, Expression, Statement } from "../ast/Ast.js";
+import type { Chunk } from "../ast/Ast.js";
+import { cloneAst } from "../ast/AstClone.js";
+import { analyzeBindings, type LexicalBinding, type Reference } from "../analysis/Bindings.js";
+import { BUILTIN_NAMES } from "../decode/Opcode.js";
 import { isValidIdentifier } from "./Naming.js";
 
 /** Hints collected from a live Roblox session (see `scripts/collect-context.luau`). */
@@ -31,155 +34,131 @@ export function parseRuntimeContext(value: unknown): RuntimeContext | undefined 
   };
 }
 
-/** Rename the reconstructed module / locals using live-game hints. */
+let builtinRoots: ReadonlySet<string> | undefined;
+function knownBuiltinRoots(): ReadonlySet<string> {
+  // The printer/presentation pipeline can reconstruct these roots even
+  // after the compiler erased the original read (e.g. a folded math.abs).
+  return builtinRoots ??= new Set(Object.values(BUILTIN_NAMES).map(path => path.split(".")[0]!));
+}
+
+/** Apply hints only to real lexical declarations and their resolved uses.
+ * A suggestion may be ignored: it must not overwrite another local, capture
+ * an ambient global, change a property name, or alter an annotation. */
 export function applyRuntimeContext(ast: Chunk, context: RuntimeContext | false | undefined): Chunk {
-  if (!context) {
-    return ast;
-  }
+  if (!context) return ast;
   const rename = new Map<string, string>();
   const moduleName = context.moduleName ?? context.scriptName;
-  if (moduleName && isValidIdentifier(moduleName)) {
-    rename.set("module", moduleName);
-  }
+  if (moduleName && moduleName !== "module" && isValidIdentifier(moduleName)) rename.set("module", moduleName);
   for (const [from, to] of Object.entries(context.names ?? {})) {
-    if (isValidIdentifier(from) && isValidIdentifier(to) && from !== to) {
-      rename.set(from, to);
+    if (isValidIdentifier(from) && isValidIdentifier(to) && from !== to) rename.set(from, to);
+  }
+  if (!rename.size) return ast;
+
+  const result = cloneAst(ast);
+  const before = analyzeBindings(result.body);
+  // Require fresh names rather than attempting nonlocal alpha-renaming to
+  // make a hint fit. Declarations in disjoint scopes can still shadow one
+  // another through their original names.
+  const occupied = new Set(knownBuiltinRoots());
+  for (const name of before.globals) occupied.add(name);
+  for (const binding of before.bindings) occupied.add(binding.name);
+  const annotated = annotationNames(result);
+  const candidates = new Map<LexicalBinding, {name: string; slot: NameSlot}>();
+  const targets = new Map<string, string | null>();
+  for (const binding of before.bindings) {
+    const name = rename.get(binding.name);
+    if (name === undefined || occupied.has(name) || annotated.has(name) || annotated.has(binding.name)) continue;
+    const slot = declarationSlot(binding);
+    if (!slot) continue; // e.g. the implicit self of method syntax
+    candidates.set(binding, {name, slot});
+    const previous = targets.get(name);
+    targets.set(name, previous === undefined || previous === binding.name ? binding.name : null);
+  }
+
+  // An AST node may occur in several places. Stage writes so incompatible
+  // uses of a shared declaration or identifier cannot silently win by order.
+  const edits = new Map<object, Map<string, string>>();
+  const plan = (slot: NameSlot, name: string): boolean => {
+    let keys = edits.get(slot.object);
+    if (!keys) edits.set(slot.object, keys = new Map());
+    const prior = keys.get(slot.key);
+    if (prior !== undefined && prior !== name) return false;
+    keys.set(slot.key, name);
+    return true;
+  };
+  for (const [binding, {name, slot}] of candidates) {
+    if (targets.get(name) === null) { candidates.delete(binding); continue; }
+    if (!plan(slot, name)) return ast;
+    for (const uses of [binding.reads, binding.writes]) for (const use of uses) {
+      if (use.declarationRoot && use.statement.kind === "function-decl") {
+        const owner = use.statement;
+        if (!plan({object: owner, key: "name"}, name + owner.name.slice(binding.name.length))) return ast;
+      } else if (!plan({object: use.node, key: "name"}, name)) return ast;
     }
   }
-  if (rename.size === 0) {
-    return ast;
-  }
-  return { kind: "chunk", body: renameBlock(ast.body, rename) };
+  if (!edits.size) return ast;
+  for (const [object, keys] of edits) for (const [key, value] of keys)
+    (object as Record<string, unknown>)[key] = value;
+
+  // Check the graph again after presentation: declarations and all reads,
+  // writes, captures, globals and implicit method bindings must still
+  // resolve exactly as before (apart from the approved spellings).
+  const after = analyzeBindings(result.body);
+  if (!sameNames(before.globals, after.globals) || !sameNames(before.globalWrites, after.globalWrites) ||
+      before.bindings.length !== after.bindings.length ||
+      before.bindings.some((old, i) => {
+        const next = after.bindings[i]!;
+        return next.name !== (candidates.get(old)?.name ?? old.name) || old.declaration !== next.declaration ||
+          old.declarationIndex !== next.declarationIndex || old.scope !== next.scope ||
+          old.captured !== next.captured || !sameUses(old.reads, next.reads) || !sameUses(old.writes, next.writes);
+      })) return ast;
+  return result;
 }
 
-function renameDeclName(name: string, rename: Map<string, string>): string {
-  return name
-    .split(".")
-    .map((part) => {
-      const [head, ...rest] = part.split(":");
-      const mapped = rename.get(head ?? "") ?? head ?? "";
-      return [mapped, ...rest].join(":");
-    })
-    .join(".");
-}
-
-function renameBlock(body: Block, rename: Map<string, string>): Block {
-  return { kind: "block", statements: body.statements.map((statement) => renameStmt(statement, rename)) };
-}
-
-function renameStmt(statement: Statement, rename: Map<string, string>): Statement {
-  const mapped = (name: string): string => rename.get(name) ?? name;
-  switch (statement.kind) {
-    case "local":
-      return {
-        ...statement,
-        names: statement.names.map(mapped),
-        values: statement.values.map((value) => renameExpr(value, rename)),
-      };
-    case "assign":
-      return {
-        ...statement,
-        targets: statement.targets.map((target) => renameExpr(target, rename)),
-        values: statement.values.map((value) => renameExpr(value, rename)),
-      };
-    case "compound-assign":
-      return { ...statement, target: renameExpr(statement.target, rename), value: renameExpr(statement.value, rename) };
+interface NameSlot { object: object; key: string }
+function declarationSlot(binding: LexicalBinding): NameSlot | undefined {
+  const d = binding.declaration, i = binding.declarationIndex;
+  switch (d.kind) {
+    case "local": case "generic-for":
+      return i !== undefined ? {object: d.names, key: String(i)} : undefined;
     case "function-decl":
-      return {
-        ...statement,
-        name: statement.local ? mapped(statement.name) : renameDeclName(statement.name, rename),
-        body: renameBlock(statement.body, rename),
-      };
-    case "expression-stmt":
-      return { ...statement, expression: renameExpr(statement.expression, rename) };
-    case "return":
-      return { ...statement, values: statement.values.map((value) => renameExpr(value, rename)) };
-    case "if":
-      return {
-        ...statement,
-        test: renameExpr(statement.test, rename),
-        consequent: renameBlock(statement.consequent, rename),
-        branches: statement.branches.map((branch) => ({
-          test: renameExpr(branch.test, rename),
-          body: renameBlock(branch.body, rename),
-        })),
-        alternate: statement.alternate ? renameBlock(statement.alternate, rename) : undefined,
-      };
-    case "while":
-      return { ...statement, test: renameExpr(statement.test, rename), body: renameBlock(statement.body, rename) };
-    case "repeat":
-      return { ...statement, test: renameExpr(statement.test, rename), body: renameBlock(statement.body, rename) };
+      if (i !== undefined) return {object: d.params, key: String(i)};
+      return d.local && binding.scope !== d.body ? {object: d, key: "name"} : undefined;
+    case "function-expr":
+      return i !== undefined ? {object: d.params, key: String(i)} : undefined;
     case "numeric-for":
-      return {
-        ...statement,
-        start: renameExpr(statement.start, rename),
-        stop: renameExpr(statement.stop, rename),
-        step: statement.step ? renameExpr(statement.step, rename) : undefined,
-        body: renameBlock(statement.body, rename),
-      };
-    case "generic-for":
-      return {
-        ...statement,
-        iterators: statement.iterators.map((iterator) => renameExpr(iterator, rename)),
-        body: renameBlock(statement.body, rename),
-      };
-    case "do":
-      return { ...statement, body: renameBlock(statement.body, rename) };
-    default:
-      return statement;
+      return {object: d, key: "name"};
   }
 }
 
-function renameExpr(expression: Expression, rename: Map<string, string>): Expression {
-  if (expression.kind === "identifier") {
-    const next = rename.get(expression.name);
-    return next ? { ...expression, name: next } : expression;
+function sameNames(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  return a.size === b.size && [...a].every(name => b.has(name));
+}
+
+function sameUses(a: readonly Reference[], b: readonly Reference[]): boolean {
+  return a.length === b.length && a.every((old, i) => {
+    const next = b[i]!;
+    return old.scope === next.scope && old.statement === next.statement &&
+      old.declarationRoot === next.declarationRoot && (old.declarationRoot || old.node === next.node);
+  });
+}
+
+/** Source-level types can contain a textual typeof(local) which is outside
+ * the expression binding analysis. Avoid renaming such locals. */
+function annotationNames(root: Chunk): ReadonlySet<string> {
+  const names = new Set<string>(), seen = new WeakSet<object>(), pending: object[] = [root];
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (seen.has(node)) continue;
+    seen.add(node);
+    const fields = node as Record<string, unknown>;
+    for (const key of Object.keys(fields)) {
+      const value = fields[key];
+      if (key === "types" || key === "paramTypes" || key === "returnType" || key === "varargType" || key === "genericParams") {
+        for (const type of Array.isArray(value) ? value : [value])
+          if (typeof type === "string") for (const token of type.match(/[A-Za-z_]\w*/g) ?? []) names.add(token);
+      } else if (value && typeof value === "object") pending.push(value);
+    }
   }
-  if (expression.kind === "unary") {
-    return { ...expression, argument: renameExpr(expression.argument, rename) };
-  }
-  if (expression.kind === "binary") {
-    return { ...expression, left: renameExpr(expression.left, rename), right: renameExpr(expression.right, rename) };
-  }
-  if (expression.kind === "call") {
-    return { ...expression, callee: renameExpr(expression.callee, rename), args: expression.args.map((arg) => renameExpr(arg, rename)) };
-  }
-  if (expression.kind === "method-call") {
-    return { ...expression, object: renameExpr(expression.object, rename), args: expression.args.map((arg) => renameExpr(arg, rename)) };
-  }
-  if (expression.kind === "index") {
-    return { ...expression, table: renameExpr(expression.table, rename), key: renameExpr(expression.key, rename) };
-  }
-  if (expression.kind === "property") {
-    return { ...expression, object: renameExpr(expression.object, rename) };
-  }
-  if (expression.kind === "function-expr") {
-    return { ...expression, body: renameBlock(expression.body, rename) };
-  }
-  if (expression.kind === "paren") {
-    return { ...expression, expression: renameExpr(expression.expression, rename) };
-  }
-  if (expression.kind === "table") {
-    return {
-      ...expression,
-      fields: expression.fields.map((field) => ({
-        ...field,
-        key: field.key ? renameExpr(field.key, rename) : undefined,
-        value: renameExpr(field.value, rename),
-      })),
-    };
-  }
-  if (expression.kind === "if-expr") {
-    return {
-      ...expression,
-      test: renameExpr(expression.test, rename),
-      consequent: renameExpr(expression.consequent, rename),
-      branches: expression.branches.map((branch) => ({
-        test: renameExpr(branch.test, rename),
-        value: renameExpr(branch.value, rename),
-      })),
-      alternate: renameExpr(expression.alternate, rename),
-    };
-  }
-  return expression;
+  return names;
 }

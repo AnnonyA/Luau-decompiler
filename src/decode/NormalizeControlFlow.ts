@@ -5338,10 +5338,10 @@ function deadResults(proto: Prototype, insns: DecodedInstruction[], facts: Map<n
     .map(pc => byPc.get(pc)).filter((id): id is number => id !== undefined));
   const predecessors = insns.map(() => [] as number[]);
   edges.forEach((targets, id) => targets.forEach(target => predecessors[target]!.push(id)));
-  if (insns.length >= 1024 && proto.maxStackSize <= 256 &&
-      insns.every(i => [...i.uses, ...i.defs].every(r => Number.isInteger(r) && r >= 0 && r < 256)) &&
-      [...openTails.values()].every(r => r === undefined || r < 256))
-    return deadResultsBitset(proto, insns, pure, edges, predecessors, openTails);
+  if (insns.length >= 1024 && proto.maxStackSize <= 256) {
+    const words = deadResultWordCount(proto, insns, openTails);
+    if (words !== 0) return deadResultsBitset(proto, insns, pure, edges, predecessors, openTails, words);
+  }
   const live = insns.map(() => new Set<number>()), work = insns.map((_, id) => id).reverse(), queued = new Set(work);
   const dead = new Set<number>();
   let cursor = 0, budget = Math.max(10000, insns.length * 256);
@@ -5375,12 +5375,37 @@ function deadResults(proto: Prototype, insns: DecodedInstruction[], facts: Map<n
   return budget < 0 ? new Set() : dead;
 }
 
+/** Narrow the dense representation, not the known live-register set.
+ * Debug-stripped and transformed prototypes can still name explicit slots
+ * above the nominal open-window bound; include those too. */
+function deadResultWordCount(
+  proto: Prototype, insns: readonly DecodedInstruction[], openTails: ReadonlyMap<number, number | undefined>,
+): number {
+  let last = Math.max(proto.maxStackSize - 1, 0);
+  for (const insn of insns) {
+    for (const reg of insn.uses) {
+      if (!Number.isInteger(reg) || reg < 0 || reg >= 256) return 0;
+      if (reg > last) last = reg;
+    }
+    for (const reg of insn.defs) {
+      if (!Number.isInteger(reg) || reg < 0 || reg >= 256) return 0;
+      if (reg > last) last = reg;
+    }
+  }
+  for (const tail of openTails.values()) {
+    if (tail === undefined) continue;
+    if (!Number.isInteger(tail) || tail < 0 || tail >= 256) return 0;
+    if (tail > last) last = tail;
+  }
+  return (last >>> 5) + 1;
+}
+
 /** Keep the same transfer, queue order and budget as the sparse path. */
 function deadResultsBitset(
   proto: Prototype, insns: readonly DecodedInstruction[], pure: readonly boolean[],
   edges: readonly number[][], predecessors: readonly number[][], openTails: ReadonlyMap<number, number | undefined>,
+  words: number,
 ): Set<number> {
-  const words = 8;
   const live = new Uint32Array(insns.length * words), out = new Uint32Array(words);
   const work = insns.map((_, id) => id).reverse(), queued = new Uint8Array(insns.length).fill(1);
   const dead = new Set<number>();
@@ -5389,9 +5414,14 @@ function deadResultsBitset(
     const id = work[cursor++]!;
     queued[id] = 0;
     const insn = insns[id]!;
-    out.fill(0);
-    for (const target of edges[id]!) {
-      const offset = target * words;
+    const targets = edges[id]!;
+    if (targets.length === 0) out.fill(0);
+    else {
+      const offset = targets[0]! * words;
+      for (let i = 0; i < words; i++) out[i] = live[offset + i]!;
+    }
+    for (let j = 1; j < targets.length; j++) {
+      const offset = targets[j]! * words;
       for (let i = 0; i < words; i++) out[i] = out[i]! | live[offset + i]!;
     }
     if (pure[id] && !(out[insn.a >>> 5]! & (1 << (insn.a & 31)))) dead.add(insn.pc);
@@ -5406,7 +5436,19 @@ function deadResultsBitset(
       if (start !== undefined) {
         const tail = openTails.get(insn.pc);
         const end = tail !== undefined && tail >= start ? tail + 1 : proto.maxStackSize;
-        for (let reg = start; reg < end; reg++) out[reg >>> 5] = out[reg >>> 5]! | (1 << (reg & 31));
+        // Merge the same half-open interval by words. Avoid 32 JS indexed
+        // writes for every full word every time a loop predecessor revisits.
+        if (start < end) {
+          const first = start >>> 5, last = (end - 1) >>> 5;
+          const low = 0xffffffff << (start & 31);
+          const high = 0xffffffff >>> (31 - ((end - 1) & 31));
+          if (first === last) out[first] = out[first]! | (low & high);
+          else {
+            out[first] = out[first]! | low;
+            for (let word = first + 1; word < last; word++) out[word] = 0xffffffff;
+            out[last] = out[last]! | high;
+          }
+        }
       }
     }
     const offset = id * words;

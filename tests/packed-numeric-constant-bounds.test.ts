@@ -62,6 +62,14 @@ describe("packed large numeric constant pools", () => {
     expect(result.ok && result.source.trim()).toBe("return 100000.125");
   });
 
+  it("keeps bounds and typed-operand checks on the fast numeric pool path", () => {
+    const values = pool();
+    expect(() => decodeBytecode(chunk(frame(values, [abc(Opcode.LOADKX,0), values.length, ret()]))))
+      .toThrow(/LOADKX references missing constant 100001/);
+    expect(() => decodeBytecode(chunk(frame(values, [abc(Opcode.GETGLOBAL,0), values.length - 1, ret()]))))
+      .toThrow(/GETGLOBAL requires a string constant, got number/);
+  });
+
   it("packs large integer-heavy pools without changing rare wide values or signed zero", () => {
     const values: WrittenConstant[] = Array.from({length: 159_958}, (_, value) => ({kind:"number", value}));
     const wide = [-0, -0x80000000, 2 ** 51, Math.PI, Infinity, -Infinity, -NaN];

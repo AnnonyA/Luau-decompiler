@@ -267,6 +267,10 @@ export interface TableExpression {
   fields: TableField[];
   /** Native allocation provenance. The PC is in the original, not normalized, bytecode. */
   nativeTableSite?: {ownerProtoId:number; pc:number; register:number};
+  /** Bounded NEWTABLE reserve with ordered writes into its array part. */
+  arrayReservation?: { size: number; indices: number[] };
+  /** The noncanonical mixed allocation and its ordered, inert initialization keys. */
+  mixedReservation?: { arraySize: number; hashLog: number; keys: (number | string)[] };
   /** Exact one-key DUPTABLE reservation; unrelated later stores stay explicit. */
   templateKeys?: readonly [string];
 }

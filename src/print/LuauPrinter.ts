@@ -1,5 +1,5 @@
 import { analyzeBindings } from "../analysis/Bindings.js";
-import type { Block, Chunk, Expression, Literal, Statement, TableField } from "../ast/Ast.js";
+import type { Block, Chunk, Expression, Literal, Statement, TableExpression, TableField } from "../ast/Ast.js";
 import { isValidIdentifier } from "../reconstruct/Naming.js";
 import { escapedByte } from "../decode/BytecodeString.js";
 import { formatInteger, formatNumber } from "../decode/Constant.js";
@@ -493,7 +493,7 @@ class Printer {
           ? `${this.memberObject(expression.object)}.${expression.name}`
           : `${this.memberObject(expression.object)}[${quote(expression.name, this.options.unicodeStrings ?? true)}]`;
       case "table":
-        return this.table(expression.fields);
+        return this.table(expression);
       case "function-expr": {
         const header = `function${formatGenerics(expression.genericParams)}(${formatParams(expression.params, expression.isVararg, expression.paramTypes, expression.varargType)})${
           expression.returnType ? `: ${expression.returnType}` : ""
@@ -566,10 +566,28 @@ class Printer {
     return `{${value.startsWith("{") ? `(${value})` : value}}`;
   }
 
-  private table(fields: TableField[]): string {
-    if (fields.length === 0) {
-      return "{}";
+  private table(expression: TableExpression): string {
+    const mixed = this.emitMixedReservation(expression);
+    if (mixed !== undefined) return mixed;
+    let { fields } = expression;
+    const r = expression.arrayReservation;
+    // Recheck the shape against the final AST: later transforms can rewrite
+    // a constructor. Padding must not replace their fields or scalarize a pack.
+    if (r && Number.isInteger(r.size) && r.size <= 16 && r.size > 0 &&
+        r.indices.length === fields.length) {
+      const padded = Array.from({ length: r.size }, (): TableField => ({ value: { kind: "literal", value: null } }));
+      let positional = 1;
+      let usable = true;
+      for (const [index, field] of fields.entries()) {
+        const key = field.key ? field.key.kind === "literal" && field.key.value : positional++;
+        if (field.name !== undefined || typeof key !== "number" || key !== r.indices[index] ||
+            key < 1 || key > r.size || field.value.kind === "call" || field.value.kind === "method-call" ||
+            field.value.kind === "vararg") { usable = false; break; }
+        padded[key - 1] = { value: field.value };
+      }
+      if (usable) fields = padded;
     }
+    if (fields.length === 0) return "{}";
     this.exprDepth += 1;
     const parts = fields.map((field, index) => {
       if (field.name) {
@@ -598,6 +616,30 @@ class Printer {
       return `{\n${inner}\n${this.unit.repeat(this.indentLevel + this.exprDepth)}}`;
     }
     return `{ ${parts.join(", ")} }`;
+  }
+
+  private emitMixedReservation(table: TableExpression): string | undefined {
+    const r = table.mixedReservation;
+    if (!r || !Number.isInteger(r.arraySize) || r.arraySize < 1 || r.arraySize > 16 ||
+        !Number.isInteger(r.hashLog) || r.hashLog < 1 || r.hashLog > 5 || table.fields.length !== r.keys.length) return undefined;
+    const writes: string[] = [];
+    let positional = 1;
+    for (const [i, f] of table.fields.entries()) {
+      const key = f.name ?? (f.key ? f.key.kind === "literal" && f.key.value : positional++);
+      if (!Object.is(key, r.keys[i]) || (typeof key !== "number" && typeof key !== "string") || f.value.kind !== "literal") return undefined;
+      writes.push(`t[${this.expr({ kind: "literal", value: key })}] = ${this.expr(f.value)}`);
+    }
+    // A trailing vararg reserves zero array slots at compile time. SETLIST
+    // grows the array and rebuilds the hash at its existing capacity, dropping
+    // the nil-valued seed nodes. No library lookup and no user code runs in
+    // these helpers. Their arguments live in a small separate register frame.
+    const seedCount = r.hashLog === 1 ? 1 : (2 ** (r.hashLog - 2)) + 1;
+    const seed = Array.from({ length: seedCount }, (_, i) => `[-${i + 1}] = nil`).join(", ");
+    const args = Array<string>(r.arraySize).fill("nil").join(", ");
+    const base = this.unit.repeat(this.indentLevel + this.exprDepth);
+    const inner = base + this.unit;
+    return `(function(...)\n${[ `local t = (function(...) return { ${seed}, ... } end)(${args})`, ...writes, "return t" ]
+      .map(line => inner + line).join("\n")}\n${base}end)()`;
   }
 
   private namedFunction(fn: PrintedFunction, name: string, local: boolean): void {

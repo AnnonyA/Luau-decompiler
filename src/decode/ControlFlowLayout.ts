@@ -7,6 +7,46 @@ import { lineAt, type Prototype } from "./Prototype.js";
 const genericPrep = (op: Opcode): boolean => op === Opcode.FORGPREP || op === Opcode.FORGPREP_INEXT || op === Opcode.FORGPREP_NEXT;
 const jumpsAlways = (i: DecodedInstruction): boolean => i.opcode === Opcode.JUMP || i.opcode === Opcode.JUMPX ||
   i.opcode === Opcode.JUMPBACK || genericPrep(i.opcode) || (i.opcode === Opcode.LOADB && i.c !== 0);
+const outOfSignedJumpRange = (offset: number): boolean => offset < -32768 || offset > 32767;
+
+/** An impossible short jump can invalidate a large block permutation. Prove
+ * that rejection using block starts, before allocating an entry for every
+ * instruction or looking up every line. Only contiguous decoded words have
+ * the same intra-block offsets after permutation. The bounded check makes
+ * no decision for other inputs, which still take the ordinary relocation.
+ */
+function rejectsLargeLayout(cfg: ControlFlowGraph, order: readonly number[]): boolean {
+  const {prototype: proto, blocks, blockOfPc} = cfg;
+  if (proto.instructions.length < 32768) return false;
+  const starts = new Array<number>(blocks.length);
+  let size = 0;
+  for (let index = 0; index < order.length; index++) {
+    const block = blocks[order[index]!]!;
+    starts[block.id] = size;
+    size += block.endPc - block.startPc;
+    if (block.fallthrough !== undefined && order[index + 1] !== block.fallthrough) size++;
+  }
+
+  let next = 0, checks = 0;
+  let rejected = false;
+  for (const insn of proto.instructions) {
+    if (insn.pc !== next || (insn.width !== 1 && insn.width !== 2)) return false;
+    next += insn.width;
+    const target = insn.jumpTarget;
+    // Only the actual 16-bit branch class is checked here. Skip packet
+    // targets and synthesized JUMPX fallthroughs still use their own rules.
+    if (rejected || target === undefined || isFastCall(insn.opcode) || insn.opcode === Opcode.FINCONSTRUCT ||
+        insn.opcode === Opcode.LOADB || insn.opcode === Opcode.JUMPX) continue;
+    if (++checks > 256) return false;
+    const from = blockOfPc.get(insn.pc), to = blockOfPc.get(target);
+    if (from === undefined || (to === undefined && target !== proto.code.length)) continue;
+    const pc = starts[from]! + insn.pc - blocks[from]!.startPc;
+    const destination = to === undefined ? size : starts[to]! + target - blocks[to]!.startPc;
+    rejected = outOfSignedJumpRange(destination - pc - 1);
+  }
+  return rejected && next === proto.code.length;
+}
+
 
 /** Schedule shuffled basic blocks by graph regions, preserving every edge.
  * An arbitrary lexical scope interval cannot in general remain one interval
@@ -113,6 +153,7 @@ export function layoutControlFlow(proto: Prototype): Prototype {
   }
   for (const block of blocks) if (!seen.has(block.id)) order.push(block.id);
   if (order.every((id, index) => id === index)) return proto;
+  if (rejectsLargeLayout(cfg, order)) return proto;
   type Entry = { insn: DecodedInstruction; target?: number; origin?: number; continuation?: number };
   const entries: Entry[] = [], mapped = new Map<number, number>(), bridges = new Map<number, number>();
   let size = 0;
@@ -155,7 +196,7 @@ export function layoutControlFlow(proto: Prototype): Prototype {
           ? encodeAd(Opcode.JUMP, 0, offset) : encodeE(insn.opcode, offset);
       }
       else {
-        if (offset < -32768 || offset > 32767) return proto;
+        if (outOfSignedJumpRange(offset)) return proto;
         word = encodeAd(insn.opcode, insn.a, offset);
       }
     }
